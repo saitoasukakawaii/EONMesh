@@ -86,6 +86,36 @@ def errors(mesh,solution,mode):
     return math.sqrt(l2),math.sqrt(h1)
 
 
+def channel_boundary_adapter(mesh,destination):
+    """Explicit verification-only retag of the unit cube, no geometry change."""
+    from eonmesh.bundle import _read
+    original=_read(mesh/"fluid.msh")
+    faces=original.get_cells_type("triangle")
+    tets=original.get_cells_type("tetra")
+    tag=np.zeros(len(faces),dtype=np.int64)
+    for axis in range(3):
+        for side in (0,1):
+            on=np.all(original.points[faces,axis]==side,axis=1)
+            if np.any(tag[on]!=0):raise ValueError("degenerate channel face")
+            tag[on]=2*axis+side+1
+    if set(tag)!={1,2,3,4,5,6}:
+        raise ValueError("unit-cube channel needs six exterior plane tags")
+    old=original.get_cell_data("gmsh:physical","triangle")
+    if not np.array_equal(old,np.where(tag<=2,tag,3)):
+        raise ValueError("channel retag differs from original inlet/outlet/wall roles")
+    labels=[tag,np.full(len(tets),10,dtype=np.int64)]
+    meshio.write_points_cells(destination,original.points,[("triangle",faces),("tetra",tets)],
+                              cell_data={"gmsh:physical":labels,"gmsh:geometrical":labels},
+                              file_format="gmsh22",binary=False)
+    readback=_read(destination)
+    assert np.array_equal(readback.points,original.points)
+    assert np.array_equal(readback.get_cells_type("tetra"),tets)
+    assert np.array_equal(readback.get_cells_type("triangle"),faces)
+    assert np.array_equal(readback.get_cell_data("gmsh:physical","triangle"),tag)
+    return {"source_sha256":_hash(mesh/"fluid.msh"),"solver_sha256":_hash(destination),
+            "boundary_tag_map":{"1":"x=0","2":"x=1","3":"y=0","4":"y=1","5":"z=0","6":"z=1"}}
+
+
 def solve(exe,root,mesh,mode):
     root.mkdir(parents=True,exist_ok=False)
     out=root/"solution.vtu"
@@ -94,6 +124,9 @@ def solve(exe,root,mesh,mode):
     if mode=="poisson":
         cfg["poisson"]={"diffusivity":1.,"exact_solution":"quadratic","dirichlet_tags":[1,2,3]}
     else:
+        solver_mesh=root/"channel.msh"
+        _write_json(root/"channel-boundary-map.json",channel_boundary_adapter(mesh,solver_mesh))
+        cfg["mesh"]=str(solver_mesh)
         cfg["fluid"]={"mode":"stokes","viscosity":1.,"density":1.,"pressure_drop":1.}
     case=root/"case.json";_write_json(case,cfg)
     dt=command([exe,"-case",case],root/"solve.log")
@@ -125,7 +158,11 @@ def scalar_and_cfd(exe,root):
     assert receipt["operations"] and verify(mesh,d)==receipt
     result=solve(exe,root/"poisson-adapted",d/"mesh","poisson")
     assert result["h1_error"]<=scalar[1]["h1_error"]+1e-10
+    # Legacy channel has natural tangential conditions on z symmetry faces.
+    # The indicator omits those boundary terms; retain the resulting comparison
+    # explicitly as exploratory rather than an all-Dirichlet certified estimate.
     stokes=estimate_stokes(mesh,root/"cfd-4"/"solution.vtu",theta=.6)
+    stokes["qualification"]="exploratory on channel with tangential symmetry boundary terms omitted"
     _write_json(root/"stokes-marks.json",stokes)
     d2=root/"stokes-derived"
     rec2=transform(mesh,d2,"refine",{"parts":4,"workers":4,"max_edges":80},stokes)

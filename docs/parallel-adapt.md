@@ -71,3 +71,11 @@ continuous P1 pressure. It omits stabilization consistency terms, Neumann
 residuals, nonlinear convection, temporal error and FSI interface/solid
 error. It is explicitly exploratory, not a certified estimator; the
 actual Stokes campaign records before/after solution error, even if worse.
+
+For the pinned EONSim legacy manufactured Stokes channel, the test driver
+makes a separate solver-only six-plane boundary-tag file and verifies
+identical nodes, cells and exterior faces after readback. The original
+EONMesh bundle keeps its inlet/outlet/wall roles. The z planes have
+natural tangential symmetry conditions in the legacy solver, so the
+Stokes indicator comparison deliberately omits boundary residual terms
+and is exploratory, not a certified all-Dirichlet estimator test.
