@@ -84,3 +84,48 @@ class GmshCurvedTests(unittest.TestCase):
                 self.assertTrue(all(max(abs(a-b) for a,b in zip(before[i],after[i]))<1e-14 for i in fixed))
                 self.assertTrue(any(before[i]!=after[i] for i in before.keys()-fixed))
                 self.assertTrue((out/"geometry.eonhex").is_file())
+
+
+    @unittest.skipUnless(os.environ.get("EONSIM_MESHOPT_HEX") and os.environ.get("EONSIM_MPIEXEC"),
+                         "requires actual distributed EONHEX optimizer")
+    def test_distributed_gmsh_curved_roundtrip(self):
+        import numpy as np
+        from eonmesh.bundle import _hash
+
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            for p in (2,3):
+                src=root/f"strip{p}.msh"
+                self.fixture(src,p,4.1,segments=2)
+                source_hash=_hash(src)
+                with _model(src) as g:
+                    before,groups,records=_snapshot(g)
+                results=[]
+                for ranks in (1,2):
+                    out=root/f"optimized-{p}-{ranks}"
+                    report=optimize(src,out,degree=p,matrix_free=p==3,ranks=ranks)
+                    self.assertEqual(report["ranks"],ranks)
+                    self.assertEqual(report["cells"],8)
+                    self.assertEqual(report["source_sha256"],source_hash)
+                    self.assertEqual(report["input_eonhex_sha256"],_hash(out/"input.eonhex"))
+                    self.assertEqual(report["output_eonhex_sha256"],_hash(out/"geometry.eonhex"))
+                    with _model(out/"optimized.msh") as g:
+                        after,new_groups,new_records=_snapshot(g)
+                    self.assertEqual(groups,new_groups)
+                    self.assertEqual(records,new_records)
+                    fixed={i for d,_,_,_,nodes in records.values() if d==2 for i in nodes}
+                    for i in fixed:
+                        np.testing.assert_allclose(after[i],before[i],rtol=0,atol=1e-14)
+                    self.assertTrue(any(np.max(np.abs(np.array(before[i])-after[i]))>1e-8
+                                        for i in before.keys()-fixed))
+                    self.assertGreater(report["after"]["certified_minimum"],0)
+                    self.assertLess(report["energy_after"],report["energy_before"])
+                    results.append((after,report))
+                for i in before:
+                    np.testing.assert_allclose(results[0][0][i],results[1][0][i],rtol=0,atol=2e-7)
+                self.assertAlmostEqual(results[0][1]["energy_after"],results[1][1]["energy_after"],places=9)
+                self.assertEqual(_hash(src),source_hash)
+                rejected=root/f"too-many-{p}"
+                with self.assertRaisesRegex(ValueError,"rank count exceeds"):
+                    optimize(src,rejected,degree=p,ranks=9)
+                self.assertFalse(rejected.exists())
