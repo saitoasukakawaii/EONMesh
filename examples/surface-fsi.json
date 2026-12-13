@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "surface",
+    "path": "lumen.obj",
+    "ports": [{"id": 1, "tag": 1}, {"id": 2, "tag": 2}],
+    "max_volume": 0.4,
+    "wall": {"thickness": 0.3, "layers": 2}
+  },
+  "quality": {"min_mean_ratio": 0.02}
+}

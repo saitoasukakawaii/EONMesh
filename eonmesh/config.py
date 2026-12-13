@@ -1,0 +1,81 @@
+"""Strict input validation. Geometry files are resolved against the recipe file."""
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+SCALES = {"m": 1.0, "cm": 0.01, "mm": 0.001, "um": 1e-6}
+FLUID, SOLID = 10, 20
+WALL, INTERFACE, EXTERIOR = 3, 13, 14
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(pairs) != len(obj):
+        raise ValueError("duplicate key in JSON")
+    return obj
+
+
+def load_json(path):
+    def reject(literal):
+        raise ValueError(f"invalid JSON number: {literal}")
+
+    return json.loads(
+        Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique, parse_constant=reject
+    )
+
+
+def keys(obj, required, optional=()):
+    if not isinstance(obj, dict):
+        raise ValueError("expected a JSON object")
+    missing = set(required) - obj.keys()
+    unknown = obj.keys() - set(required) - set(optional)
+    if missing or unknown:
+        raise ValueError(f"missing keys {sorted(missing)}, unknown keys {sorted(unknown)}")
+
+
+def number(x, name, *, positive=True):
+    try:
+        valid = type(x) in (float, int) and math.isfinite(x) and (not positive or x > 0)
+    except OverflowError:
+        valid = False
+    if not valid:
+        raise ValueError(f"{name} must be a finite {'positive ' if positive else ''}number")
+    return float(x)
+
+
+def vector(x, name):
+    if not isinstance(x, list) or len(x) != 3:
+        raise ValueError(f"{name} requires three coordinates")
+    return np.array([number(v, name, positive=False) for v in x])
+
+
+def is_outlet(tag):
+    return tag == 2 or 100 <= tag <= 2_147_483_647
+
+
+def recipe(path):
+    cfg = load_json(path)
+    keys(cfg, ("version", "units", "geometry"), ("quality",))
+    if type(cfg["version"]) is not int or cfg["version"] != 1:
+        raise ValueError("version must be 1")
+    if not isinstance(cfg["units"], str) or cfg["units"] not in SCALES:
+        raise ValueError("units must be m, cm, mm or um")
+    geometry = cfg["geometry"]
+    if not isinstance(geometry, dict) or geometry.get("type") not in ("tube", "surface", "cad"):
+        raise ValueError("geometry.type must be tube, surface or cad")
+    source = None
+    if geometry["type"] != "tube":
+        if not isinstance(geometry.get("path"), str) or not geometry["path"]:
+            raise ValueError("geometry.path must name a file")
+        source = (Path(path).resolve().parent / geometry["path"]).resolve(strict=True)
+        if not source.is_file():
+            raise ValueError("geometry.path must name a file")
+    quality = cfg.get("quality", {})
+    keys(quality, (), ("min_mean_ratio",))
+    threshold = number(quality.get("min_mean_ratio", 0), "min_mean_ratio", positive=False)
+    if not 0 <= threshold <= 1:
+        raise ValueError("min_mean_ratio must be in [0, 1]")
+    return cfg, source, SCALES[cfg["units"]], threshold

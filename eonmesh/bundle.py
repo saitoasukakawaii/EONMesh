@@ -1,0 +1,256 @@
+"""Write and verify EONMesh solver files, diagnostics and provenance."""
+
+import hashlib
+import io
+import json
+from contextlib import redirect_stdout
+from importlib import metadata
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import meshio
+import numpy as np
+
+from . import __version__
+from .config import load_json, recipe
+from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
+from .quality import analyze
+
+
+def _hash(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _write_json(path, obj):
+    path.write_text(
+        json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
+    )
+
+
+def _write_msh(path, domain):
+    labels = [domain.tags, np.full(len(domain.cells), domain.region)]
+    mesh = meshio.Mesh(
+        domain.points,
+        [("triangle", domain.faces), ("tetra", domain.cells)],
+        cell_data={"gmsh:physical": labels, "gmsh:geometrical": labels},
+    )
+    meshio.write(path, mesh, file_format="gmsh22", binary=False)
+
+
+def _write_vtu(directory, points, cells, regions, a, tags):
+    meshio.write_points_cells(
+        directory / "volume.vtu",
+        points,
+        [("tetra", cells)],
+        cell_data={"RegionID": [regions], "MeanRatio": [a.mean_ratio], "Volume_m3": [a.volumes]},
+    )
+    node_ids, indices = np.unique(a.faces.ravel(), return_inverse=True)
+    meshio.write_points_cells(
+        directory / "boundaries.vtu",
+        points[node_ids],
+        [("triangle", indices.reshape(-1, 3))],
+        point_data={"VolumeNodeID": node_ids + 1},
+        cell_data={
+            "BoundaryID": [tags],
+            "OtherSideID": [np.where(a.neighbors >= 0, 13, 0)],
+            "OwnerRegion": [regions[a.owners]],
+        },
+    )
+
+
+def _report(a, domains, pairs):
+    return {
+        **a.report,
+        "length_unit": "m",
+        "volume_unit": "m^3",
+        "patches": patch_stats(domains),
+        "interface_nodes": len(pairs),
+        "mode": "fsi" if len(domains) == 2 else "cfd",
+    }
+
+
+def _generate(geometry, scale, source):
+    if geometry["type"] == "tube":
+        from . import tube
+
+        return tube.generate(geometry, scale)
+    if geometry["type"] == "surface":
+        from . import surface
+
+        return surface.generate(geometry, scale, source)
+    from . import cad
+
+    return cad.generate(geometry, scale, source)
+
+
+def _stage(directory, cfg, source, scale, threshold):
+    digest = _hash(source) if source else None
+    points, cells, regions, boundary = _generate(cfg["geometry"], scale, source)
+    if source and _hash(source) != digest:
+        raise ValueError("geometry file changed during meshing")
+    a = analyze(points, cells, regions, min_mean_ratio=threshold)
+    tags = label_faces(a, boundary)
+    domains = split(points, cells, regions, a, tags)
+    pairs = []
+    if len(domains) == 2:
+        pairs = interface_pairs(*domains)
+        np.savetxt(
+            directory / "interface.csv",
+            pairs,
+            fmt="%d",
+            delimiter=",",
+            header="fluid_node_id,solid_node_id",
+            comments="",
+        )
+    for domain in domains:
+        _write_msh(directory / (domain.name + ".msh"), domain)
+    _write_vtu(directory, points, cells, regions, a, tags)
+    report = _report(a, domains, pairs)
+    _write_json(directory / "quality.json", report)
+    _write_json(directory / "eonsim.json", solver_fragment(domains))
+    _write_json(directory / "recipe.json", cfg)
+    versions = ["numpy", "meshio"]
+    backend = {"tube": None, "cad": "gmsh", "surface": "tetgen"}[cfg["geometry"]["type"]]
+    if backend:
+        versions.append(backend)
+    if source and source.suffix.lower() == ".vtp":
+        versions.append("vtk")
+    _write_json(
+        directory / "manifest.json",
+        {
+            "format": 1,
+            "eonmesh": __version__,
+            "source_sha256": digest,
+            "dependencies": {k: metadata.version(k) for k in versions},
+            "sha256": {path.name: _hash(path) for path in directory.iterdir()},
+        },
+    )
+
+
+def build(config_path, destination):
+    """Publish only a verified directory. Never merge stale files into a run."""
+    cfg, source, scale, threshold = recipe(config_path)
+    destination = Path(destination).absolute()
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"output already exists: {destination}. Choose a new output path")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent, prefix=".eonmesh-") as tmp:
+        staging = Path(tmp) / "run"
+        staging.mkdir()
+        _stage(staging, cfg, source, scale, threshold)
+        report = check(staging)
+        if destination.exists():
+            raise FileExistsError(f"output already exists: {destination}")
+        staging.rename(destination)
+    return report
+
+
+def _read(path):
+    try:
+        # meshio prints a blank line when it encounters a Gmsh section delimiter.
+        with redirect_stdout(io.StringIO()):
+            return meshio.read(path)
+    except SystemExit as exc:
+        raise ValueError(f"cannot parse {path.name}") from exc
+
+
+def _verify_msh(path, domain):
+    with path.open("rb") as f:
+        if f.readline().strip() != b"$MeshFormat" or f.readline().strip() != b"2.2 0 8":
+            raise ValueError(f"{path.name}: expected Gmsh 2.2 ASCII")
+    m = _read(path)
+    if [b.type for b in m.cells] != ["triangle", "tetra"] or not (
+        np.array_equal(m.points, domain.points)
+        and np.array_equal(m.cells[0].data, domain.faces)
+        and np.array_equal(m.cells[1].data, domain.cells)
+    ):
+        raise ValueError(f"{path.name}: coordinates or connectivity do not match VTU")
+    for field in ("gmsh:physical", "gmsh:geometrical"):
+        if (
+            field not in m.cell_data
+            or not np.array_equal(m.cell_data[field][0], domain.tags)
+            or not np.all(m.cell_data[field][1] == domain.region)
+        ):
+            raise ValueError(f"{path.name}: incorrect {field} labels")
+
+
+def _consistent(actual, expected):
+    if isinstance(expected, dict):
+        return (
+            isinstance(actual, dict)
+            and actual.keys() == expected.keys()
+            and all(_consistent(actual[k], v) for k, v in expected.items())
+        )
+    if isinstance(expected, float):
+        return type(actual) is float and np.isclose(actual, expected, rtol=1e-12, atol=0)
+    return actual == expected
+
+
+def check(directory):
+    """Reconstruct quality, patches and interface from exported files without a backend."""
+    directory = Path(directory)
+    manifest = load_json(directory / "manifest.json")
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("sha256"), dict):
+        raise ValueError("invalid output manifest")
+    entries = manifest["sha256"]
+    required = {
+        "volume.vtu",
+        "boundaries.vtu",
+        "fluid.msh",
+        "quality.json",
+        "recipe.json",
+        "eonsim.json",
+    }
+    if (directory / "solid.msh").exists() or (directory / "interface.csv").exists():
+        required.update(("solid.msh", "interface.csv"))
+    if manifest.get("format") != 1 or set(entries) != required:
+        raise ValueError("incomplete or invalid output manifest")
+    for name in sorted(required):
+        if _hash(directory / name) != entries[name]:
+            raise ValueError(f"SHA-256 mismatch: {name}")
+    minimum = load_json(directory / "recipe.json").get("quality", {}).get("min_mean_ratio", 0)
+    volume = _read(directory / "volume.vtu")
+    surface = _read(directory / "boundaries.vtu")
+    if [b.type for b in volume.cells] != ["tetra"] or [b.type for b in surface.cells] != [
+        "triangle"
+    ]:
+        raise ValueError("expected Tet4 volume and Tri3 boundary")
+    points, cells = volume.points, volume.cells[0].data
+    regions = volume.cell_data["RegionID"][0]
+    a = analyze(points, cells, regions, min_mean_ratio=minimum)
+    for name, metric in (("MeanRatio", a.mean_ratio), ("Volume_m3", a.volumes)):
+        if not np.allclose(volume.cell_data[name][0], metric, rtol=1e-12, atol=0):
+            raise ValueError(f"{name} is inconsistent with geometry")
+    surface_ids, local = np.unique(a.faces.ravel(), return_inverse=True)
+    if not (
+        np.array_equal(surface.point_data["VolumeNodeID"], surface_ids + 1)
+        and np.array_equal(surface.points, points[surface_ids])
+        and np.array_equal(surface.cells[0].data, local.reshape(-1, 3))
+        and np.array_equal(surface.cell_data["OtherSideID"][0], np.where(a.neighbors >= 0, 13, 0))
+        and np.array_equal(surface.cell_data["OwnerRegion"][0], regions[a.owners])
+    ):
+        raise ValueError("boundary VTU is inconsistent with tetrahedra")
+    tags = surface.cell_data["BoundaryID"][0]
+    domains = split(points, cells, regions, a, tags)
+    for domain in domains:
+        _verify_msh(directory / (domain.name + ".msh"), domain)
+    if ("solid.msh" in required) != (len(domains) == 2):
+        raise ValueError("domain count does not match manifest")
+    pairs = []
+    if len(domains) == 2:
+        pairs = interface_pairs(*domains)
+        recorded = np.loadtxt(
+            directory / "interface.csv", dtype=np.int64, delimiter=",", skiprows=1
+        )
+        if not np.array_equal(recorded, pairs):
+            raise ValueError("interface mapping does not match mesh")
+    if load_json(directory / "eonsim.json") != solver_fragment(domains):
+        raise ValueError("EONSim fragment does not match mesh")
+    report = _report(a, domains, pairs)
+    if not _consistent(load_json(directory / "quality.json"), report):
+        raise ValueError("quality report does not match geometry")
+    return report

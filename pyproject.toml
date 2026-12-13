@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eonmesh"
+version = "0.1.0"
+description = "Conforming tetrahedral meshes and solver boundary tags for CFD and FSI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "meshio>=5.3.5,<6"]
+
+[project.optional-dependencies]
+surface = ["tetgen>=0.8.3,<0.9"]
+cad = ["gmsh>=4.13,<5"]
+vtp = ["tetgen>=0.8.3,<0.9", "vtk>=9.2,<10"]
+all = ["tetgen>=0.8.3,<0.9", "gmsh>=4.13,<5", "vtk>=9.2,<10"]
+
+[project.scripts]
+eonmesh = "eonmesh.cli:main"
+
+[tool.setuptools]
+packages = ["eonmesh"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "cad",
+    "path": "two-solids.brep",
+    "size": 0.48,
+    "volumes": {"10": [1], "20": [2]},
+    "surfaces": {"1": [3], "2": [2], "11": [6], "12": [5]},
+    "refinement_balls": [
+      {"center": [4, 1.8, 0], "radius": 1, "size": 0.25}
+    ]
+  },
+  "quality": {"min_mean_ratio": 0.01}
+}

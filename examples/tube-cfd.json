@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "tube",
+    "stations": [{"x": 0, "radius": 3}, {"x": 20, "radius": 3}],
+    "sectors": 24, "radial_layers": 4, "axial_size": 0.8
+  },
+  "quality": {"min_mean_ratio": 0.05}
+}

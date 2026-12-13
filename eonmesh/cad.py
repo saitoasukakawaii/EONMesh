@@ -1,0 +1,253 @@
+"""Import CAD solids and mesh their common OCC subdivision with Gmsh."""
+
+from contextlib import contextmanager
+from pathlib import Path
+from threading import RLock
+from uuid import uuid4
+
+import numpy as np
+
+from .config import EXTERIOR, FLUID, SCALES, SOLID, WALL, is_outlet, keys, number, vector
+
+# Gmsh's current model and options are process-wide, even for different callers.
+_LOCK = RLock()
+
+
+@contextmanager
+def _model(path, scale, options):
+    try:
+        import gmsh
+    except (ImportError, OSError) as exc:
+        raise RuntimeError("CAD requires eonmesh[cad] and the Gmsh runtime (libGLU)") from exc
+
+    ext = path.suffix.lower()
+    if ext not in (".step", ".stp", ".brep"):
+        raise ValueError("expected a .step, .stp or .brep CAD file")
+    if ext != ".brep" and scale != SCALES["mm"]:
+        raise ValueError("STEP requires units 'mm' (OpenCASCADE target unit)")
+    if not path.is_file():
+        raise ValueError(f"CAD file not found: {path}")
+
+    with _LOCK:
+        owned = not gmsh.isInitialized()
+        if owned:
+            gmsh.initialize(readConfigFiles=False, interruptible=False)
+        model, opt = gmsh.model, gmsh.option
+        previous = model.getCurrent()
+        saved = {}
+        name = f"eonmesh-{uuid4().hex}"
+        try:
+            saved_unit = opt.getString("Geometry.OCCTargetUnit")
+            model.add(name)
+            for key, value in {"General.Terminal": 0, "General.NumThreads": 1, **options}.items():
+                saved[key] = opt.getNumber(key)
+                opt.setNumber(key, value)
+            opt.setString("Geometry.OCCTargetUnit", "MM")
+            fmt = "brep" if ext == ".brep" else "step"
+            shapes = model.occ.importShapes(str(path), format=fmt)
+            bodies = [entity for entity in shapes if entity[0] == 3]
+            if not bodies:
+                raise ValueError("CAD file contains no closed volume")
+            if len(bodies) > 1:
+                # One common topology eliminates separate coincident interface meshes.
+                model.occ.fragment(bodies[:1], bodies[1:])
+            model.occ.synchronize()
+            yield model
+        except (ValueError, MemoryError):
+            raise
+        except Exception as exc:
+            raise ValueError(f"Gmsh failed on {path.name}: {exc}") from exc
+        finally:
+            if owned:
+                gmsh.finalize()
+            elif model.getCurrent() == name:
+                model.remove()
+                model.setCurrent(previous)
+                opt.setString("Geometry.OCCTargetUnit", saved_unit)
+                for key, value in saved.items():
+                    opt.setNumber(key, value)
+
+
+def _topology(model):
+    volumes = [tag for _, tag in model.getEntities(3)]
+    adjacent = {}
+    for dim, tag in model.getEntities(2):
+        parents = sorted(map(int, model.getAdjacencies(dim, tag)[0]))
+        if len(parents) not in (1, 2):
+            raise ValueError(f"CAD surface {tag} must bound one or two volumes")
+        adjacent[tag] = parents
+    if not volumes or not adjacent:
+        raise ValueError("empty CAD subdivision")
+    return volumes, adjacent
+
+
+def inspect(path: Path, units: str) -> dict:
+    """List IDs after fragmentation. Coordinates and measures use the recipe units."""
+    if not isinstance(units, str) or units not in SCALES:
+        raise ValueError("units must be m, cm, mm or um")
+    with _model(Path(path), SCALES[units], {}) as model:
+        volumes, adjacent = _topology(model)
+        occ = model.occ
+
+        def describe(dim, tag):
+            return {
+                "id": tag,
+                "bounds": list(occ.getBoundingBox(dim, tag)),
+                "center_of_mass": list(occ.getCenterOfMass(dim, tag)),
+                "volume" if dim == 3 else "area": occ.getMass(dim, tag),
+            }
+
+        return {
+            "units": units,
+            "volumes": [describe(3, tag) for tag in volumes],
+            "surfaces": [
+                {**describe(2, tag), "adjacent_volumes": parents}
+                for tag, parents in adjacent.items()
+            ],
+        }
+
+
+def _assignments(groups, name):
+    if not isinstance(groups, dict) or (name == "volumes" and not groups):
+        raise ValueError(f"cad.{name} must map string tags to entity ID lists")
+    mapping = {}
+    for key, ids in groups.items():
+        if not isinstance(key, str) or not key.isascii() or not key.isdecimal() or key[0] == "0":
+            raise ValueError(f"invalid {name} physical tag {key!r}")
+        tag = int(key)
+        if name == "volumes":
+            valid = tag in (FLUID, SOLID)
+        else:
+            valid = tag in (1, WALL, 11, 12, EXTERIOR) or is_outlet(tag)
+        if not valid:
+            raise ValueError(f"unsupported {name} physical tag {key}")
+        if not isinstance(ids, list) or not ids:
+            raise ValueError(f"{name}.{key} requires a nonempty list of entity IDs")
+        for entity in ids:
+            if type(entity) is not int or entity <= 0 or entity in mapping:
+                raise ValueError(f"invalid or repeated CAD ID {entity!r} in {name}")
+            mapping[entity] = tag
+    return mapping
+
+
+def _classify(model, regions, tags):
+    volumes, adjacent = _topology(model)
+    if set(volumes) != set(regions) or FLUID not in regions.values():
+        raise ValueError(f"assign all post-fragment volume IDs {volumes} with fluid tag 10")
+    if not tags.keys() <= adjacent.keys():
+        raise ValueError(f"unknown CAD surface IDs {sorted(tags.keys() - adjacent.keys())}")
+    fsi = SOLID in regions.values()
+    has_interface = False
+    exterior = {}
+    for face, parents in adjacent.items():
+        if len(parents) == 2:
+            if face in tags:
+                raise ValueError(f"internal surface {face} must not be tagged")
+            has_interface |= regions[parents[0]] != regions[parents[1]]
+            continue
+        if regions[parents[0]] == FLUID:
+            tag = tags.get(face, None if fsi else WALL)
+            if tag is None or not (tag == 1 or is_outlet(tag) or (tag == WALL and not fsi)):
+                raise ValueError(f"invalid or missing fluid exterior tag on surface {face}")
+        else:
+            tag = tags.get(face, EXTERIOR)
+            if tag not in (11, 12, EXTERIOR):
+                raise ValueError(f"invalid solid exterior tag on surface {face}")
+        exterior[face] = tag
+
+    used = set(exterior.values())
+    if used != {WALL} and (1 not in used or not any(map(is_outlet, used))):
+        raise ValueError("fluid requires an inlet (1) and an outlet (2 or >=100)")
+    if fsi and (not has_interface or not {11, 12, EXTERIOR} <= used):
+        raise ValueError("FSI requires a shared interface and solid tags 11, 12 and 14")
+    if not fsi and WALL not in used:
+        raise ValueError("CFD requires a wall (3)")
+    return exterior
+
+
+def _balls(config, size):
+    if not isinstance(config, list) or not all(isinstance(b, dict) for b in config):
+        raise ValueError("refinement_balls must be a list of objects")
+    for ball in config:
+        keys(ball, ("center", "radius", "size"))
+        x, y, z = vector(ball["center"], "ball.center")
+        radius = number(ball["radius"], "ball.radius")
+        local = number(ball["size"], "ball.size")
+        if local >= size:
+            raise ValueError("ball.size must be smaller than cad.size")
+        yield {
+            "XCenter": x,
+            "YCenter": y,
+            "ZCenter": z,
+            "Radius": radius,
+            "VIn": local,
+            "VOut": size,
+        }
+
+
+def _extract(mesh, regions, exterior, scale):
+    ids, coords, _ = mesh.getNodes(returnParametricCoord=False)
+    order = np.argsort(ids)
+    ids = ids[order]
+    points = coords.reshape(-1, 3)[order] * scale
+
+    def elements(dim, entity):
+        types, _, nodes = mesh.getElements(dim, entity)
+        if list(types) != ([4] if dim == 3 else [2]) or not len(nodes[0]):
+            raise ValueError(f"expected a nonempty linear simplex mesh on entity {(dim, entity)}")
+        # Gmsh IDs need not be dense or in the same order as the coordinates.
+        indices = np.searchsorted(ids, nodes[0])
+        if np.any(indices >= len(ids)) or not np.array_equal(ids[indices], nodes[0]):
+            raise ValueError("Gmsh element references an unknown node")
+        return indices.reshape(-1, dim + 1)
+
+    cells, labels = [], []
+    for entity, region in sorted(regions.items()):
+        tets = elements(3, entity)
+        cells.append(tets)
+        labels.append(np.full(len(tets), region, dtype=np.int64))
+    boundary = {}
+    for entity, tag in exterior.items():
+        for tri in np.sort(elements(2, entity), axis=1).tolist():
+            face = tuple(tri)
+            if face in boundary:
+                raise ValueError("duplicate CAD exterior triangle")
+            boundary[face] = tag
+    return points, np.vstack(cells), np.concatenate(labels), boundary
+
+
+def generate(config: dict, scale: float, path: Path) -> tuple:
+    """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
+    keys(config, ("type", "path", "size", "volumes", "surfaces"), ("refinement_balls",))
+    if config["type"] != "cad" or not isinstance(config["path"], str) or not config["path"]:
+        raise ValueError("expected geometry type 'cad' with a path")
+    scale = number(scale, "scale")
+    size = number(config["size"], "cad.size")
+    regions = _assignments(config["volumes"], "volumes")
+    tags = _assignments(config["surfaces"], "surfaces")
+    balls = list(_balls(config.get("refinement_balls", []), size))
+    options = {
+        "Mesh.MeshSizeMin": min((b["VIn"] for b in balls), default=size),
+        "Mesh.MeshSizeMax": size,
+        "Mesh.MeshSizeFactor": 1,
+        "Mesh.MeshSizeFromPoints": 0,
+        "Mesh.MeshSizeFromCurvature": 0,
+        "Mesh.MeshSizeExtendFromBoundary": 0,
+        "Mesh.ElementOrder": 1,
+        "Mesh.RecombineAll": 0,
+    }
+    with _model(Path(path), scale, options) as model:
+        exterior = _classify(model, regions, tags)
+        field = model.mesh.field
+        fields = []
+        for ball in balls:
+            index = field.add("Ball")
+            for key, value in ball.items():
+                field.setNumber(index, key, value)
+            fields.append(index)
+        if fields:
+            background = field.add("Min")
+            field.setNumbers(background, "FieldsList", fields)
+            field.setAsBackgroundMesh(background)
+        model.mesh.generate(3)
+        return _extract(model.mesh, regions, exterior, scale)
