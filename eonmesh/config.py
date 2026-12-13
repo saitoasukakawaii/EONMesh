@@ -58,7 +58,7 @@ def is_outlet(tag):
 
 def recipe(path):
     cfg = load_json(path)
-    keys(cfg, ("version", "units", "geometry"), ("quality", "centerline", "adapt", "meshopt"))
+    keys(cfg, ("version", "units", "geometry"), ("quality", "centerline", "adapt", "meshopt", "repair"))
     if type(cfg["version"]) is not int or cfg["version"] != 1:
         raise ValueError("version must be 1")
     if not isinstance(cfg["units"], str) or cfg["units"] not in SCALES:
@@ -74,6 +74,13 @@ def recipe(path):
     ):
         raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection or labelled_tet")
     source = None
+    if "repair" in cfg:
+        from .repair import settings
+
+        settings(cfg["repair"])
+        if ("adapt" in cfg or "meshopt" in cfg or geometry["type"] == "hybrid"
+                or "boundary_layer" in geometry):
+            raise ValueError("repair requires fixed Tet4 topology, without MMG/PDE/prism stages")
     if geometry["type"] == "surface" and "boundary_layer" in geometry and ("adapt" in cfg or "meshopt" in cfg):
         raise ValueError("fluid prism layers cannot be combined with adaptation or PDE optimization")
     if geometry["type"] == "hybrid" and ("adapt" in cfg or "centerline" in cfg or "meshopt" in cfg):

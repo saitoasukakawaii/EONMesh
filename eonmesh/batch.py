@@ -79,7 +79,7 @@ def run_batch(spec_path, destination):
         raise ValueError("comparison tolerances must be in [0,1)")
     names, recipes, planned = set(), set(), []
     for case in cases:
-        keys(case, ("name", "recipe"), ("meshing",))
+        keys(case, ("name", "recipe"), ("meshing", "repair"))
         name = case["name"]
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name):
             raise ValueError("unsafe batch case name")
@@ -91,6 +91,12 @@ def run_batch(spec_path, destination):
         path = (spec_path.parent / case["recipe"]).resolve(strict=True)
         cfg, source, _, _ = recipe(path)
         cfg = _variant(cfg, case.get("meshing", {}))
+        if "repair" in case:
+            from .repair import settings
+
+            cfg["repair"] = settings(case["repair"])
+            if "adapt" in cfg or "meshopt" in cfg or cfg["geometry"]["type"] == "hybrid" or "boundary_layer" in cfg["geometry"]:
+                raise ValueError("batch repair requires fixed Tet4 topology")
         if source is not None:
             cfg["geometry"]["path"] = str(source)
         recipes.add(path)

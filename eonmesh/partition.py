@@ -25,7 +25,10 @@ def partition_cells(points, cells, parts):
     n = len(cells)
     if type(parts) is not int or not 1 <= parts <= min(n, 4096):
         raise ValueError("parts must be an integer in [1,min(cells,4096)]")
-    centers = points[cells].mean(axis=1)
+    centers = np.empty((n, 3), dtype=float)
+    for begin in range(0, n, 131072):
+        end = min(begin + 131072, n)
+        centers[begin:end] = points[cells[begin:end]].mean(axis=1)
     owner = np.empty(n, dtype=np.int32)
 
     def divide(ids, low, high):
@@ -34,7 +37,8 @@ def partition_cells(points, cells, parts):
             return
         count = high - low
         middle = low + count // 2
-        axis = int(np.argmax(np.ptp(centers[ids], axis=0)))
+        spans = [np.ptp(centers[ids, axis]) for axis in range(3)]
+        axis = int(np.argmax(spans))
         ordered = ids[np.lexsort((ids, centers[ids, axis]))]
         # Allocate floor/ceil per rank, rather than accumulating rounding error.
         q, extra = divmod(n, parts)

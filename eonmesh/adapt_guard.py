@@ -37,13 +37,14 @@ def violations(before, after, policy):
     return failures
 
 
-def snapshot(path, state):
+def snapshot(path, state, *, anatomy=None):
     points, cells, regions, analysis, tags = state
-    meshio.write_points_cells(
-        path, points, [("triangle", analysis.faces), ("tetra", cells)],
-        cell_data={"BoundaryID": [tags, np.zeros(len(cells), dtype=np.int64)],
-                   "RegionID": [np.zeros(len(tags), dtype=np.int64), regions]},
-    )
+    fields = {"BoundaryID": [tags, np.zeros(len(cells), dtype=np.int64)],
+              "RegionID": [np.zeros(len(tags), dtype=np.int64), regions]}
+    if anatomy is not None:
+        fields["AnatomyID"] = [np.zeros(len(tags), dtype=np.int64), anatomy]
+    meshio.write_points_cells(path, points, [("triangle", analysis.faces), ("tetra", cells)],
+                             cell_data=fields)
 
 
 def read_snapshot(path):

@@ -87,3 +87,10 @@ eonmesh check out/dissection
 ### Cross-repository mesh qualification (MESH-18)
 
 The pinned EONSim integration workflow also builds a narrow native reader against EONSim::mesh. It checks small CFD, conforming FSI and PDE-optimized FSI bundles against the independent EONMesh quality report, prepares native METIS/HDF5 partitions for 1, 2 and 4 ranks and reads every rank back to verify ownership, geometry, connectivity and physical tags. This gate validates mesh ingestion and partitioning, not fluid/solid equations, transient stability or physical FSI convergence. The standalone EONMesh RCB export remains a separate diagnostic format. See the CI artifacts for observed results.
+
+### 几何验收、固定界面修复与物理交接
+
+- [MESH-07/08/13：夹层解剖独立检查及局部 Tet4 质量修复](docs/closure-quality.md)
+- `eonmesh batch examples/branch-closure.json -o out/branch-closure`：对同一分叉几何进行实际质量筛选。
+- `python tests/benchmark_large_mesh.py --grid 56 --parts 8`：独立 Linux 进程内 1,053,696 个 Tet4 的生成、质量、拓扑与分区布局耗时和峰值内存；不包含求解或磁盘 I/O。
+- Mesh closure evidence CI 在固定 EONMedImage 提交上检查实际共形五标签输出、空间壁厚和 MMG 度量；在固定 EONSim-new main 提交上运行制造解 CFD 和短时非零弹性 FSI（1/2 rank）。生成实际验收报告，不以 CI 配置本身作为验证结果。合成几何，不涉及真实患者数据。
