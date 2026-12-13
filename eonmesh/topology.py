@@ -22,6 +22,20 @@ def _incidence(elements, sides):
 
 def _component_sizes(n, owners, paired):
     """Union only elements sharing a complete face/edge, not just a vertex."""
+    # Sparse compiled graph traversal for large meshes when SciPy is installed.
+    # Keep the dependency-free union-find for the base package and small graphs.
+    if n >= 10000:
+        try:
+            from scipy.sparse import coo_matrix
+            from scipy.sparse.csgraph import connected_components
+        except ImportError:
+            pass
+        else:
+            left, right = owners[:-1][paired], owners[1:][paired]
+            graph = coo_matrix((np.ones(len(left), dtype=np.uint8), (left, right)),
+                               shape=(n, n)).tocsr()
+            _, labels = connected_components(graph, directed=False)
+            return np.sort(np.bincount(labels))[::-1].tolist()
     parent = list(range(n))
     size = [1] * n
 

@@ -126,7 +126,8 @@ def _stage(directory, cfg, source, scale, threshold):
     digest = _hash(source) if source else None
     geom = cfg["geometry"]
     points, cells, regions, boundary, *fields = _generate(geom, scale, source)
-    anatomy = fields[0] if fields else None
+    layout = fields[0] if fields and isinstance(fields[0], dict) else None
+    anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
         raise ValueError("geometry file changed during meshing")
     a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg) else threshold)
@@ -146,9 +147,20 @@ def _stage(directory, cfg, source, scale, threshold):
     if "adapt" in cfg:
         from .adapt import remesh
 
+        before_adaptation = (points, cells, regions, a, tags)
+        if cfg["adapt"]["mode"] in ("anisotropic", "anisotropic-centerline"):
+            from .metric import write_snapshot
+
+            write_snapshot(directory / "adaptation_metric.vtu", points, cfg["adapt"], scale, lines)
         points, cells, regions, a, tags, audit = remesh(
             points, cells, regions, a, tags, cfg["adapt"], scale, lines
         )
+        if "quality_guard" in cfg["adapt"]:
+            from .adapt_guard import apply
+
+            points, cells, regions, a, tags = apply(
+                directory, before_adaptation, (points, cells, regions, a, tags), audit, cfg["adapt"]
+            )
         if "meshopt" not in cfg and a.mean_ratio.min() < threshold:
             raise ValueError("MMG3D result below min_mean_ratio")
         domains = split(points, cells, regions, a, tags)
@@ -175,6 +187,10 @@ def _stage(directory, cfg, source, scale, threshold):
     for domain in domains:
         _write_msh(directory / (domain.name + ".msh"), domain)
     _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines)
+    if layout is not None:
+        from .prisms import write
+
+        write(directory, points, cells, regions, a, tags, geom, layout)
     report = _report(a, domains, pairs, anatomy, regions, lines)
     _write_json(directory / "quality.json", report)
     _write_json(directory / "eonsim.json", solver_fragment(domains))
@@ -182,6 +198,8 @@ def _stage(directory, cfg, source, scale, threshold):
     versions = ["numpy", "meshio"]
     if geom["type"] == "surface":
         versions += ["libigl", "netgen-mesher" if geom.get("backend") == "netgen" else "tetgen"]
+        if isinstance(geom.get("wall", {}).get("thickness"), dict):
+            versions.append("scipy")
     if geom["type"] == "cad":
         versions.append("gmsh")
     if geom["type"] == "dissection":
@@ -287,10 +305,20 @@ def check(directory):
         "eonsim.json",
     }
     cfg = load_json(directory / "recipe.json")
+    if "boundary_layer" in cfg["geometry"]:
+        from .prisms import FILES
+
+        required.update(FILES)
     if "centerline" in cfg:
         required.add("centerline.vtu")
     if "adapt" in cfg:
         required.add("adaptation.json")
+        if cfg["adapt"]["mode"] in ("anisotropic", "anisotropic-centerline"):
+            required.add("adaptation_metric.vtu")
+        if "quality_guard" in cfg["adapt"]:
+            from .adapt_guard import FILES
+
+            required.update(FILES)
     if "meshopt" in cfg:
         required.update(("meshopt.json", "meshopt_before.vtu"))
     if (directory / "solid.msh").exists() or (directory / "interface.csv").exists():
@@ -331,6 +359,24 @@ def check(directory):
         if not _consistent(audit["after"], intermediate_report) or audit["mode"] != cfg["adapt"]["mode"]:
             raise ValueError("inconsistent adaptation report")
         settings = cfg["adapt"]
+        if "quality_guard" in settings:
+            from .adapt_guard import verify
+
+            selected = (points, cells, regions, a, surface.cell_data["BoundaryID"][0])
+            if "meshopt" in cfg:
+                prior = _read(directory / "meshopt_before.vtu")
+                selected = (prior.points, cells, regions, None, selected[4])
+            verify(directory, audit, settings, selected, SCALES[cfg["units"]])
+        if settings["mode"] in ("anisotropic", "anisotropic-centerline"):
+            from .metric import verify_snapshot
+
+            input_points = None
+            if "quality_guard" in settings:
+                from .adapt_guard import read_snapshot, FILES
+
+                input_points = read_snapshot(directory / FILES[0])[0]
+            verify_snapshot(directory / "adaptation_metric.vtu", settings, SCALES[cfg["units"]],
+                            lines, audit["metric"], input_points)
         if audit["preserve_surface"] != settings.get("preserve_surface", True) or (
             ("-nosurf" in audit["arguments"]) != audit["preserve_surface"]
         ):
@@ -359,6 +405,10 @@ def check(directory):
         raise ValueError("boundary VTU is inconsistent with tetrahedra")
     tags = surface.cell_data["BoundaryID"][0]
     domains = split(points, cells, regions, a, tags)
+    if "boundary_layer" in cfg["geometry"]:
+        from .prisms import verify
+
+        verify(directory, points, cells, regions, a, tags, cfg["geometry"])
     if lines is not None:
         lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
     if cfg["geometry"]["type"] == "labelled_tet":

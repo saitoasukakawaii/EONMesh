@@ -77,3 +77,13 @@ eonmesh check out/dissection
 ## 医学标签 Tet4 导入（研究接口）
 
 `geometry.type: "labelled_tet"` 接收 EONMedImage 生成的同节点五解剖分区 Tet4 NPZ：标量整数 `format=1`、`points`（配方单位）、零基 `cells`、逐单元 `anatomy`（1 TL、2 FL、3 flap、4 wall、5 tears）、完整外表面 `exterior_faces` 和 `exterior_tags`。所有数组禁止 pickle；不接受未标记流体外表面、重复面或任意非五标签模型。流固界面由单元邻接关系推导，严格检查域连通性、边界边和相反法向。此导入不会平滑、修复或保证患者几何全局无自交；暂不支持该类型的中心线、MMG 与 PDE 优化。
+
+## 网格质量与工作流（后续开发）
+
+- [MMG 分域质量约束及回退](docs/quality-guard.md)
+- [分叉参数扫描、批处理与 EONMedImage v1 导入](docs/batch-medical.md)
+- [Tet4 网格拓扑审查](docs/topology.md) 与 [分区、幽灵单元](docs/partition.md)
+
+### Cross-repository mesh qualification (MESH-18)
+
+The pinned EONSim integration workflow also builds a narrow native reader against EONSim::mesh. It checks small CFD, conforming FSI and PDE-optimized FSI bundles against the independent EONMesh quality report, prepares native METIS/HDF5 partitions for 1, 2 and 4 ranks and reads every rank back to verify ownership, geometry, connectivity and physical tags. This gate validates mesh ingestion and partitioning, not fluid/solid equations, transient stability or physical FSI convergence. The standalone EONMesh RCB export remains a separate diagnostic format. See the CI artifacts for observed results.

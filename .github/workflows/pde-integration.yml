@@ -5,6 +5,8 @@ on:
       - '.github/workflows/pde-integration.yml'
       - 'eonmesh/**'
       - 'tests/test_pdeopt.py'
+      - 'tests/eonsim_readback.cpp'
+      - 'tests/verify_eonsim_readback.py'
       - 'examples/pde-fsi.json'
       - 'pyproject.toml'
   workflow_dispatch:
@@ -56,10 +58,12 @@ jobs:
           export PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" PETSC_DIR="$CONDA_PREFIX"
           export CC="$CONDA_PREFIX/bin/gcc" CXX="$CONDA_PREFIX/bin/g++"
           unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH PETSC_ARCH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+          printf '\nadd_executable(eonmesh-reader "%s/tests/eonsim_readback.cpp")\ntarget_link_libraries(eonmesh-reader PRIVATE EONSim::mesh)\n' "$GITHUB_WORKSPACE" >> eonsim-core/CMakeLists.txt
           cmake -S eonsim-core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DEONSIM_VERIFY_LOCKED_RUNTIME=ON "-DCMAKE_PREFIX_PATH=$CONDA_PREFIX" \
             "-DMPIEXEC_EXECUTABLE=$CONDA_PREFIX/bin/mpiexec" -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS
-          cmake --build "$build" --target eonsim-meshopt --parallel 2
+          cmake --build "$build" --target eonsim-meshopt eonmesh-reader --parallel 2
+          echo "EONSIM_READER=$build/eonmesh-reader" >> "$GITHUB_ENV"
           echo "EONSIM_MESHOPT=$build/eonsim-meshopt" >> "$GITHUB_ENV"
           echo "EONSIM_MPIEXEC=$CONDA_PREFIX/bin/mpiexec" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$CONDA_PREFIX/lib" >> "$GITHUB_ENV"
@@ -79,6 +83,11 @@ jobs:
           python eonsim-core/tests/verify_meshopt.py "$EONSIM_MESHOPT" "$EONSIM_MPIEXEC" | tee evidence/mpi-oracle.txt
           python -m eonmesh.cli build examples/pde-fsi.json -o evidence/bundle
           python -m eonmesh.cli check evidence/bundle | tee evidence/bundle-check.txt
+      - name: CFD and FSI real importer and native METIS HDF5 partition readback
+        shell: bash
+        run: |
+          set -eo pipefail
+          python tests/verify_eonsim_readback.py "$EONSIM_READER" evidence/native-reader --pde-bundle evidence/bundle | tee evidence/native-reader.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
