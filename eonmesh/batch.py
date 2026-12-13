@@ -72,7 +72,7 @@ def run_batch(spec_path, destination, *, cache_dir=None):
     spec_path = Path(spec_path).resolve(strict=True)
     spec = load_json(spec_path)
     keys(spec, ("version", "cases"), ("reference", "max_volume_change", "max_patch_area_change",
-                                     "strict_topology"))
+                                     "strict_topology", "pareto"))
     if type(spec["version"]) is not int or spec["version"] != 1:
         raise ValueError("batch version must be 1")
     strict = spec.get("strict_topology", True)
@@ -85,6 +85,12 @@ def run_batch(spec_path, destination, *, cache_dir=None):
     area_tol = number(spec.get("max_patch_area_change", .02), "max_patch_area_change", positive=False)
     if not 0 <= volume_tol < 1 or not 0 <= area_tol < 1:
         raise ValueError("comparison tolerances must be in [0,1)")
+    if "pareto" in spec:
+        from .pareto import settings
+
+        settings(spec["pareto"])
+        if "reference" not in spec or not strict:
+            raise ValueError("Pareto comparison requires reference and strict_topology=true")
     names, recipes, planned = set(), set(), []
     for case in cases:
         keys(case, ("name", "recipe"), ("meshing", "repair", "adapt"))
@@ -198,6 +204,11 @@ def run_batch(spec_path, destination, *, cache_dir=None):
                    "cases": results, "ranking": ranking,
                    "all_passed": all(x["status"] == "passed" and not x.get("comparison_failures")
                                      for x in results.values())}
+        if "pareto" in spec:
+            from .pareto import select
+
+            receipt["pareto"] = select(reports, ranking, spec["pareto"])
+            receipt["all_passed"] &= bool(receipt["pareto"]["front"])
         _write_json(stage / "batch.json", receipt)
         if destination.exists() or destination.is_symlink():
             raise FileExistsError(destination)
