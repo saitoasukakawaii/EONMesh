@@ -22,7 +22,7 @@ class CurvedPureTests(unittest.TestCase):
 
 @unittest.skipUnless(gmsh is not None,"requires Gmsh runtime")
 class GmshCurvedTests(unittest.TestCase):
-    def fixture(self,path,p,version):
+    def fixture(self,path,p,version,segments=1):
         gmsh.initialize(readConfigFiles=False,interruptible=False)
         try:
             gmsh.option.setNumber("General.Terminal",0)
@@ -30,7 +30,7 @@ class GmshCurvedTests(unittest.TestCase):
             tag=gmsh.model.occ.addBox(0,0,0,1,1,1)
             gmsh.model.occ.synchronize()
             for _,edge in gmsh.model.getEntities(1):
-                gmsh.model.mesh.setTransfiniteCurve(edge,2)
+                gmsh.model.mesh.setTransfiniteCurve(edge,segments+1)
             for _,face in gmsh.model.getEntities(2):
                 gmsh.model.mesh.setTransfiniteSurface(face)
                 gmsh.model.mesh.setRecombine(2,face)
