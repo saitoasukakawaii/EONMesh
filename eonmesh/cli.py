@@ -73,6 +73,11 @@ def main(argv=None):
     fsi_est.add_argument("solid",type=Path)
     fsi_est.add_argument("--settings",type=Path,required=True)
     fsi_est.add_argument("-o","--out",type=Path,required=True)
+    transfer = commands.add_parser("transfer-history", help="verified nested P1/P0 reference history transfer")
+    transfer.add_argument("source",type=Path)
+    transfer.add_argument("derived",type=Path)
+    transfer.add_argument("spec",type=Path)
+    transfer.add_argument("-o","--out",type=Path,required=True)
     trans = commands.add_parser("transform", help="derive immutable Tet4 mesh by flips or edge-star refinement")
     trans.add_argument("source",type=Path)
     trans.add_argument("--method",choices=["flips","refine"],required=True)
@@ -149,6 +154,11 @@ def main(argv=None):
             report = (hotspot_bundle(args.out, limit=args.limit, threshold=args.threshold)
                       if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command=="transfer-history":
+            from .prolong import transfer
+            report=transfer(args.source,args.derived,args.spec,args.out)
+            print(json.dumps(report,indent=2,allow_nan=False))
             return 0
         if args.command=="estimate-fsi":
             from .fsi_estimate import estimate_fsi

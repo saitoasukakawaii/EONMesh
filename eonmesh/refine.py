@@ -16,13 +16,16 @@ EDGES=np.array(list(combinations(range(4),2)))
 
 def settings(cfg):
     from .config import keys, number
-    keys(cfg,(),("max_edges","min_quality","parts","workers"))
+    keys(cfg,(),("max_edges","min_quality","parts","workers","edge_policy"))
     n=cfg.get("max_edges",1000);parts=cfg.get("parts",1);workers=cfg.get("workers",1)
     floor=number(cfg.get("min_quality",.01),"min_quality")
     if (type(n) is not int or not 1<=n<=100000 or type(parts) is not int or not 1<=parts<=4096
             or type(workers) is not int or not 1<=workers<=32 or floor>1):
         raise ValueError("invalid edge-star refinement controls")
-    return {"max_edges":n,"min_quality":floor,"parts":parts,"workers":workers}
+    policy=cfg.get("edge_policy","interior")
+    if policy not in ("interior","interface","both"):
+        raise ValueError("edge_policy must be interior, interface or both")
+    return {"max_edges":n,"min_quality":floor,"parts":parts,"workers":workers,"edge_policy":policy}
 
 
 def _children(cells,edge,mid):
@@ -47,6 +50,21 @@ def evaluate_star(task):
     return edge,ids,middle
 
 
+def edge_sets(analysis):
+    """Physical exterior and material-interface edge identities."""
+    exterior={tuple(sorted(e)) for f in analysis.faces[analysis.neighbors<0].tolist()
+              for e in combinations(f,2)}
+    interface={tuple(sorted(e)) for f in analysis.faces[analysis.neighbors>=0].tolist()
+               for e in combinations(f,2)}
+    return exterior,interface
+
+
+def eligible(edge,exterior,interface,policy):
+    if edge in exterior:return False
+    if edge in interface:return policy in ("interface","both")
+    return policy in ("interior","both")
+
+
 def refine(points,cells,regions,marked,config,*,evaluator=None):
     p=settings(config);a=analyze(points,cells,regions)
     if len(cells)>1000000:
@@ -56,12 +74,12 @@ def refine(points,cells,regions,marked,config,*,evaluator=None):
         raise ValueError("marked cells must be a nonempty integer array")
     if marked.min()<0 or marked.max()>=len(cells) or len(np.unique(marked))!=len(marked):
         raise ValueError("invalid or duplicate marked cell IDs")
-    protected={tuple(sorted(e)) for f in a.faces.tolist() for e in combinations(f,2)}
+    exterior,interface=edge_sets(a)
     proposed={}
     for rank,ci in enumerate(marked.tolist()):
         t=cells[ci]
         for edge in sorted((tuple(sorted(e)) for e in t[EDGES]),key=lambda e:(-float(np.linalg.norm(points[e[0]]-points[e[1]])),e)):
-            if edge not in protected:
+            if eligible(edge,exterior,interface,p["edge_policy"]):
                 proposed.setdefault(edge,rank)
                 break
     incidence={e:[] for e in proposed}
@@ -75,7 +93,8 @@ def refine(points,cells,regions,marked,config,*,evaluator=None):
     # is not: each split affects the two faces containing the split edge.
     for edge in sorted(proposed,key=lambda e:(proposed[e],e)):
         ids=incidence[edge]
-        if used.intersection(ids) or len(set(regions[ids]))!=1:
+        labels=set(regions[ids])
+        if used.intersection(ids) or (edge in interface and labels!={10,20}) or (edge not in interface and len(labels)!=1):
             continue
         stars.append((edge,ids))
         used.update(ids)

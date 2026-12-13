@@ -26,13 +26,46 @@ def _boundary(a,r,tags):
             for f,o,n,tag in zip(a.faces,a.owners,a.neighbors,tags)}
 
 
-def _verify_geometry(old,p,t,r,method,floor):
+def _expected_boundary(old,history):
+    """Reconstruct interface triangles independently from recorded splits.
+
+    Exterior faces remain identical; an internal material face may be
+    partitioned into exactly two triangles with the same material owners.
+    """
+    x,c,reg,a,tags,_=old
+    original=_boundary(a,reg,tags)
+    from itertools import combinations
+    from .refine import edge_sets
+    ext,interface=edge_sets(a)
+    mids={}
+    for step in history:
+        edge=tuple(step["edge"])
+        if edge in ext:raise ValueError("refinement changed exterior edge")
+        if edge in interface:
+            if edge in mids:raise ValueError("duplicate interface split")
+            mids[edge]=step["midpoint"]
+    expected={}
+    for face,labels in original.items():
+        matches=[(edge,mids[edge]) for edge in combinations(face,2) if edge in mids]
+        if len(matches)>1:raise ValueError("multiple splits on protected face in one pass")
+        if not matches:
+            expected[face]=labels
+        else:
+            if labels[1]==0:raise ValueError("exterior refinement is not supported")
+            (u,v),mid=matches[0]
+            w=next(i for i in face if i not in (u,v))
+            expected[tuple(sorted((u,mid,w)))]=labels
+            expected[tuple(sorted((mid,v,w)))]=labels
+    return expected
+
+
+def _verify_geometry(old,p,t,r,method,floor,history=()):
     x,c,reg,a,tags,_=old
     if (len(p)<len(x) or not np.array_equal(p[:len(x)],x) or
             method=="flips" and len(p)!=len(x)):
         raise ValueError("transform moved original vertices")
     q=analyze(p,t,r,min_mean_ratio=0)
-    original=_boundary(a,reg,tags)
+    original=_expected_boundary(old,history) if method=="refine" else _boundary(a,reg,tags)
     try:newtags=np.array([original[tuple(sorted(f))][2] for f in q.faces],dtype=np.int64)
     except KeyError as exc:raise ValueError("transform changed protected faces") from exc
     if _boundary(q,r,newtags)!=original:
@@ -105,13 +138,13 @@ def _replay(old,p,t,r,method,history,config,marked):
         if cells!=set(_canonical(t,r)) or len(cells)!=len(t):
             raise ValueError("flip history differs from final mesh")
     else:
-        from .refine import _children
+        from .refine import _children,edge_sets,eligible
         from .partition import partition_cells
         from itertools import combinations
         if len(history)>config["max_edges"] or len(p)!=len(x)+len(history):
             raise ValueError("invalid refinement operation budget")
         owner=partition_cells(x,c,config["parts"])
-        protected={tuple(sorted(e)) for f in a.faces.tolist() for e in combinations(f,2)}
+        exterior,interface=edge_sets(a)
         replacements={}
         edges={tuple(step["edge"]):[] for step in history}
         for ci,cell in enumerate(c.tolist()):
@@ -120,11 +153,13 @@ def _replay(old,p,t,r,method,history,config,marked):
         marked_set=set(marked)
         for i,step in enumerate(history):
             edge=tuple(step["edge"]);mid=step["midpoint"]
-            if len(edge)!=2 or not 0<=edge[0]<edge[1]<len(x) or edge in protected or mid!=len(x)+i:
+            if len(edge)!=2 or not 0<=edge[0]<edge[1]<len(x) or not eligible(edge,exterior,interface,config["edge_policy"]) or mid!=len(x)+i:
                 raise ValueError("invalid protected refinement edge")
             ids=edges[edge]
             if (not ids or ids!=step["cells"] or set(ids)&replacements.keys()
-                    or not set(ids)&marked_set or len(set(reg[ids]))!=1
+                    or not set(ids)&marked_set
+                    or (edge in interface and set(reg[ids])!={10,20})
+                    or (edge not in interface and len(set(reg[ids]))!=1)
                     or step["owner_partitions"]!=sorted(set(int(v) for v in owner[ids]))
                     or not np.array_equal(p[mid],(x[edge[0]]+x[edge[1]])*.5)):
                 raise ValueError("refinement history does not cover complete edge star")
@@ -160,7 +195,7 @@ def transform(source,destination,method,config,marked=None,*,evaluator=None):
         marked=(marked-1).tolist()
         p,t,r,history=refine(p,t,r,np.asarray(marked),cfg,evaluator=evaluator)
     else:raise ValueError("unknown transform method")
-    q,newtags=_verify_geometry(old,p,t,r,method,cfg["min_quality"])
+    q,newtags=_verify_geometry(old,p,t,r,method,cfg["min_quality"],history)
     _replay(old,p,t,r,method,history,cfg,marked)
     dest.parent.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(dir=dest.parent,prefix=".eonmesh-transform-") as tmp:
@@ -198,7 +233,7 @@ def verify(source,directory):
     cfg=settings(rec["settings"])
     check(directory/"mesh")
     p,t,r,q,tags,anatomy=_load(directory/"mesh")
-    rebuilt,newtags=_verify_geometry(old,p,t,r,method,cfg["min_quality"])
+    rebuilt,newtags=_verify_geometry(old,p,t,r,method,cfg["min_quality"],rec["operations"])
     if not np.array_equal(tags,newtags):raise ValueError("derived boundary labels mismatch")
     if (rec["input_tetrahedra"]!=len(old[1]) or rec["output_tetrahedra"]!=len(t)
             or load_json(directory/"mesh"/"manifest.json")["source_sha256"]!=rec["npz_sha256"]):
