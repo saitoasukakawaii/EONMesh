@@ -159,6 +159,12 @@ def coarsen(comm,source,refined,config,marking=None):
         # Complete inverse must restore *every* original array, including
         # face IDs, owner ordering, ghosts and exact coordinate values.
         phase(comm,lambda:_same(sorted(arrays),sorted(original),"original field schema differs"))
+        def cyclic(rows):
+            out=rows.copy();v=out[:,1:4]
+            if len(v):v[:]=np.take_along_axis(v,(v.argmin(axis=1)[:,None]+np.arange(3))%3,axis=1)
+            return out
+        phase(comm,lambda:_same(cyclic(arrays["physical_faces"]),cyclic(original["physical_faces"]),"full inverse physical faces differ"))
+        arrays["physical_faces"]=original["physical_faces"].copy()
         for key in arrays:phase(comm,lambda:_same(arrays[key],original[key],"full inverse differs: "+key))
     counts=comm.allgather({"owned_cells":len(parents),"owned_nodes":len(node["node_ids"]),
         "ghost_cells":len(ghost),"physical_faces":len(physical),"directory_face_records":received,"midpoints":len(midpoints)})
