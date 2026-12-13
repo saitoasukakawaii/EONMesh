@@ -9,7 +9,8 @@ from eonmesh.partition import _load
 from eonmesh.domains import split,interface_pairs
 from eonmesh.transform import transform,verify
 from eonmesh.prolong import transfer
-from verify_fsi_indicator import solve
+from verify_fsi_indicator import solve,CFG
+from eonmesh.fsi_estimate import estimate_fsi
 
 
 def main():
@@ -75,6 +76,12 @@ def main():
     report,new=solve(args.executable.resolve(),args.mpiexec.resolve(),args.solver_source.resolve(),
                      root/"resolved",target)
     assert new["interface_nodes"]==len(pairs)
+    momentum_cfg={**CFG,"endpoint_momentum":{"fluid_density":1.,"solid_density":1.}}
+    for label,source,folder in (("before",mesh,coarse),("after",target,root/"resolved")):
+        m=estimate_fsi(source,folder/"fsi.vtu",folder/"fsi_solid.vtu",momentum_cfg)
+        assert np.isclose(sum(m["eta_squared"]),sum(m["components"].values()),rtol=1e-12)
+        _write_json(root/(label+"-momentum.json"),m)
+        summary[label+"_endpoint_momentum"]={k:v for k,v in m["components"].items() if "momentum" in k}
     summary["before"]=baseline;summary["after"]=new
     summary["indicator_ratio"]=new["eta_squared"]/baseline["eta_squared"]
     _write_json(root/"summary.json",summary)

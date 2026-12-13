@@ -73,6 +73,11 @@ def main(argv=None):
     fsi_est.add_argument("solid",type=Path)
     fsi_est.add_argument("--settings",type=Path,required=True)
     fsi_est.add_argument("-o","--out",type=Path,required=True)
+    cycle = commands.add_parser("adaptive-poisson", help="resumable manufactured Poisson solve/mark/refine loop")
+    cycle.add_argument("source",type=Path)
+    cycle.add_argument("--solver",type=Path,required=True)
+    cycle.add_argument("--settings",type=Path,required=True)
+    cycle.add_argument("-o","--out",type=Path,required=True)
     hess = commands.add_parser("recover-metric", help="local scalar Hessian and SPD metric recovery")
     hess.add_argument("source",type=Path)
     hess.add_argument("field",type=Path)
@@ -162,6 +167,12 @@ def main(argv=None):
             report = (hotspot_bundle(args.out, limit=args.limit, threshold=args.threshold)
                       if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command=="adaptive-poisson":
+            from .cycle import run
+            from .config import load_json
+            report=run(args.source,args.out,args.solver,load_json(args.settings))
+            print(json.dumps(report,indent=2,allow_nan=False))
             return 0
         if args.command=="recover-metric":
             from .hessian import export

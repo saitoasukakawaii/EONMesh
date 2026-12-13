@@ -21,7 +21,7 @@ EDGES=np.array([[0,1],[0,2],[0,3],[1,2],[1,3],[2,3]])
 def settings(cfg):
     keys(cfg,("viscosity","young","poisson","traction_scale_pa",
               "velocity_scale_m_s","length_scale_m"),
-         ("theta","coordinate_tolerance_m"))
+         ("theta","coordinate_tolerance_m","endpoint_momentum"))
     out={k:number(cfg[k],k) for k in ("viscosity","young","traction_scale_pa",
                                      "velocity_scale_m_s","length_scale_m")}
     nu=number(cfg["poisson"],"poisson",positive=False)
@@ -30,6 +30,9 @@ def settings(cfg):
     if theta>1:raise ValueError("theta must be in (0,1]")
     out.update(poisson=nu,theta=theta,
                coordinate_tolerance_m=number(cfg.get("coordinate_tolerance_m",1e-10),"coordinate_tolerance_m"))
+    if "endpoint_momentum" in cfg:
+        m=cfg["endpoint_momentum"];keys(m,("fluid_density","solid_density"))
+        out["endpoint_momentum"]={k:number(m[k],k) for k in ("fluid_density","solid_density")}
     return out
 
 
@@ -61,7 +64,7 @@ def _fluid_piola(F,gradient,viscosity):
     return shear@cofactor,cofactor
 
 
-def _field(domain,path,displacement,tolerance):
+def _field(domain,path,displacement,tolerance,extra=()):
     """Validate and map only nodes incident to actual output Tet4 cells.
 
     EONSim dual-domain snapshots may contain other unused points. Match
@@ -74,7 +77,7 @@ def _field(domain,path,displacement,tolerance):
     cells=mesh.get_cells_type("tetra")
     if not len(cells):raise ValueError("FSI field has no Tet4 cells")
     ids=np.unique(cells)
-    required=(displacement,"velocity")+(("pressure",) if displacement=="mesh_displacement" else ())
+    required=(displacement,"velocity")+(("pressure",) if displacement=="mesh_displacement" else ())+tuple(extra)
     if any(k not in mesh.point_data for k in required):raise ValueError("missing FSI field")
     vals={}
     for name in required:
@@ -107,7 +110,7 @@ def indicators(points,cells,regions,fluid,solid,cfg):
 
     Jump integral on every internal reference triangle uses exact P1 triangle
     mass integration of the squared traction. Normalizations are explicit.
-    No inertial, temporal, convective, stabilization or external traction term.
+    Optional endpoint inertia/convection; no stage or stabilization residual.
     """
     cfg=settings(cfg)
     a=analyze(points,cells,regions)
@@ -116,8 +119,11 @@ def indicators(points,cells,regions,fluid,solid,cfg):
     f=np.flatnonzero(regions==10);s=np.flatnonzero(regions==20)
     fm=np.unique(cells[f]);sm=np.unique(cells[s])
     arrays=[]
-    for obj,names,ids in ((fluid,("mesh_displacement","velocity","pressure"),fm),
-                          (solid,("displacement","velocity"),sm)):
+    transient=cfg.get("endpoint_momentum")
+    fextra=("mesh_velocity","fluid_algorithmic_acceleration") if transient else ()
+    sextra=("algorithmic_acceleration",) if transient else ()
+    for obj,names,ids in ((fluid,("mesh_displacement","velocity","pressure")+fextra,fm),
+                          (solid,("displacement","velocity")+sextra,sm)):
         row={}
         for name in names:
             q=np.asarray(obj[name],float);width=1 if name=="pressure" else 3
@@ -144,6 +150,31 @@ def indicators(points,cells,regions,fluid,solid,cfg):
     eta=np.zeros(len(cells))
     div_term=a.volumes[f]/scale_v*(np.trace(g,axis1=1,axis2=2)*L/vel)**2
     eta[f]=div_term
+    momentum={}
+    if transient:
+        # At an endpoint, P1 velocity and pressure give affine acceleration/
+        # convection and a constant pressure gradient. Constant viscosity
+        # and affine velocity make div(shear stress)=0 inside the cell.
+        # Pull current momentum residual back by J_f. The solid reference
+        # Piola stress is constant inside each affine Tet4.
+        v=fluid["velocity"][cells[f]];w=fluid["mesh_velocity"][cells[f]]
+        rate=fluid["fluid_algorithmic_acceleration"][cells[f]]
+        gradp=_gradient(x,cells[f],fluid["pressure"])[:,0,:]
+        convection=np.einsum("nij,nkj->nki",g,v-w)
+        J=np.linalg.det(Ff)
+        Rf=J[:,None,None]*(transient["fluid_density"]*(rate+convection)+gradp[:,None,:])
+        Rs=transient["solid_density"]*solid["algorithmic_acceleration"][cells[s]]
+        def squared_average(v):
+            # Exact integral mean of a squared affine vector over Tet4.
+            return (np.sum(v*v,axis=(1,2))+np.sum(v.sum(axis=1)**2,axis=1))/20
+        def term(ids,R):
+            z=points[cells[ids]]
+            h=np.linalg.norm(z[:,EDGES[:,0]]-z[:,EDGES[:,1]],axis=2).max(axis=1)
+            return a.volumes[ids]/scale_v*(h/stress_scale)**2*squared_average(R)
+        fluid_term=term(f,Rf);solid_term=term(s,Rs)
+        eta[f]+=fluid_term;eta[s]+=solid_term
+        momentum={"fluid_endpoint_momentum":float(fluid_term.sum()),
+                  "solid_endpoint_momentum":float(solid_term.sum())}
     order,pair=_tet_face_order(cells)
     left,right=order[:-1][pair],order[1:][pair]
     i,j=left//4,right//4
@@ -180,7 +211,7 @@ def indicators(points,cells,regions,fluid,solid,cfg):
             "components":{"fluid_divergence":float(div_term.sum()),
                           "fluid_interior_traction":float(term[(regions[i]==10)&(regions[j]==10)].sum()),
                           "solid_interior_traction":float(term[(regions[i]==20)&(regions[j]==20)].sum()),
-                          "interface_traction":float(term[interface].sum())},
+                          "interface_traction":float(term[interface].sum()),**momentum},
             "max_interface_displacement_jump_m":float(displacement_jump.max()),
             "max_interface_velocity_jump_m_s":float(velocity_jump.max()),
             "min_fluid_J":float(np.linalg.det(Ff).min()),"min_solid_J":float(np.linalg.det(Fs).min()),
@@ -199,7 +230,10 @@ def estimate_fsi(source,fluid_path,solid_path,config):
     interface_pairs(*domains)
     fields=[]
     for domain,path,disp in zip(domains,(fluid_path,solid_path),("mesh_displacement","displacement")):
-        local=_field(domain,path,disp,cfg["coordinate_tolerance_m"])
+        extra=()
+        if "endpoint_momentum" in cfg:
+            extra=("mesh_velocity","fluid_algorithmic_acceleration") if disp=="mesh_displacement" else ("algorithmic_acceleration",)
+        local=_field(domain,path,disp,cfg["coordinate_tolerance_m"],extra)
         global_fields={}
         for name,value in local.items():
             z=np.full((len(p),value.shape[1]),np.nan)
@@ -209,6 +243,6 @@ def estimate_fsi(source,fluid_path,solid_path,config):
     result=indicators(p,t,r,*fields,cfg)
     if [_hash(x) for x in (fluid_path,solid_path)]!=hashes or _hash(source/"manifest.json")!=identity:
         raise ValueError("source or solution snapshot changed during estimation")
-    return {"format":1,"estimator":"exploratory-FSI-endpoint-reference-traction-jump",
+    return {"format":1,"estimator":("exploratory-FSI-endpoint-reference-momentum-traction" if "endpoint_momentum" in cfg else "exploratory-FSI-endpoint-reference-traction-jump"),
             "source_manifest_sha256":identity,"fluid_sha256":hashes[0],"solid_sha256":hashes[1],
             "settings":cfg,"scope":"not a certified transient ALE-FSI residual or error bound",**result}

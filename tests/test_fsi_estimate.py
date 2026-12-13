@@ -36,6 +36,27 @@ class FsiIndicatorTests(unittest.TestCase):
         np.testing.assert_allclose(q["eta_squared"],[expected/2]*2)
         self.assertEqual(q["marked_cell_ids"],[1,2])
 
+    def test_endpoint_momentum_exact_integrals(self):
+        p,t,r,f,s=self.fixture()
+        f["mesh_velocity"]=np.zeros_like(p)
+        f["fluid_algorithmic_acceleration"]=np.tile([2.,0.,0.],(len(p),1))
+        s["algorithmic_acceleration"]=np.tile([0.,3.,0.],(len(p),1))
+        cfg={**CFG,"endpoint_momentum":{"fluid_density":2.,"solid_density":3.}}
+        q=indicators(p,t,r,f,s,cfg)
+        # Equal volume tetrahedra. Constant strong residual magnitudes 4 and 9.
+        # Longest reference edge has length sqrt(2).
+        self.assertAlmostEqual(q["components"]["fluid_endpoint_momentum"],16.)
+        self.assertAlmostEqual(q["components"]["solid_endpoint_momentum"],81.)
+        self.assertAlmostEqual(sum(q["eta_squared"]),97.)
+        # ALE convection uses velocity minus mesh velocity, not fluid velocity alone.
+        f["velocity"]=p.copy();f["mesh_velocity"]=p.copy()
+        f["fluid_algorithmic_acceleration"][:]=0
+        q=indicators(p,t,r,f,s,cfg)
+        self.assertAlmostEqual(q["components"]["fluid_endpoint_momentum"],0.)
+        f["mesh_velocity"][:]=0
+        q=indicators(p,t,r,f,s,cfg)
+        self.assertGreater(q["components"]["fluid_endpoint_momentum"],0.)
+
     def test_piola_finite_strain_formula(self):
         F=np.diag([1.1,.9,1.2])
         J=np.linalg.det(F);mu=100/2.6;lam=100*.3/(1.3*.4)
