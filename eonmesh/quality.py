@@ -103,20 +103,59 @@ def _metrics(points, tets):
     return volumes, ratios
 
 
+_FACE_BLOCK = 131072
+_FACE_BITS = 21
+_FACE_MAX = (1 << _FACE_BITS) - 1
+
+
+def _face_vertices(tets, ids):
+    """Recover oriented face vertices from original flattened face identity."""
+    return np.take_along_axis(tets[ids // 4], _OUTWARD[ids % 4], axis=1)
+
+
+def _tet_face_order(tets):
+    """Stable lexicographic order of unoriented Tet4 faces, plus equal neighbors.
+
+    With at most 2**21 distinct index values, the three sorted node IDs
+    fit in a collision-free uint64 key. Generate keys in bounded blocks,
+    sort a single array, and avoid full face-coordinate/sorted-row copies.
+    Larger IDs use the original exact lexicographic fallback.
+    """
+    if int(tets.max()) > _FACE_MAX:
+        return _group_rows(np.sort(tets[:, _OUTWARD].reshape(-1,3),axis=1))
+    n = 4 * len(tets)
+    keys = np.empty(n,dtype=np.uint64)
+    for start in range(0,len(tets),_FACE_BLOCK):
+        end = min(start+_FACE_BLOCK,len(tets))
+        f = np.sort(tets[start:end, _OUTWARD].reshape(-1,3),axis=1).astype(np.uint64)
+        keys[4*start:4*end] = (f[:,0] << 42) | (f[:,1] << 21) | f[:,2]
+    order = np.argsort(keys,kind="stable")
+    paired = np.empty(n-1,dtype=bool)
+    # Adjacent comparisons across block boundaries must also be included.
+    for start in range(0,n-1,4*_FACE_BLOCK):
+        end = min(start+4*_FACE_BLOCK,n-1)
+        paired[start:end] = keys[order[start:end]] == keys[order[start+1:end+1]]
+    del keys
+    if n-1 <= np.iinfo(np.int32).max:
+        order = order.astype(np.int32)
+    return order,paired
+
+
 def _boundary(tets, regions):
-    faces = tets[:, _OUTWARD].reshape(-1, 3)
-    order, paired = _group_rows(np.sort(faces, axis=1))
+    order, paired = _tet_face_order(tets)
     if np.any(paired[1:] & paired[:-1]):
         raise ValueError("non-manifold face shared by more than two tetrahedra")
+    # A cyclic permutation preserves orientation. Check every paired face,
+    # using bounded temporary geometry rather than all 4*M oriented faces.
     left = order[:-1][paired]
     right = order[1:][paired]
-    # A cyclic permutation preserves orientation. Incident tets must give each
-    # common triangle opposite orientations even within a single region.
-    a, b, c = faces.T
-    parity = (a > b) ^ (b > c) ^ (a > c)
-    if np.any(parity[left] == parity[right]):
-        raise ValueError("inconsistent orientation across a shared face")
-
+    def parity(ids):
+        a,b,c = _face_vertices(tets,ids).T
+        return (a>b) ^ (b>c) ^ (a>c)
+    for start in range(0,len(left),_FACE_BLOCK):
+        end = start + _FACE_BLOCK
+        if np.any(parity(left[start:end]) == parity(right[start:end])):
+            raise ValueError("inconsistent orientation across a shared face")
     exterior = order[~(np.r_[False, paired] | np.r_[paired, False])]
     interface = regions[left // 4] != regions[right // 4]
     left, right = left[interface], right[interface]
@@ -124,8 +163,7 @@ def _boundary(tets, regions):
     selected = np.concatenate((exterior, np.where(left_owns, left, right)))
     neighbors = np.full(len(selected), -1, dtype=np.intp)
     neighbors[len(exterior) :] = np.where(left_owns, right, left) // 4
-    return faces[selected], selected // 4, neighbors
-
+    return _face_vertices(tets,selected), (selected // 4).astype(np.intp), neighbors
 
 def _stats(volumes, ratios):
     p05, median = np.percentile(ratios, [5, 50])

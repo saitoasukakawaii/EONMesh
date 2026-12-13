@@ -19,7 +19,9 @@ def grid(n):
     dims = (n + 1,) * 3
     points = np.indices(dims).reshape(3, -1).T.astype(float) / n
     origins = np.indices((n,) * 3).reshape(3, -1).T
-    cells = np.empty((6, len(origins), 4), dtype=np.int64)
+    # The production topology routines accept int32 connectivity; benchmark
+    # this explicit storage choice on both old and new implementations.
+    cells = np.empty((6, len(origins), 4), dtype=np.int32)
     for k, perm in enumerate(itertools.permutations(range(3))):
         corners = np.vstack(([0, 0, 0], np.cumsum(np.eye(3, dtype=int)[list(perm)], axis=0)))
         tet = np.ravel_multi_index((origins[:, None, :] + corners).transpose(2, 0, 1), dims)
@@ -57,6 +59,7 @@ def benchmark(n, parts):
     times["partition_layout_seconds"] = time.perf_counter() - begin
     # Linux ru_maxrss is KiB, measured in an independent process for each size.
     return {"grid": n, "cells": len(t), "points": len(p), "parts": parts,
+            "connectivity_dtype": str(t.dtype),
             "cut_faces": layout[2], "ghost_requests": len(layout[5]),
             "max_rank_cells": int(counts.max()), "min_rank_cells": int(counts.min()),
             "min_mean_ratio": float(a.mean_ratio.min()), **times,

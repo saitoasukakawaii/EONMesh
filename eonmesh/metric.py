@@ -35,11 +35,36 @@ def field(points, config, scale, lines=None):
     norm = np.linalg.norm(vectors, axis=1)
     if not np.isfinite(norm).all() or np.any(norm <= 0):
         raise ValueError("degenerate centerline edge")
-    ids = cKDTree((p + q) * .5).query(points)[1]
-    t = vectors[ids] / norm[ids, None]
-    h = lines.target[lines.edges[ids]].mean(axis=1) / scale
-    m = (np.eye(3)[None, :, :] + (ratio**-2 - 1) * t[:, :, None] * t[:, None, :])
-    m /= h[:, None, None] ** 2
+    neighbors = config.get("metric_neighbors",1)
+    if type(neighbors) is not int or not 1 <= neighbors <= 32:
+        raise ValueError("metric_neighbors must be an integer in [1,32]")
+    k = min(neighbors,len(vectors))
+    tree = cKDTree((p+q)*.5)
+    if k == 1:
+        ids = tree.query(points)[1]
+        t = vectors[ids] / norm[ids,None]
+        h = lines.target[lines.edges[ids]].mean(axis=1) / scale
+        m = (np.eye(3)[None,:,:] + (ratio**-2-1)*t[:,:,None]*t[:,None,:])
+        m /= h[:,None,None]**2
+    else:
+        # Average full SPD tensors, not signed tangent vectors: antiparallel
+        # segments produce identical tensors and branch vectors cannot cancel.
+        # Query in bounded blocks to avoid a full N*K*3*3 array.
+        edge_t = vectors/norm[:,None]
+        h = lines.target[lines.edges].mean(axis=1)/scale
+        edge_metric = (np.eye(3)[None,:,:] +
+                       (ratio**-2-1)*edge_t[:,:,None]*edge_t[:,None,:])
+        edge_metric /= h[:,None,None]**2
+        m = np.empty((len(points),3,3))
+        for start in range(0,len(points),32768):
+            end = min(start+32768,len(points))
+            d,ids = tree.query(points[start:end],k=k)
+            # A local distance floor prevents singular weighting at midpoints.
+            # Keep all equidistant branches, and favor nearer segments.
+            bandwidth = np.maximum(d[:,-1:],np.finfo(float).tiny)
+            weights = 1/(1+(d/bandwidth)**2*16)**2
+            weights /= weights.sum(axis=1)[:,None]
+            m[start:end] = np.einsum("nk,nkij->nij",weights,edge_metric[ids])
     # Symmetrize exactly to avoid round-off-induced asymmetry.
     m = (m + m.transpose(0, 2, 1)) * .5
     _spd(m)

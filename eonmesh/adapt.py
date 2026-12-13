@@ -78,7 +78,7 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
     keys(
         config,
         ("mode",),
-        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change", "quality_guard", "metric", "axial_ratio", "domain"),
+        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change", "quality_guard", "metric", "axial_ratio", "domain", "metric_neighbors"),
     )
     if "quality_guard" in config:
         from .adapt_guard import settings
@@ -109,8 +109,8 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
     if "size" in config and mode != "uniform":
         raise ValueError("only uniform mode accepts size")
     if ("metric" in config and mode != "anisotropic" or
-            "axial_ratio" in config and mode != "anisotropic-centerline"):
-        raise ValueError("metric or axial_ratio specified for wrong adaptation mode")
+            ("axial_ratio" in config or "metric_neighbors" in config) and mode != "anisotropic-centerline"):
+        raise ValueError("metric, axial_ratio or metric_neighbors specified for wrong adaptation mode")
     metric = None
     if mode in ("anisotropic", "anisotropic-centerline"):
         from .metric import field, file_values

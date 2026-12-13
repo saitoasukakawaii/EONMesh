@@ -78,7 +78,9 @@ def audit_domains(domains):
     """
     report = {"format": 1, "strict_pass": True, "domains": {}}
     for domain in domains:
-        _, order, paired, _, _ = _incidence(domain.cells, _TET_FACES)
+        from .quality import _tet_face_order
+
+        order, paired = _tet_face_order(domain.cells)
         sizes = _component_sizes(len(domain.cells), order // 4, paired)
         boundary = _surface(domain.faces)
         passed = len(sizes) == 1 and not any(

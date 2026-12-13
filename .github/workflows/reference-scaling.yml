@@ -1,0 +1,97 @@
+name: Reference normals and large mesh evidence
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/wall_reference.py'
+      - 'eonmesh/surface.py'
+      - 'eonmesh/quality.py'
+      - 'eonmesh/topology.py'
+      - 'eonmesh/partition.py'
+      - 'eonmesh/metric.py'
+      - 'eonmesh/adapt.py'
+      - 'tests/benchmark_large_mesh.py'
+      - 'tests/verify_reference_quality.py'
+      - 'examples/branch-reference-sweep.json'
+      - '.github/workflows/reference-scaling.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: reference-scaling-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  reference-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install real meshers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libglu1-mesa
+          python -m pip install '.[all]'
+      - name: Reference wall and metric candidate campaign
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          python tests/verify_reference_quality.py evidence/candidates | tee evidence/candidates.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reference-normal-metric-evidence
+          path: |
+            evidence/candidates.log
+            evidence/candidates/summary.json
+            evidence/candidates/*-spec.json
+            evidence/candidates/*-hotspots.json
+            evidence/candidates/*/batch.json
+            evidence/candidates/metric/*/adaptation.json
+          if-no-files-found: warn
+  scaling:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PREVIOUS_REF: 1db95aa0cda6f2c88e6f2bd7a1243fe49b010ca4
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONMesh
+          ref: ${{ env.PREVIOUS_REF }}
+          path: previous
+          persist-credentials: false
+      - name: Install common benchmark dependencies
+        run: python -m pip install . scipy
+      - name: Compare identical million-cell grids and qualify ten-million-cell grid
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          test "$(git -C previous rev-parse HEAD)" = "$PREVIOUS_REF"
+          PYTHONPATH="$GITHUB_WORKSPACE/previous" python tests/benchmark_large_mesh.py --grid 56 --parts 8 | tee evidence/previous-1m.json
+          PYTHONPATH="$GITHUB_WORKSPACE" python tests/benchmark_large_mesh.py --grid 56 --parts 8 | tee evidence/current-1m.json
+          PYTHONPATH="$GITHUB_WORKSPACE" python tests/benchmark_large_mesh.py --grid 119 --parts 8 | tee evidence/current-10m.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scaling-evidence
+          path: evidence/*.json
+          if-no-files-found: warn

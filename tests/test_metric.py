@@ -34,6 +34,21 @@ class MetricTests(unittest.TestCase):
                   .001, line)
         np.testing.assert_allclose(m[0], np.diag([.25, 1, 1]), rtol=1e-13)
 
+    @unittest.skipUnless(find_spec("scipy"), "requires SciPy")
+    def test_neighbor_tensor_blend_spd_and_sign_invariance(self):
+        points=np.array([[0.,0,0],[2.,0,0],[0,2.,0]])
+        edges=np.array([[0,1],[0,2]])
+        line=Lines(points,edges,np.array([2,2]),np.ones(3),np.ones(3))
+        cfg={"mode":"anisotropic-centerline","axial_ratio":2,"metric_neighbors":2}
+        x=np.array([[.5,.5,0]])
+        m=field(x,cfg,1.,line)
+        np.testing.assert_allclose(m[0],np.diag([.625,.625,1]),atol=1e-14)
+        reverse=Lines(points,edges[:,::-1],np.array([2,2]),np.ones(3),np.ones(3))
+        np.testing.assert_allclose(field(x,cfg,1.,reverse),m)
+        self.assertGreater(np.linalg.eigvalsh(m).min(),0)
+        with self.assertRaises(ValueError):
+            field(x,{**cfg,"metric_neighbors":0},1.,line)
+
     @unittest.skipUnless(find_spec("scipy") and find_spec("igl") and
                          (find_spec("mmg3d") or shutil.which("mmg3d") or shutil.which("mmg3d_O3")),
                          "requires real MMG3D backend")
