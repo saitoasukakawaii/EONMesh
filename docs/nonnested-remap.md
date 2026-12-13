@@ -1,0 +1,56 @@
+# MOPT-33: nonnested conservative cell-average transfer
+
+Install SciPy using the existing optional dependency:
+
+    python -m pip install ".[dissection]"
+
+The source and target must be independently verified, conforming,
+nonoverlapping Tet4 mesh bundles covering the same physical material
+domains. The target does not have to be a nested refinement. Supply a
+finite NumPy .npy array containing one P0 cell average per source cell
+in volume.vtu cell order; additional dimensions are component indices.
+
+    python -m eonmesh.conservative_remap SOURCE TARGET source_field.npy -o REMAP
+    python -m eonmesh.conservative_remap SOURCE TARGET source_field.npy -o REMAP --check
+
+The overlap operator uses a deterministic AABB tree to avoid a dense
+source-target search matrix. Feasible intersections of the eight
+supporting planes generate the convex intersection polytope; SciPy
+ConvexHull computes its volume in a normalized local coordinate frame.
+For source cell i and target cell j, the physical intersection measure
+w_ij must be nonnegative and remain in one material. Both the source
+and target volume coverage must close per cell, within the declared
+relative tolerance (default 2e-9, maximum 1e-8). No column or row
+renormalization hides gaps or excessive overlaps.
+
+The transferred average on target cell j is
+
+    u_j = sum_i w_ij u_i / V_j.
+
+The field integral is checked independently for every material and
+component, including signed components using absolute contribution
+scale. A cross-material intersection or changed domain is rejected.
+A candidate-pair budget prevents uncontrolled search work.
+
+Output: overlap.npz (zero-based source and target cell indices, raw
+physical intersection volumes, original cell volumes and regions),
+field.npy, remap.json (source/target manifest and field hashes,
+coverage and conservation errors, output hashes). The check mode
+recomputes retained intersection geometry, both coverage sums and
+the output field; it does not repeat the BVH search or run a solver.
+All writes publish a fresh directory atomically.
+
+The analytic test changes the location of a split on one edge of a
+unit tetrahedron from 0.4 to 0.6: the expected overlap matrix is
+[[0.4,0.2],[0,0.4]]/6 (target rows, source columns). Tests also exercise
+translated/scaled geometry, signed components, material barriers,
+missing coverage and rehashed tampering.
+
+Scope limits: floating-point convex intersection with conditioning
+and coverage checks, not exact-predicate geometry certification.
+The input meshes must not self-overlap; cell coverage alone cannot
+prove this. Near-degenerate intersections may fail closed. No
+anatomical sublabels, arbitrary P1 projection, momentum or velocity
+constraint reconstruction, native FSI restart, MPI search/migration
+or production-scale performance claim. The nested transfer remains
+the preferred cheaper path for verified nested refinement.
