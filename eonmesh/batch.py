@@ -83,7 +83,7 @@ def run_batch(spec_path, destination, *, cache_dir=None):
         raise ValueError("comparison tolerances must be in [0,1)")
     names, recipes, planned = set(), set(), []
     for case in cases:
-        keys(case, ("name", "recipe"), ("meshing", "repair"))
+        keys(case, ("name", "recipe"), ("meshing", "repair", "adapt"))
         name = case["name"]
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name):
             raise ValueError("unsafe batch case name")
@@ -95,6 +95,13 @@ def run_batch(spec_path, destination, *, cache_dir=None):
         path = (spec_path.parent / case["recipe"]).resolve(strict=True)
         cfg, source, _, _ = recipe(path)
         cfg = _variant(cfg, case.get("meshing", {}))
+        if "adapt" in case:
+            if case["adapt"] is None:
+                cfg.pop("adapt", None)
+            elif isinstance(case["adapt"], dict):
+                cfg["adapt"] = copy.deepcopy(case["adapt"])
+            else:
+                raise ValueError("batch adapt must be an object or null")
         if "repair" in case:
             from .repair import settings
 
@@ -109,8 +116,8 @@ def run_batch(spec_path, destination, *, cache_dir=None):
     if reference is not None:
         if not isinstance(reference, str) or reference not in {name for name, *_ in planned}:
             raise ValueError("reference must name a batch case")
-        if len(recipes) != 1 or any(cfg["geometry"]["type"] != "surface" for _, cfg, *_ in planned):
-            raise ValueError("ranked sweeps require one common surface recipe")
+        if len(recipes) != 1:
+            raise ValueError("ranked sweeps require one common geometry recipe")
     destination = Path(destination).absolute()
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)

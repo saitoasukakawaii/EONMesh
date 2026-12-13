@@ -74,6 +74,9 @@ def recipe(path):
     ):
         raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection or labelled_tet")
     source = None
+    if "adapt" in cfg and isinstance(cfg["adapt"], dict) and cfg["adapt"].get("domain") == "fluid":
+        if cfg["adapt"].get("preserve_surface", True) is not True or "quality_guard" not in cfg["adapt"]:
+            raise ValueError("fluid-only adaptation requires preserve_surface=true and quality_guard")
     if "repair" in cfg:
         from .repair import settings
 

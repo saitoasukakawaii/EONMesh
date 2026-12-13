@@ -78,12 +78,19 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
     keys(
         config,
         ("mode",),
-        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change", "quality_guard", "metric", "axial_ratio"),
+        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change", "quality_guard", "metric", "axial_ratio", "domain"),
     )
     if "quality_guard" in config:
         from .adapt_guard import settings
 
         settings(config["quality_guard"])
+    domain = config.get("domain", "all")
+    if domain not in ("all", "fluid"):
+        raise ValueError("adapt.domain must be all or fluid")
+    if domain == "fluid":
+        from .adapt_domain import remesh_fluid
+
+        return remesh_fluid(points,cells,regions,a,tags,config,scale,lines)
     mode = config["mode"]
     preserve = config.get("preserve_surface", True)
     if type(preserve) is not bool:
