@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "strict_topology": true,
+  "reference": "baseline",
+  "max_volume_change": 0.03,
+  "max_patch_area_change": 0.05,
+  "cases": [
+    {
+      "name": "baseline",
+      "recipe": "branch-fsi.json"
+    },
+    {
+      "name": "tetgen-fine",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "max_volume": 0.025,
+        "min_ratio": 1.6,
+        "wall_smoothing_iterations": 8
+      }
+    },
+    {
+      "name": "netgen",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.35,
+        "wall_smoothing_iterations": 8
+      }
+    }
+  ]
+}

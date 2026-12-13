@@ -25,6 +25,14 @@ def main(argv=None):
     topology = commands.add_parser("topology", help="audit Tet4 domain and patch connectivity")
     topology.add_argument("out", type=Path)
     topology.add_argument("--strict", action="store_true", help="fail on disconnected domains or invalid boundary edges")
+    batch = commands.add_parser("batch", help="run a local batch or surface quality sweep")
+    batch.add_argument("spec", type=Path)
+    batch.add_argument("-o", "--out", type=Path, required=True)
+    medcheck = commands.add_parser("medical-check", help="verify EONMedImage v1 geometry bundle")
+    medcheck.add_argument("directory", type=Path)
+    medbuild = commands.add_parser("medical-build", help="verify and mesh EONMedImage geometry")
+    medbuild.add_argument("directory", type=Path)
+    medbuild.add_argument("-o", "--out", type=Path, required=True)
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
@@ -65,6 +73,19 @@ def main(argv=None):
 
                 info = surface_prep.inspect(path)
             print(json.dumps(info, indent=2, allow_nan=False))
+            return 0
+        if args.command == "batch":
+            from .batch import run_batch
+
+            report = run_batch(args.spec, args.out)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0 if report["all_passed"] else 1
+        if args.command in ("medical-check", "medical-build"):
+            from .medical import build_medical, check_medical
+
+            report = (check_medical(args.directory) if args.command == "medical-check"
+                      else build_medical(args.directory, args.out))
+            print(json.dumps(report, indent=2, allow_nan=False))
             return 0
         if args.command == "topology":
             from .topology import audit_bundle
