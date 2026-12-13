@@ -78,7 +78,7 @@ def _summarize(rows, ranks, repeats, tolerance, *, pairwise_spread):
     }
 
 
-def benchmark(source, cfg, ranks, repeats, out, *, tolerance=1e-8, threshold=0.):
+def benchmark(source, cfg, ranks, repeats, out, *, tolerance=1e-8, threshold=0., retain_coordinates=False):
     """Always restart from one verified immutable Tet4 source bundle."""
     source, out = Path(source).resolve(), Path(out).resolve()
     ranks = list(ranks)
@@ -111,64 +111,71 @@ def benchmark(source, cfg, ranks, repeats, out, *, tolerance=1e-8, threshold=0.)
     scale = float(np.max(np.ptp(original, axis=0)))
     if not math.isfinite(scale) or scale <= 0:
         raise ValueError("invalid source coordinate extent")
-    rows = []
-    reference = None
-    lower = upper = None
-    pairwise_spread = 0.
-    for repeat in range(repeats):
-        # Alternating order reduces deterministic first/last-position bias.
-        for rank in (ranks if repeat % 2 == 0 else reversed(ranks)):
-            start = time.perf_counter()
-            candidate, after, receipt = pdeopt.optimize(
-                points, cells, regions, analysis, tags, dict(cfg, ranks=rank), threshold)
-            seconds = time.perf_counter() - start
-            if (not np.array_equal(points, original)
-                    or not np.array_equal(cells, cells_original)
-                    or not np.array_equal(regions, regions_original)
-                    or not np.array_equal(tags, tags_original)):
-                raise ValueError("optimizer mutated source geometry or topology")
-            if candidate.shape != original.shape or not np.isfinite(candidate).all():
-                raise ValueError("invalid candidate coordinates")
-            if receipt["settings"] != dict(normalized, ranks=rank):
-                raise ValueError("backend receipt settings mismatch")
-            # Outside timed region: independently recompute acceptance.
-            _, verified = pdeopt.verify_geometry(
-                original, candidate, cells, regions, normalized, threshold)
-            if reference is None:
-                reference = candidate.copy()
-                lower, upper = candidate.copy(), candidate.copy()
-            pairwise_spread = _coordinate_envelope(lower, upper, candidate, scale)
-            motion = float(np.max(np.abs(candidate-original))/scale)
-            delta = float(np.max(np.abs(candidate-reference))/scale)
-            rows.append({
-                "repeat": repeat+1, "ranks": rank, "seconds": seconds,
-                "relative_motion": motion, "relative_difference": delta,
-                "coordinate_sha256": _digest(candidate),
-                "minimum_mean_ratio": float(verified.mean_ratio.min()),
-                "work": _work(receipt), "receipt": receipt,
-            })
-    check(source)
-    if _hash(source/"manifest.json") != identity:
-        raise ValueError("source bundle changed during benchmark")
-    report = {
-        "schema": 1, "source_manifest_sha256": identity,
-        "source_coordinates_sha256": _digest(original),
-        "points": len(points), "cells": len(cells), "settings": normalized,
-        "rank_sweep": ranks, "repeats": repeats, "relative_tolerance": tolerance,
-        "quality_threshold": threshold,
-        "timing_scope": "end_to_end_optimize_including_partition_io_and_checks",
-        "host": {"platform": platform.platform(), "python": platform.python_version(),
-                 "numpy": np.__version__, "visible_cpus": cpus,
-                 "thread_environment": {key: os.environ.get(key) for key in
-                                        ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
-                                         "MKL_NUM_THREADS")}},
-        "samples": rows, **_summarize(rows, ranks, repeats, tolerance,
-                                      pairwise_spread=pairwise_spread),
-    }
+    if type(retain_coordinates) is not bool:
+        raise ValueError("retain_coordinates must be boolean")
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".pde-benchmark-", dir=out.parent) as tmp:
         stage = Path(tmp)/"result"
         stage.mkdir()
+        rows = []
+        reference = None
+        lower = upper = None
+        pairwise_spread = 0.
+        for repeat in range(repeats):
+            # Alternating order reduces deterministic first/last-position bias.
+            for rank in (ranks if repeat % 2 == 0 else reversed(ranks)):
+                start = time.perf_counter()
+                candidate, after, receipt = pdeopt.optimize(
+                    points, cells, regions, analysis, tags, dict(cfg, ranks=rank), threshold)
+                seconds = time.perf_counter() - start
+                if (not np.array_equal(points, original)
+                        or not np.array_equal(cells, cells_original)
+                        or not np.array_equal(regions, regions_original)
+                        or not np.array_equal(tags, tags_original)):
+                    raise ValueError("optimizer mutated source geometry or topology")
+                if candidate.shape != original.shape or not np.isfinite(candidate).all():
+                    raise ValueError("invalid candidate coordinates")
+                if receipt["settings"] != dict(normalized, ranks=rank):
+                    raise ValueError("backend receipt settings mismatch")
+                # Outside timed region: independently recompute acceptance.
+                _, verified = pdeopt.verify_geometry(
+                    original, candidate, cells, regions, normalized, threshold)
+                if reference is None:
+                    reference = candidate.copy()
+                    lower, upper = candidate.copy(), candidate.copy()
+                pairwise_spread = _coordinate_envelope(lower, upper, candidate, scale)
+                motion = float(np.max(np.abs(candidate-original))/scale)
+                delta = float(np.max(np.abs(candidate-reference))/scale)
+                rows.append({
+                    "repeat": repeat+1, "ranks": rank, "seconds": seconds,
+                    "relative_motion": motion, "relative_difference": delta,
+                    "coordinate_sha256": _digest(candidate),
+                    "minimum_mean_ratio": float(verified.mean_ratio.min()),
+                    "work": _work(receipt), "receipt": receipt,
+                })
+                if retain_coordinates:
+                    name = f"coordinates-r{rank:02d}-s{repeat+1:02d}.npy"
+                    np.save(stage/name, candidate, allow_pickle=False)
+                    rows[-1]["coordinate_file"] = name
+                    rows[-1]["coordinate_file_sha256"] = _hash(stage/name)
+        check(source)
+        if _hash(source/"manifest.json") != identity:
+            raise ValueError("source bundle changed during benchmark")
+        report = {
+            "schema": 1, "source_manifest_sha256": identity,
+            "source_coordinates_sha256": _digest(original),
+            "points": len(points), "cells": len(cells), "settings": normalized,
+            "rank_sweep": ranks, "repeats": repeats, "relative_tolerance": tolerance,
+            "quality_threshold": threshold, "retained_coordinates": retain_coordinates,
+            "timing_scope": "end_to_end_optimize_including_partition_io_and_checks",
+            "host": {"platform": platform.platform(), "python": platform.python_version(),
+                     "numpy": np.__version__, "visible_cpus": cpus,
+                     "thread_environment": {key: os.environ.get(key) for key in
+                                            ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                                             "MKL_NUM_THREADS")}},
+            "samples": rows, **_summarize(rows, ranks, repeats, tolerance,
+                                          pairwise_spread=pairwise_spread),
+        }
         (stage/"benchmark.json").write_text(
             json.dumps(report, indent=2, allow_nan=False)+"\n", encoding="utf8")
         if out.exists():
@@ -186,10 +193,12 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--relative-tolerance", type=float, default=1e-8)
     parser.add_argument("--min-mean-ratio", type=float, default=0.)
+    parser.add_argument("--retain-coordinates", action="store_true", help="save every candidate for independent offline audit")
     args = parser.parse_args()
     cfg = json.loads(args.settings.read_text(encoding="utf8"))
     report = benchmark(args.source, cfg, args.ranks, args.repeats, args.out,
-                       tolerance=args.relative_tolerance, threshold=args.min_mean_ratio)
+                       tolerance=args.relative_tolerance, threshold=args.min_mean_ratio,
+                       retain_coordinates=args.retain_coordinates)
     print(json.dumps({key: report[key] for key in
                       ("points", "cells", "comparable", "diagnostic_reasons",
                        "median_seconds", "max_pairwise_relative_difference", "speedup")}, indent=2, allow_nan=False))
