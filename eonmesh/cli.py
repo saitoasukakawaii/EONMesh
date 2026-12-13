@@ -119,6 +119,15 @@ def main(argv=None):
     hess.add_argument("--field-name",default="u")
     hess.add_argument("--coordinate-displacement")
     hess.add_argument("-o","--out",type=Path,required=True)
+    remap = commands.add_parser("project-field", help="bounded nonnested Tet4 reference P0/P1 conservative projection")
+    remap.add_argument("source",type=Path)
+    remap.add_argument("target",type=Path)
+    remap.add_argument("field",type=Path)
+    remap.add_argument("--settings",type=Path,required=True)
+    remap.add_argument("--domain",choices=["all","fluid","solid"],default="all")
+    remap.add_argument("--field-name",default="u")
+    remap.add_argument("--coordinate-displacement")
+    remap.add_argument("-o","--out",type=Path,required=True)
     transfer = commands.add_parser("transfer-history", help="verified nested P1/P0 reference history transfer")
     transfer.add_argument("source",type=Path)
     transfer.add_argument("derived",type=Path)
@@ -253,6 +262,13 @@ def main(argv=None):
             from .hessian import export
             from .config import load_json
             report=export(args.source,args.field,args.out,load_json(args.settings),
+                          domain=args.domain,name=args.field_name,displacement=args.coordinate_displacement)
+            print(json.dumps(report,indent=2,allow_nan=False))
+            return 0
+        if args.command=="project-field":
+            from .conservative_projection import export
+            from .config import load_json
+            report=export(args.source,args.target,args.field,args.out,load_json(args.settings),
                           domain=args.domain,name=args.field_name,displacement=args.coordinate_displacement)
             print(json.dumps(report,indent=2,allow_nan=False))
             return 0
