@@ -85,6 +85,27 @@ def intersection_volume(left, right):
     return 0. if overlap is None else overlap[-1]
 
 
+def intersection_subtetrahedra(left,right):
+    """Positive-volume common-refinement pieces in pair-normalized coordinates.
+
+    Reuse the MOPT-33 geometry and hull; return pieces, physical volumes,
+    origin and scale for the independent reference projection.
+    """
+    g=_intersection_geometry(left,right)
+    if g is None:
+        return np.empty((0,4,3)),np.empty(0),None,None
+    _,_,vertices,faces,scale,volume=g
+    origin=np.minimum(np.asarray(left,dtype=float).min(axis=0),
+                      np.asarray(right,dtype=float).min(axis=0))
+    center=vertices.mean(axis=0)
+    pieces=np.concatenate((np.broadcast_to(center,(len(faces),1,3)),vertices[faces]),axis=1)
+    volumes=np.abs(np.linalg.det(pieces[:,1:]-pieces[:,:1]))/6*scale**3
+    if not np.isfinite(volumes).all() or not np.isclose(volumes.sum(),volume,rtol=2e-10,atol=0):
+        raise ValueError("intersection hull subdivision volume differs")
+    good=volumes>0
+    return pieces[good],volumes[good],origin,scale
+
+
 class _AabbTree:
     """Deterministic median-split AABB tree; no global all-pairs matrix."""
     def __init__(self, lo, hi, ids):
