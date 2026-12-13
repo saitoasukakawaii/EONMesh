@@ -1,0 +1,83 @@
+name: Native mixed PDE backend integration
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/mixed_native.py'
+      - 'eonmesh/mixed_workflow.py'
+      - 'eonmesh/mixed_relocate.py'
+      - 'eonmesh/hybrid.py'
+      - 'eonmesh/cli.py'
+      - 'tests/test_mixed_native.py'
+      - '.github/workflows/mixed-native-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mixed-native-integration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real-mixed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      EONSIM_REF: e73c258e011288691ab97d427496292244640925
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OMPI_MCA_pml: ob1
+      OMPI_MCA_btl: self,sm,tcp
+      OMPI_MCA_rmaps_base_oversubscribe: '1'
+      PRTE_MCA_rmaps_default_mapping_policy: ':oversubscribe'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install EONMesh
+        run: python -m pip install .
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONSim-new
+          ref: ${{ env.EONSIM_REF }}
+          path: eonsim-core
+          persist-credentials: false
+      - name: Restore locked PETSc and build actual backend
+        shell: bash
+        run: |
+          set -eo pipefail
+          test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
+          state="$RUNNER_TEMP/eonsim-lock"
+          build="$RUNNER_TEMP/eonsim-build"
+          bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$state"
+          export MAMBA_ROOT_PREFIX="$state/mamba"
+          eval "$("$state/micromamba" shell hook -s bash)"
+          micromamba activate "$state/petsc-3.23.7"
+          export LD_LIBRARY_PATH="$CONDA_PREFIX/lib" LIBRARY_PATH="$CONDA_PREFIX/lib"
+          export PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" PETSC_DIR="$CONDA_PREFIX"
+          export CC="$CONDA_PREFIX/bin/gcc" CXX="$CONDA_PREFIX/bin/g++"
+          unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH PETSC_ARCH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+          cmake -S eonsim-core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DEONSIM_VERIFY_LOCKED_RUNTIME=ON "-DCMAKE_PREFIX_PATH=$CONDA_PREFIX" \
+            "-DMPIEXEC_EXECUTABLE=$CONDA_PREFIX/bin/mpiexec" -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS
+          cmake --build "$build" --target eonsim-meshopt-mixed --parallel 2
+          echo "EONSIM_MESHOPT_MIXED=$build/eonsim-meshopt-mixed" >> "$GITHUB_ENV"
+          echo "EONSIM_MPIEXEC=$CONDA_PREFIX/bin/mpiexec" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$CONDA_PREFIX/lib" >> "$GITHUB_ENV"
+      - name: Actual mixed native MPI and independent companion bundle validation
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          sha256sum "$EONSIM_MESHOPT_MIXED" > evidence/backend.sha256
+          git -C eonsim-core rev-parse HEAD > evidence/eonsim-commit.txt
+          python -m unittest discover -s tests -p test_mixed_native.py -v 2>&1 | tee evidence/mixed-workflow.txt
+          if grep -qi 'skipped' evidence/mixed-workflow.txt; then exit 1; fi
+          python eonsim-core/tests/verify_meshopt_mixed_cli.py "$EONSIM_MESHOPT_MIXED" "$EONSIM_MPIEXEC" | tee evidence/core-mixed-cli.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-mixed-pde-evidence
+          path: evidence/
+          if-no-files-found: warn
