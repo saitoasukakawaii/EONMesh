@@ -36,3 +36,20 @@ algorithm, not a PDE solve. Rank-prefix capping and ID allocation are
 deterministic for a fixed partition, not guaranteed invariant under
 rank-count changes. No native EONSim partition or restart support from
 this schema yet. The global source partitioning remains a serial step.
+
+## MESH-43: multi-round conflict resolution
+
+Set `"max_rounds": 16` (default 1, maximum 256). Each round elects
+complete disjoint edge stars using the same global priority. The owners
+of newly reserved cells send conflict notifications back to the edge
+directories. Every conflicting star is removed at all incident cells,
+including remote ranks; surviving stars vote again. Cells reserved in
+earlier rounds cannot participate again. A nonempty active conflict
+ graph must make progress under a strict total order, otherwise abort.
+Stop at the global edge budget, round budget or an exhausted graph.
+The receipt records each round's active, accepted and removed counts.
+All elections use original connectivity: this is a larger independent
+set for a single conforming bisection pass, not repeated refinement of
+newly created children. The original parent/midpoint lineage and
+collective output contract are unchanged. Capped choices remain
+rank-layout dependent, as in the original algorithm.
