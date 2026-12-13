@@ -238,6 +238,8 @@ def project(old_points,old_cells,old_regions,points,cells,regions,values,*,
     x,t,r,y,u,s,av,bv,labels,v,shape,ids,g=data
     if overlap is None:
         overlap=build_projection(x,t,r,y,u,s,tolerance=tol,max_pairs=max_pairs)
+    else:
+        _verify_blocks(data,overlap)
     if overlap.tolerance!=tol:
         raise ValueError("P1 overlap tolerance differs from projection")
     system=_system(data,overlap)
@@ -268,3 +270,156 @@ def project(old_points,old_cells,old_regions,points,cells,regions,values,*,
         result[free]=z-W@lam
     info=_audit_solution(data,system,result,lam,tol)
     return result.reshape(shape),lam,info
+
+
+def _verify_blocks(data,overlap):
+    """Recompute each positive block against actual geometry."""
+    x,t,r,y,u,s,av,bv,*_=data
+    overlap.validate(av,bv,r,s)
+    for i,j,C in zip(overlap.source_cell,overlap.target_cell,overlap.blocks):
+        exact=cross_mass(x[t[i]],y[u[j]])
+        if not np.allclose(exact,C,rtol=1e-10,atol=1e-13*float(C.sum())):
+            raise ValueError("P1 saved cross-mass block differs from intersection geometry")
+
+
+def _load_fixed(path):
+    if path is None:
+        return None,None
+    with np.load(path,allow_pickle=False) as f:
+        if set(f.files)!={"nodes","values"}:
+            raise ValueError("fixed NPZ requires nodes and values")
+        return f["nodes"],f["values"]
+
+
+def _bundle_inputs(source,target,field,fixed):
+    from pathlib import Path
+
+    from .bundle import _hash
+    from .partition import _load
+
+    if Path(field).suffix.lower()!=".npy" or (fixed is not None and Path(fixed).suffix.lower()!=".npz"):
+        raise ValueError("P1 inputs require a nodal NPY field and optional fixed NPZ")
+    paths=[source/"manifest.json",target/"manifest.json",field]
+    if fixed is not None:
+        paths.append(fixed)
+    identity={"source_manifest_sha256":_hash(paths[0]),"target_manifest_sha256":_hash(paths[1]),
+              "source_field_sha256":_hash(paths[2]),"fixed_sha256":_hash(paths[3]) if fixed else None}
+    old,new=_load(source),_load(target)
+    if old[5] is not None or new[5] is not None:
+        raise ValueError("anatomical sublabels require an anatomy-aware P1 projection")
+    values=np.load(field,allow_pickle=False)
+    ids,g=_load_fixed(fixed)
+    return identity,old,new,values,ids,g
+
+
+def export(source,target,field,destination,*,fixed=None,tolerance=2e-9,max_pairs=1000000):
+    """Build immutable P1 evidence with actual cross moments and multipliers."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from .bundle import _hash,_write_json
+
+    source,target,field=map(lambda p:Path(p).resolve(strict=True),(source,target,field))
+    fixed=Path(fixed).resolve(strict=True) if fixed is not None else None
+    dest=Path(destination).absolute()
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(dest)
+    dest=dest.resolve()
+    if any(dest==p or p in dest.parents for p in (source,target)):
+        raise ValueError("projection output must be outside input bundles")
+    identity,old,new,values,ids,g=_bundle_inputs(source,target,field,fixed)
+    overlap=build_projection(*old[:3],*new[:3],tolerance=tolerance,max_pairs=max_pairs)
+    data=_inputs(*old[:3],*new[:3],values,ids,g)
+    result,lam,info=project(*old[:3],*new[:3],values,fixed_nodes=ids,fixed_values=g,
+                            overlap=overlap,tolerance=tolerance,max_pairs=max_pairs)
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    with TemporaryDirectory(dir=dest.parent,prefix=".p1-projection-") as tmp:
+        stage=Path(tmp)/"publish";stage.mkdir()
+        np.savez_compressed(stage/"cross_mass.npz",source_cell=overlap.source_cell,
+            target_cell=overlap.target_cell,blocks=overlap.blocks,
+            source_coverage=overlap.source_coverage,target_coverage=overlap.target_coverage,
+            multipliers=lam,material_labels=data[8])
+        np.save(stage/"field.npy",result,allow_pickle=False)
+        report={"format":1,"method":"tetrahedral-overlap-constrained-P1",
+                **identity,"source_nodes":len(old[0]),"target_nodes":len(new[0]),
+                "field_shape":list(result.shape),"coverage_tolerance":overlap.tolerance,
+                "max_pairs":max_pairs,"sha256":{p.name:_hash(p) for p in stage.iterdir()},
+                "scope":"continuous nodal L2 projection, not divergence-free or native restart",
+                **info}
+        _write_json(stage/"projection.json",report)
+        verify(source,target,field,stage,fixed=fixed)
+        if dest.exists() or dest.is_symlink():
+            raise FileExistsError(dest)
+        stage.rename(dest)
+    return report
+
+
+def verify(source,target,field,directory,*,fixed=None):
+    """Audit stored geometry and KKT residual without re-solving or searching."""
+    from pathlib import Path
+
+    from .bundle import _consistent,_hash
+    from .config import load_json
+
+    source,target,field,directory=map(Path,(source,target,field,directory))
+    fixed=Path(fixed) if fixed is not None else None
+    report=load_json(directory/"projection.json")
+    if report.get("format")!=1 or report.get("method")!="tetrahedral-overlap-constrained-P1":
+        raise ValueError("invalid P1 projection receipt")
+    identity,old,new,values,ids,g=_bundle_inputs(source,target,field,fixed)
+    if any(report.get(k)!=v for k,v in identity.items()):
+        raise ValueError("P1 projection input identity mismatch")
+    if report.get("sha256")!={name:_hash(directory/name) for name in ("field.npy","cross_mass.npz")}:
+        raise ValueError("P1 projection output hash mismatch")
+    data=_inputs(*old[:3],*new[:3],values,ids,g)
+    count,limit=report["candidate_pairs"],report["max_pairs"]
+    if type(count) is not int or type(limit) is not int or not 1<=count<=limit<=100000000:
+        raise ValueError("invalid P1 pair budget receipt")
+    with np.load(directory/"cross_mass.npz",allow_pickle=False) as f:
+        keys=("source_cell","target_cell","blocks","source_coverage","target_coverage")
+        if set(f.files)!=set(keys)|{"multipliers","material_labels"}:
+            raise ValueError("invalid P1 cross-mass evidence archive")
+        overlap=ProjectionMap(*(f[k] for k in keys),_tolerance(report["coverage_tolerance"]),count)
+        lam=f["multipliers"]
+        if not np.array_equal(f["material_labels"],data[8]):
+            raise ValueError("P1 material labels mismatch")
+    _verify_blocks(data,overlap)
+    system=_system(data,overlap)
+    field_result=np.load(directory/"field.npy",allow_pickle=False)
+    if field_result.shape!=data[10] or field_result.dtype.kind!="f":
+        raise ValueError("P1 saved target field shape/type mismatch")
+    info=_audit_solution(data,system,field_result,lam,overlap.tolerance)
+    if (report.get("source_nodes")!=len(old[0]) or report.get("target_nodes")!=len(new[0])
+            or report.get("field_shape")!=list(field_result.shape)
+            or not _consistent({k:report[k] for k in info},info)):
+        raise ValueError("P1 diagnostic receipt mismatch")
+    # Rebind inputs after the expensive independent geometry check.
+    end,*_=_bundle_inputs(source,target,field,fixed)
+    if end!=identity:
+        raise ValueError("P1 projection inputs changed during audit")
+    return report
+
+
+def main():
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source",type=Path)
+    parser.add_argument("target",type=Path)
+    parser.add_argument("field",type=Path)
+    parser.add_argument("--fixed",type=Path)
+    parser.add_argument("-o","--out",type=Path,required=True)
+    parser.add_argument("--tolerance",type=float,default=2e-9)
+    parser.add_argument("--max-pairs",type=int,default=1000000)
+    parser.add_argument("--check",action="store_true")
+    args=parser.parse_args()
+    report=(verify(args.source,args.target,args.field,args.out,fixed=args.fixed) if args.check else
+            export(args.source,args.target,args.field,args.out,fixed=args.fixed,
+                   tolerance=args.tolerance,max_pairs=args.max_pairs))
+    print(json.dumps(report,indent=2,allow_nan=False))
+
+
+if __name__=="__main__":
+    main()
