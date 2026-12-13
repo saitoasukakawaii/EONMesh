@@ -41,6 +41,7 @@ def _gradient(points,cells,values):
 def solid_piola(F,young,poisson):
     """P = mu F + (lambda log J - mu) F^{-T}."""
     F=np.asarray(F,float)
+    if F.shape[-2:]!=(3,3):raise ValueError("invalid solid deformation gradient")
     J=np.linalg.det(F)
     if not np.isfinite(F).all() or not np.isfinite(J).all() or np.any(J<=0):
         raise ValueError("solid deformation must have positive Jacobian")
@@ -111,6 +112,7 @@ def indicators(points,cells,regions,fluid,solid,cfg):
     cfg=settings(cfg)
     a=analyze(points,cells,regions)
     if set(regions)!={10,20}:raise ValueError("FSI indicator needs regions 10 and 20")
+    points,cells,regions=map(np.asarray,(points,cells,regions))
     f=np.flatnonzero(regions==10);s=np.flatnonzero(regions==20)
     fm=np.unique(cells[f]);sm=np.unique(cells[s])
     arrays=[]
@@ -128,8 +130,8 @@ def indicators(points,cells,regions,fluid,solid,cfg):
     x=points.copy();x[fm]+=fluid["mesh_displacement"][fm]
     y=points.copy();y[sm]+=solid["displacement"][sm]
     # Each configuration is checked independently, not overwritten at the rim.
-    Ff=_gradient(points,cells[f],x)
-    Fs=_gradient(points,cells[s],y)
+    Ff=np.eye(3)[None,:,:]+_gradient(points,cells[f],fluid["mesh_displacement"])
+    Fs=np.eye(3)[None,:,:]+_gradient(points,cells[s],solid["displacement"])
     if np.any(np.linalg.det(Ff)<=0):raise ValueError("inverted current fluid cell")
     g=_gradient(x,cells[f],fluid["velocity"])
     S,C=_fluid_piola(Ff,g,cfg["viscosity"])

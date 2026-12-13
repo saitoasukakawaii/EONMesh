@@ -79,3 +79,15 @@ EONMesh bundle keeps its inlet/outlet/wall roles. The z planes have
 natural tangential symmetry conditions in the legacy solver, so the
 Stokes indicator comparison deliberately omits boundary residual terms
 and is exploratory, not a certified all-Dirichlet estimator test.
+
+## Convergence qualification
+
+The original three-level Stokes experiment exposed a pre-asymptotic
+n=2-to-4 L2 order of 1.1811 (below 1.2). Keep that failure visible and add
+an n=16 solve. The four-level campaign requires every error to decrease
+and both finer refinement pairs to exceed the original 1.2 threshold.
+This qualifies the finer range only, not the original coarse pair; the
+coarse result and its failed gate remain in the convergence receipt.
+The Poisson three-level thresholds are unchanged. Store and print the
+convergence receipt before adaptive re-solves, so a later failure cannot
+hide already completed numerical results.

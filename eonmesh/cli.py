@@ -67,6 +67,12 @@ def main(argv=None):
     stokes.add_argument("--force",type=float,nargs=3,default=[0.,0.,0.])
     stokes.add_argument("--theta",type=float,default=.5)
     stokes.add_argument("-o","--out",type=Path,required=True)
+    fsi_est = commands.add_parser("estimate-fsi", help="exploratory endpoint FSI reference traction indicator")
+    fsi_est.add_argument("source",type=Path)
+    fsi_est.add_argument("fluid",type=Path)
+    fsi_est.add_argument("solid",type=Path)
+    fsi_est.add_argument("--settings",type=Path,required=True)
+    fsi_est.add_argument("-o","--out",type=Path,required=True)
     trans = commands.add_parser("transform", help="derive immutable Tet4 mesh by flips or edge-star refinement")
     trans.add_argument("source",type=Path)
     trans.add_argument("--method",choices=["flips","refine"],required=True)
@@ -143,6 +149,15 @@ def main(argv=None):
             report = (hotspot_bundle(args.out, limit=args.limit, threshold=args.threshold)
                       if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command=="estimate-fsi":
+            from .fsi_estimate import estimate_fsi
+            from .config import load_json
+            report=estimate_fsi(args.source,args.fluid,args.solid,load_json(args.settings))
+            with args.out.open("x",encoding="utf8") as stream:
+                json.dump(report,stream,indent=2,allow_nan=False)
+                stream.write("\n")
+            print(json.dumps({"marked":len(report["marked_cell_ids"]),"components":report["components"]}))
             return 0
         if args.command in ("estimate","estimate-stokes"):
             from .estimate import estimate,estimate_stokes

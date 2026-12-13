@@ -22,3 +22,16 @@ accepted state; the caller supplies material and characteristic scales.
 This does not include inertial/convective/temporal, stabilization or
 external boundary residuals, or certify the stabilized ALE-FSI error.
 It cannot infer clinical error or qualify a remesh transfer of state.
+
+```bash
+eonmesh estimate-fsi mesh fsi.vtu fsi_solid.vtu --settings examples/fsi-indicator.json -o fsi-marks.json
+eonmesh transform mesh --method refine --marking fsi-marks.json -o fsi-derived
+eonmesh transform-check mesh fsi-derived
+```
+
+The example scales match the synthetic pinned-solver fixture, not patient
+values. The targeted CI performs an actual nonzero five-step FSI solve,
+marks both domains from exported endpoint fields, bisects eligible
+interior edge stars without changing the interface, and re-solves from
+initial conditions. Indicator before/after and physical conservation are
+reported; a reduction is not assumed. No transient state transfer.

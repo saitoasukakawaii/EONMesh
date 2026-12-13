@@ -1,0 +1,75 @@
+name: FSI endpoint indicator evidence
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/fsi_estimate.py'
+      - 'eonmesh/refine.py'
+      - 'eonmesh/transform.py'
+      - 'tests/verify_fsi_indicator.py'
+      - 'tests/test_fsi_estimate.py'
+      - '.github/workflows/fsi-indicator.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fsi-indicator-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  physical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      EONSIM_REF: 9b871e446e9a9c592b371c6e89871a089b44dcd4
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OMPI_MCA_pml: ob1
+      OMPI_MCA_btl: self,sm,tcp
+      OMPI_MCA_rmaps_base_oversubscribe: '1'
+      PRTE_MCA_rmaps_default_mapping_policy: ':oversubscribe'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONSim-new
+          ref: ${{ env.EONSIM_REF }}
+          path: eonsim-core
+          persist-credentials: false
+      - name: Install EONMesh and restore pinned PETSc environment
+        run: |
+          python -m pip install . scipy
+          test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
+          bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$RUNNER_TEMP/eonsim-lock"
+      - name: Build pinned solver and run FSI indicator refinement campaign
+        shell: bash
+        run: |
+          set -eo pipefail
+          state="$RUNNER_TEMP/eonsim-lock"
+          build="$RUNNER_TEMP/eonsim-build"
+          export MAMBA_ROOT_PREFIX="$state/mamba"
+          eval "$("$state/micromamba" shell hook -s bash)"
+          micromamba activate "$state/petsc-3.23.7"
+          export LD_LIBRARY_PATH="$CONDA_PREFIX/lib" LIBRARY_PATH="$CONDA_PREFIX/lib"
+          export PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" PETSC_DIR="$CONDA_PREFIX"
+          export CC="$CONDA_PREFIX/bin/gcc" CXX="$CONDA_PREFIX/bin/g++"
+          unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH PETSC_ARCH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+          mkdir -p evidence
+          git -C eonsim-core rev-parse HEAD > evidence/eonsim-commit.txt
+          cmake -S eonsim-core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DEONSIM_VERIFY_LOCKED_RUNTIME=ON "-DCMAKE_PREFIX_PATH=$CONDA_PREFIX" \
+            "-DMPIEXEC_EXECUTABLE=$CONDA_PREFIX/bin/mpiexec" -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS
+          cmake --build "$build" --target eonsim --parallel 2
+          sha256sum "$build/eonsim" > evidence/eonsim.sha256
+          # Use setup-python rather than any interpreter in the PETSc environment.
+          "$pythonLocation/bin/python" tests/verify_fsi_indicator.py "$build/eonsim" "$CONDA_PREFIX/bin/mpiexec" eonsim-core evidence/fsi-indicator | tee evidence/fsi-indicator.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fsi-indicator-evidence
+          path: evidence/
+          if-no-files-found: warn
