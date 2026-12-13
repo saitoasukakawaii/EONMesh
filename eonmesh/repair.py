@@ -46,8 +46,8 @@ def verify_geometry(old, new, cells, regions, anatomy, config):
         raise ValueError("repair moved a locked exterior/material vertex")
     if np.any(b.volumes < p["min_relative_volume"] * a.volumes):
         raise ValueError("repair cell volume below relative floor")
-    # Lower-tail cumulative dominance on each accepted move implies the
-    # complete distribution in each material cannot decrease.
+    # Lower-tail cumulative dominance on each accepted move preserves sums
+    # of worst-k qualities, not each individual cell's quality.
     labels = regions if anatomy is None else anatomy
     for tag in np.unique(labels):
         mask = labels == tag

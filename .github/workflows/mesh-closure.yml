@@ -42,12 +42,17 @@ jobs:
           sudo apt-get install -y libglu1-mesa
           python -m pip install '.[all]' './medimage-source[test]'
       - name: Run synthetic branch, wall, metric and five-label closure
+        shell: bash
         run: |
+          set -eo pipefail
           test "$(git -C medimage-source rev-parse HEAD)" = "$MEDIMAGE_REF"
           mkdir -p evidence
           python tests/verify_mesh_closure.py evidence/geometry --medical-root medimage-source | tee evidence/geometry.log
       - name: Measure 100k and million-cell topology and layout in fresh processes
+        if: ${{ !cancelled() }}
+        shell: bash
         run: |
+          mkdir -p evidence
           set -eo pipefail
           python tests/benchmark_large_mesh.py --grid 26 --parts 8 | tee evidence/benchmark-100k.json
           python tests/benchmark_large_mesh.py --grid 56 --parts 8 | tee evidence/benchmark-1m.json
