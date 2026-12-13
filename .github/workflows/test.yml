@@ -1,0 +1,47 @@
+name: Mesh verification
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.10"
+            package: "."
+          - python: "3.12"
+            package: ".[all]"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install Gmsh runtime
+        if: matrix.package == '.[all]'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libglu1-mesa
+      - name: Install package and run tests
+        run: |
+          python -m pip install "${{ matrix.package }}"
+          python -m unittest discover -v
+      - name: Run installed command outside the source tree
+        working-directory: ${{ runner.temp }}
+        run: |
+          eonmesh build "$GITHUB_WORKSPACE/examples/tube-fsi.json" -o tube-fsi
+          eonmesh check tube-fsi
+      - name: Exercise both external meshers
+        if: matrix.package == '.[all]'
+        working-directory: ${{ runner.temp }}
+        run: |
+          eonmesh inspect "$GITHUB_WORKSPACE/examples/lumen.obj"
+          eonmesh build "$GITHUB_WORKSPACE/examples/surface-fsi.json" -o surface-fsi
+          eonmesh build "$GITHUB_WORKSPACE/examples/cad-fsi.json" -o cad-fsi
