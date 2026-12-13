@@ -73,6 +73,14 @@ def main(argv=None):
     fsi_est.add_argument("solid",type=Path)
     fsi_est.add_argument("--settings",type=Path,required=True)
     fsi_est.add_argument("-o","--out",type=Path,required=True)
+    hess = commands.add_parser("recover-metric", help="local scalar Hessian and SPD metric recovery")
+    hess.add_argument("source",type=Path)
+    hess.add_argument("field",type=Path)
+    hess.add_argument("--settings",type=Path,required=True)
+    hess.add_argument("--domain",choices=["all","fluid","solid"],default="all")
+    hess.add_argument("--field-name",default="u")
+    hess.add_argument("--coordinate-displacement")
+    hess.add_argument("-o","--out",type=Path,required=True)
     transfer = commands.add_parser("transfer-history", help="verified nested P1/P0 reference history transfer")
     transfer.add_argument("source",type=Path)
     transfer.add_argument("derived",type=Path)
@@ -154,6 +162,13 @@ def main(argv=None):
             report = (hotspot_bundle(args.out, limit=args.limit, threshold=args.threshold)
                       if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command=="recover-metric":
+            from .hessian import export
+            from .config import load_json
+            report=export(args.source,args.field,args.out,load_json(args.settings),
+                          domain=args.domain,name=args.field_name,displacement=args.coordinate_displacement)
+            print(json.dumps(report,indent=2,allow_nan=False))
             return 0
         if args.command=="transfer-history":
             from .prolong import transfer
