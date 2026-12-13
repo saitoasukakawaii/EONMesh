@@ -2,27 +2,33 @@
 
 面向 EONSim 的 CFD / FSI 四面体网格工具。用一份 JSON 指定几何、边界和尺寸，输出米制的 Gmsh 2.2 ASCII 网格、ParaView 可视化文件和质量报告。流体和固体使用同一组界面节点与三角形，导出时拆分为独立文件。
 
+[配置与边界说明](docs/workflow.md) · [示例输入](examples) · [验证记录](docs/verification.md) · [持续集成](https://github.com/saitoasukakawaii/EONMesh/actions/workflows/test.yml)
+
 ## 快速开始
 
-需要 Python 3.10 或更高版本。在仓库根目录运行以下命令。仅使用参数化管道可安装 `python -m pip install .`。表面和 CAD 支持分别由 `.[surface]`、`.[cad]` 提供。Linux 使用 Gmsh 时可能需要先安装系统库 `libglu1-mesa`。
+需要 Python 3.10 或更高版本。在仓库根目录运行以下命令。仅使用参数化管道可安装 `python -m pip install .`。安装 `.[surface]` 可使用 TetGen，`.[vtp]` 另含 VTK，`.[cad]` 提供 Gmsh。Linux 使用 Gmsh 时可能需要先安装系统库 `libglu1-mesa`。
 
 ```bash
+python -m venv .venv
+source .venv/bin/activate
 python -m pip install ".[all]"
 eonmesh build examples/tube-fsi.json -o out/tube-fsi
 eonmesh check out/tube-fsi
 eonmesh build examples/tube-cfd.json -o out/tube-cfd
 eonmesh inspect examples/lumen.obj
 eonmesh build examples/surface-fsi.json -o out/surface-fsi
+eonmesh inspect examples/two-solids.brep
+eonmesh build examples/cad-fsi.json -o out/cad-fsi
 ```
 
-输出路径必须尚不存在。构建先写临时目录，回读核验通过后才发布结果。用 ParaView 打开 `volume.vtu` 按 RegionID 或 MeanRatio 着色，打开 `boundaries.vtu` 按 BoundaryID 查看边界。
+上例适用于 Linux、macOS 和 WSL。Windows PowerShell 对应的环境激活命令为 `.venv\Scripts\Activate.ps1`。输出路径必须尚不存在。构建先写临时目录，回读核验通过后才发布结果。用 ParaView 打开 `volume.vtu` 按 RegionID 或 MeanRatio 着色，打开 `boundaries.vtu` 按 BoundaryID 查看边界。
 
 ## 几何输入
 
 | 类型 | 适用场景 | 处理方式 |
 | --- | --- | --- |
 | `tube` | 直管、渐缩管、局部狭窄、变壁厚管 | 沿 +x 的分段线性半径，近壁加密，分层管壁，共形 Tet4 |
-| `surface` | 三角形 STL、OBJ、PLY、VTK、VTU | 检查连通性、修正绕向、显式标记平面开口、TetGen 剖分、可选法向挤出管壁 |
+| `surface` | 三角形 STL、OBJ、PLY、VTK、VTU、VTP | 检查连通性、修正绕向、显式标记平面开口、TetGen 剖分、可选法向挤出管壁 |
 | `cad` | STEP、BREP 实体 | Gmsh/OCC 共同分割，按体和面编号指定标签，可局部球形加密 |
 
 配置文件中的几何路径相对该文件解析。长度单位支持 `m`、`cm`、`mm`、`um`，STEP 输入统一按毫米解释。所有导出的坐标为米。表面挤出适合平滑、薄壁几何，狭窄和分叉附近需人工复核外壁自交。
