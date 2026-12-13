@@ -27,3 +27,10 @@ energy in the current fluid domain; solid mass, momentum and kinetic
 energy in the reference domain and compressible Neo-Hookean strain
 energy. Nested bisection preserves the represented affine fields; tests
 compare the integrated quantities, not a transient discrete energy law.
+
+For newly introduced material-only midpoints, zero inactive slots of the
+other material in physical and time-history arrays. This preserves the
+active P1 finite-element functions, all original nodes and all shared
+trace values. The transfer receipt records the nonzero inactive extension
+components removed; active-domain conservation checks remain unchanged.
+The solver still rejects violations of actual prescribed slots.

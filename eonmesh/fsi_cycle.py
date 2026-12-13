@@ -361,6 +361,10 @@ def _job(folder,source,partition,checkpoint,initial,case,native,cfg,end,strategy
             raise ValueError("invalid cached attempt status")
         if strategy is None and row["status"]!="completed":raise ValueError("baseline cannot be skipped")
         _validate_complete(folder,row,source,partition,checkpoint,initial,case,native,cfg,end,strategy,seen)
+        if row["status"]=="failed" and "geometry_sha256" in row:
+            verify(source,folder/"derived")
+            if _geometry(folder/"derived"/"mesh")!=row["geometry_sha256"] or row["geometry_sha256"] in seen:
+                raise ValueError("cached failed candidate geometry differs")
         if row["status"]=="duplicate" and seen.get(row["geometry_sha256"])!=row["same_as"]:
             raise ValueError("cached duplicate reference differs")
         return row,True
@@ -383,6 +387,8 @@ def _job(folder,source,partition,checkpoint,initial,case,native,cfg,end,strategy
                 return _finish(folder,identity,{"status":"cell_budget","cells":n}),False
             mesh=derived/"mesh";part=folder/"partition";digest=_geometry(mesh)
             if digest in seen:return _finish(folder,identity,{"status":"duplicate","geometry_sha256":digest,"same_as":seen[digest]}),False
+            # Reserve verified geometry before the first solver invocation.
+            extra={"geometry_sha256":digest}
             _write_json(folder/"case.json",_case(case,mesh,folder))
             _execute(exe,mpi,1,["-case",folder/"case.json","-prepare",part,"-parts",ranks],
                      folder/"prepare.log",cfg["timeout_seconds"])
@@ -408,7 +414,7 @@ def _job(folder,source,partition,checkpoint,initial,case,native,cfg,end,strategy
         if strategy is None:raise
         # Candidate errors are terminal for this plan, never silently
         # accepted or retried. Preserve logs and all partial output.
-        return _finish(folder,identity,{"status":"failed","reason":str(exc)}),False
+        return _finish(folder,identity,{"status":"failed","reason":str(exc),**extra}),False
     return _finish(folder,identity,{"status":"completed",**observed,**extra,
                                     "seconds":time.perf_counter()-start_time}),False
 
@@ -469,6 +475,7 @@ def run(source,partition,checkpoint,case_path,executable,mpiexec,config,destinat
                 reused+=hit;executed+=not hit;rows[name]=row
                 if row["status"]=="completed":
                     if row["history"]["clock"]!=base["history"]["clock"]:raise ValueError("candidate accepted schedule differs from baseline")
+                if row["status"] in ("completed","failed") and "geometry_sha256" in row:
                     seen[row["geometry_sha256"]]=name
             result,front,selected=_selection(base,rows,cfg["policy"])
             chosen=folder/selected;selected_row=base if selected=="baseline" else rows[selected]

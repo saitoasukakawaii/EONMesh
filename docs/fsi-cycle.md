@@ -49,3 +49,9 @@ checks both generalized-alpha and BDF2 accepted step logs/CSV histories,
 rank-local VTU fields and native checkpoints before recomputing the candidate
 gate. If the archive expires, this replay is unavailable, not a numerical
 pass. The separate new two-window physical campaign qualifies execution.
+
+A verified geometry identity is reserved before prepare/import/solve. A failed
+candidate remains terminal for this plan and suppresses later identical
+geometry, rather than repeating a known failed computation. Newly created
+material-only midpoints carry canonical zero in inactive slots; their
+active finite-element values and all old/shared values remain unchanged.
