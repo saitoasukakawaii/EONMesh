@@ -73,3 +73,7 @@ eonmesh check out/dissection
 ## 测试
 
 在根目录执行 `python -m unittest discover -v`。基础安装会跳过需要额外依赖的测试。持续集成分别验证基础环境、完整环境以及从仓库目录外执行已安装命令。
+
+## 医学标签 Tet4 导入（研究接口）
+
+`geometry.type: "labelled_tet"` 接收 EONMedImage 生成的同节点五解剖分区 Tet4 NPZ：标量整数 `format=1`、`points`（配方单位）、零基 `cells`、逐单元 `anatomy`（1 TL、2 FL、3 flap、4 wall、5 tears）、完整外表面 `exterior_faces` 和 `exterior_tags`。所有数组禁止 pickle；不接受未标记流体外表面、重复面或任意非五标签模型。流固界面由单元邻接关系推导，严格检查域连通性、边界边和相反法向。此导入不会平滑、修复或保证患者几何全局无自交；暂不支持该类型的中心线、MMG 与 PDE 优化。
