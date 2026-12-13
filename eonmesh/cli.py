@@ -73,6 +73,11 @@ def main(argv=None):
     fsi_est.add_argument("solid",type=Path)
     fsi_est.add_argument("--settings",type=Path,required=True)
     fsi_est.add_argument("-o","--out",type=Path,required=True)
+    bridge = commands.add_parser("pack-fsi-import", help="pack a neutral state for the actual target native partition")
+    bridge.add_argument("target",type=Path)
+    bridge.add_argument("neutral",type=Path)
+    bridge.add_argument("partition",type=Path)
+    bridge.add_argument("-o","--out",type=Path,required=True)
     native = commands.add_parser("audit-native-fsi", help="read-only native EONSim v3 elastic FSI state audit")
     native.add_argument("source",type=Path)
     native.add_argument("partition",type=Path)
@@ -190,6 +195,11 @@ def main(argv=None):
             report = (hotspot_bundle(args.out, limit=args.limit, threshold=args.threshold)
                       if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command=="pack-fsi-import":
+            from .restart_bridge import pack
+            report=pack(args.target,args.neutral,args.partition,args.out)
+            print(json.dumps(report,indent=2,allow_nan=False))
             return 0
         if args.command in ("audit-native-fsi","transfer-native-fsi","assess-fsi-candidate"):
             from .config import load_json

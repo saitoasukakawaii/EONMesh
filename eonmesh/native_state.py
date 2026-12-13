@@ -122,6 +122,8 @@ def _checkpoint(path,part,clock,config):
     elif config["scheme"]=="bdf2":
         shapes.update(BDF);global_sizes.update(previous_rigid=2,time_metadata=1)
     with h5py.File(file,"r") as f:
+        if "transfer_physics_signature" in f:
+            global_sizes["transfer_physics_signature"]=2
         if set(f.keys())!={"metadata","clock","reduced",*shapes,*global_sizes}:
             raise ValueError("native checkpoint field set differs from requested elastic FSI scheme")
         meta=_array(f,"metadata","u",9)
@@ -134,6 +136,10 @@ def _checkpoint(path,part,clock,config):
         if not len(reduced):raise ValueError("empty reduced state")
         values={key:_array(f,key,"f",n*width).reshape(n,width) for key,width in shapes.items()}
         globals_={key:_array(f,key,"f",count) for key,count in global_sizes.items()}
+    if "transfer_physics_signature" in globals_:
+        token=globals_["transfer_physics_signature"]
+        if np.any(token<0) or np.any(token>2**32-1) or np.any(token!=np.floor(token)):
+            raise ValueError("invalid transfer physics identity limbs")
     if config["scheme"]=="generalized_alpha" and globals_["time_metadata"][0] not in (0,1):
         raise ValueError("invalid generalized-alpha ready flag")
     if config["scheme"]=="bdf2" and not 0<=globals_["time_metadata"][0]<=clock["time"]:
@@ -188,9 +194,11 @@ def read(source,partition,checkpoint,config):
             fields={k:np.empty((len(p),v.shape[1])) for k,v in values.items()}
             globals_=global_values
         else:
-            if any(not np.allclose(globals_[k],v,rtol=cfg["state_tolerance"],atol=cfg["state_tolerance"])
+            if set(globals_)!=set(global_values) or any(not np.allclose(globals_[k],v,rtol=cfg["state_tolerance"],atol=cfg["state_tolerance"])
                    for k,v in global_values.items()):
                 raise ValueError("global checkpoint history differs across ranks")
+            if "transfer_physics_signature" in global_values and not np.array_equal(global_values["transfer_physics_signature"],globals_["transfer_physics_signature"]):
+                raise ValueError("transfer physics identities differ across ranks")
             if "time_metadata" in global_values and global_values["time_metadata"][0]!=globals_["time_metadata"][0]:
                 raise ValueError("integration readiness/history differs across ranks")
         for k,v in values.items():fields[k][ids]=v[:own]
