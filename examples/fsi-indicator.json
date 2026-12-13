@@ -1,0 +1,10 @@
+{
+  "viscosity": 1,
+  "young": 100,
+  "poisson": 0.3,
+  "traction_scale_pa": 1,
+  "velocity_scale_m_s": 0.01,
+  "length_scale_m": 1,
+  "theta": 0.5,
+  "coordinate_tolerance_m": 1e-10
+}
