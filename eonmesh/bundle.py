@@ -125,7 +125,7 @@ def _stage(directory, cfg, source, scale, threshold):
     anatomy = fields[0] if fields else None
     if source and _hash(source) != digest:
         raise ValueError("geometry file changed during meshing")
-    a = analyze(points, cells, regions, min_mean_ratio=0 if "adapt" in cfg else threshold)
+    a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg) else threshold)
     tags = label_faces(a, boundary)
     domains = split(points, cells, regions, a, tags)
     lines = None
@@ -140,10 +140,18 @@ def _stage(directory, cfg, source, scale, threshold):
         points, cells, regions, a, tags, audit = remesh(
             points, cells, regions, a, tags, cfg["adapt"], scale, lines
         )
-        if a.mean_ratio.min() < threshold:
+        if "meshopt" not in cfg and a.mean_ratio.min() < threshold:
             raise ValueError("MMG3D result below min_mean_ratio")
         domains = split(points, cells, regions, a, tags)
         _write_json(directory / "adaptation.json", audit)
+    if "meshopt" in cfg:
+        from .pdeopt import optimize
+
+        meshio.write_points_cells(directory / "meshopt_before.vtu", points,
+                                  [("tetra", cells)], cell_data={"RegionID": [regions]})
+        points, a, audit = optimize(points, cells, regions, a, tags, cfg["meshopt"], threshold)
+        domains = split(points, cells, regions, a, tags)
+        _write_json(directory / "meshopt.json", audit)
     pairs = []
     if len(domains) == 2:
         pairs = interface_pairs(*domains)
@@ -274,6 +282,8 @@ def check(directory):
         required.add("centerline.vtu")
     if "adapt" in cfg:
         required.add("adaptation.json")
+    if "meshopt" in cfg:
+        required.update(("meshopt.json", "meshopt_before.vtu"))
     if (directory / "solid.msh").exists() or (directory / "interface.csv").exists():
         required.update(("solid.msh", "interface.csv"))
     if manifest.get("format") != 1 or set(entries) != required:
@@ -301,16 +311,22 @@ def check(directory):
             volume.point_data["TargetSize_m"], lines.sample(points), rtol=1e-12, atol=0
         ):
             raise ValueError("inconsistent target size")
+    intermediate_report = a.report
+    if "meshopt" in cfg:
+        from .pdeopt import verify_bundle
+
+        intermediate_report = verify_bundle(directory, points, cells, regions, cfg["meshopt"],
+                                            minimum, surface.cell_data["BoundaryID"][0])
     if "adapt" in cfg:
         audit = load_json(directory / "adaptation.json")
-        if not _consistent(audit["after"], a.report) or audit["mode"] != cfg["adapt"]["mode"]:
+        if not _consistent(audit["after"], intermediate_report) or audit["mode"] != cfg["adapt"]["mode"]:
             raise ValueError("inconsistent adaptation report")
         settings = cfg["adapt"]
         if audit["preserve_surface"] != settings.get("preserve_surface", True) or (
             ("-nosurf" in audit["arguments"]) != audit["preserve_surface"]
         ):
             raise ValueError("adaptation boundary policy mismatch")
-        for k, v in a.report["regions"].items():
+        for k, v in intermediate_report["regions"].items():
             old = audit["before"]["regions"][k]["volume"]["sum"]
             if not old > 0:
                 raise ValueError("invalid input volume")

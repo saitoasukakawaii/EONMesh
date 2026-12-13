@@ -23,6 +23,7 @@ PRESETS = {
     "棱柱近壁层 · 混合网格": "hybrid",
     "狭窄管 · 中心线与 MMG": "adaptive",
     "MMG · 固定界面": "mmg-fsi",
+    "PDE · 固定界面（需 EONSim）": "pde-fsi",
     "Netgen · 表面挤出": "netgen-fsi",
     "TetGen · 表面挤出": "surface-fsi",
     "Gmsh · CAD 实体": "cad-fsi",
@@ -99,6 +100,7 @@ def run(raw, uploaded=None):
             "adapt": load_json(out / "adaptation.json")
             if (out / "adaptation.json").exists()
             else None,
+            "meshopt": load_json(out / "meshopt.json") if (out / "meshopt.json").exists() else None,
             "zip": archive.getvalue(),
         }
 

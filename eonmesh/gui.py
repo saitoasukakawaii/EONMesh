@@ -112,6 +112,14 @@ with report_tab:
     if data["adapt"]:
         st.write("MMG3D 适配前后")
         st.json(data["adapt"], expanded=2)
+    if data.get("meshopt"):
+        pde = data["meshopt"]
+        st.write("PDE 优化前后 · 独立质量核验")
+        a, b = pde["before"]["mean_ratio"], pde["after"]["mean_ratio"]
+        left, right = st.columns(2)
+        left.metric("最小 Mean Ratio", f"{b['min']:.5f}", f"{b['min']-a['min']:+.5f}")
+        right.metric("平均 Mean Ratio", f"{b['mean']:.5f}", f"{b['mean']-a['mean']:+.5f}")
+        st.json(pde, expanded=2)
     st.json(report, expanded=2)
 st.download_button(
     "下载已校验的网格包",
