@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 from .bundle import _hash,_write_json
-from .config import keys,load_json
+from .config import keys,load_json,number
 from .distributed import phase,exchange,_route,_groups,_faces,_nodes,_global_ids
 from .distributed_refine import _lineage_file
 from .parallel_hdf5 import _h5,_io,_offsets,_file,GROUPS
@@ -24,12 +24,23 @@ from .quality import _metrics,_OUTWARD
 
 
 def settings(cfg):
-    keys(cfg,(),("region_weights",))
+    keys(cfg,(),("region_weights","selection"))
     weights=cfg.get("region_weights",{"10":1,"20":1})
     if not isinstance(weights,dict) or set(weights)!={"10","20"} or any(
             type(x) is not int or not 1<=x<=1000000 for x in weights.values()):
         raise ValueError("region_weights must contain positive integer costs for 10 and 20")
-    return {"region_weights":weights}
+    result={"region_weights":weights}
+    if "selection" in cfg:
+        raw=cfg["selection"]
+        keys(raw,(),("max_cut_growth","max_migration_fraction","min_peak_reduction",
+                     "communication_weight","migration_weight"))
+        p={k:number(raw.get(k,d),k,positive=False) for k,d in
+           (("max_cut_growth",.1),("max_migration_fraction",.75),("min_peak_reduction",.05),
+            ("communication_weight",.25),("migration_weight",.05))}
+        if any(v<0 for v in p.values()) or p["max_migration_fraction"]>1 or p["min_peak_reduction"]>1:
+            raise ValueError("invalid joint partition selection thresholds")
+        result["selection"]=p
+    return result
 
 
 def _read_rows(comm,file,name,offsets,shape,dtype):
@@ -215,6 +226,84 @@ def destinations(comm,centers,ids,cost):
     return phase(comm,local)
 
 
+def _assignment_metrics(comm,a,dest,cost):
+    """Predict exact cut faces and loads before migrating any geometry."""
+    from mpi4py import MPI
+    ids=a["cell_ids"];adj=a["adjacency"]
+    local=phase(comm,lambda:np.column_stack((ids,dest)))
+    directory=exchange(comm,local,_route(ids,comm.size))
+    neighbor=adj[:,:,0]
+    needed=np.unique(neighbor[neighbor>0])
+    requests=exchange(comm,np.column_stack((needed,np.full(len(needed),comm.rank))),
+                      _route(needed,comm.size))
+    def answer():
+        d=directory[np.argsort(directory[:,0])]
+        if len(np.unique(d[:,0]))!=len(d):raise ValueError("duplicate assignment ID")
+        i=np.searchsorted(d[:,0],requests[:,0])
+        if np.any(i>=len(d)) or not np.array_equal(d[i,0],requests[:,0]):
+            raise ValueError("missing assignment for adjacent cell")
+        return np.column_stack((requests[:,1],d[i]))
+    reply=phase(comm,answer);got=exchange(comm,reply,reply[:,0])
+    def measure():
+        got_order=got[np.argsort(got[:,1])]
+        _equal(got_order[:,1],needed)
+        # Count each interior face once, by smaller global cell ID.
+        take=(neighbor>ids[:,None])
+        other=neighbor[take]
+        n=got_order[np.searchsorted(needed,other),2]
+        cut=int(np.count_nonzero(np.broadcast_to(dest[:,None],neighbor.shape)[take]!=n))
+        loads=np.zeros(comm.size,dtype=np.int64);np.add.at(loads,dest,cost)
+        counts=np.bincount(dest,minlength=comm.size).astype(np.int64)
+        return cut,loads,counts
+    cut,load,count=phase(comm,measure)
+    all_load=np.empty_like(load);all_count=np.empty_like(count)
+    comm.Allreduce(load,all_load,op=MPI.SUM);comm.Allreduce(count,all_count,op=MPI.SUM)
+    moved=int(comm.allreduce(int(np.count_nonzero(dest!=comm.rank)),op=MPI.SUM))
+    return {"loads":all_load.tolist(),"cells":all_count.tolist(),
+            "cut_faces":int(comm.allreduce(cut,op=MPI.SUM)),"migrated_cells":moved}
+
+
+def _evaluate_candidate(baseline,candidate,policy):
+    peak=max(baseline["loads"]);n=sum(baseline["cells"]);cuts=baseline["cut_faces"]
+    new_peak=max(candidate["loads"])
+    reasons=[]
+    if min(candidate["cells"])<=0:reasons.append("empty_rank")
+    if new_peak>peak*(1-policy["min_peak_reduction"])+1e-12:reasons.append("peak_reduction")
+    if candidate["cut_faces"]>cuts*(1+policy["max_cut_growth"])+1e-12:reasons.append("cut_growth")
+    if candidate["migrated_cells"]>n*policy["max_migration_fraction"]+1e-12:reasons.append("migration_budget")
+    def score(row):
+        return (max(row["loads"])/peak+policy["communication_weight"]*row["cut_faces"]/max(cuts,1)
+                +policy["migration_weight"]*row["migrated_cells"]/n)
+    value=score(candidate);original=score(baseline)
+    if value>=original-1e-14:reasons.append("joint_score")
+    return {"eligible":not reasons,"reasons":reasons,"score":value,"baseline_score":original}
+
+
+def _joint_destinations(comm,centers,a,cost,policy):
+    """Evaluate axis-order Morton alternatives with distributed cut queries.
+
+    No geometry migration is attempted until one candidate passes the
+    computation/communication/migration limits. The original partition
+    is always retained as an eligible fallback.
+    """
+    from itertools import permutations
+    ids=a["cell_ids"];original=np.full(len(ids),comm.rank,dtype=np.int64)
+    base=_assignment_metrics(comm,a,original,cost)
+    records={};chosen="baseline";chosen_dest=original;best=None
+    for axes in permutations(range(3)):
+        name="morton-"+"".join(str(i) for i in axes)
+        dest=destinations(comm,centers[:,axes],ids,cost)
+        candidate=_assignment_metrics(comm,a,dest,cost)
+        gate=_evaluate_candidate(base,candidate,policy)
+        records[name]={**candidate,**gate}
+        if gate["eligible"]:
+            score=(gate["score"],candidate["cut_faces"],candidate["migrated_cells"],name)
+            if best is None or score<best:
+                best=score;chosen=name;chosen_dest=dest
+    predicted=base if chosen=="baseline" else {k:records[chosen][k] for k in base}
+    return chosen_dest,{"baseline":base,"candidates":records,"selected":chosen,"predicted":predicted}
+
+
 def _weights(comm,path,meta,a,cfg):
     if path is None:
         return np.where(a["regions"]==10,cfg["region_weights"]["10"],cfg["region_weights"]["20"]).astype(np.int64)
@@ -248,7 +337,10 @@ def rebalance(comm,source,config,cost_path=None):
     cost=_weights(comm,cost_path,meta,a,cfg)
     old_loads=comm.allgather(int(cost.sum()))
     cell_xyz=d["points"][np.searchsorted(d["node_ids"],d["cells"])]
-    dest=destinations(comm,cell_xyz.mean(axis=1),a["cell_ids"],cost)
+    centers=cell_xyz.mean(axis=1);selection=None
+    if "selection" in cfg:
+        dest,selection=_joint_destinations(comm,centers,a,cost,cfg["selection"])
+    else:dest=destinations(comm,centers,a["cell_ids"],cost)
     moved=int(comm.allreduce(int(np.count_nonzero(dest!=comm.rank)),op=MPI.SUM))
     bits=np.ascontiguousarray(cell_xyz.reshape(-1,12)).view(np.int64)
     records=np.column_stack((a["cell_ids"],a["regions"],a["cells"],parents,cost,bits))
@@ -297,6 +389,11 @@ def rebalance(comm,source,config,cost_path=None):
     counts=comm.allgather({"owned_cells":len(parent),"owned_nodes":len(nodes["node_ids"]),
         "ghost_cells":len(ghost),"physical_faces":len(faces),"directory_face_records":received,"midpoints":len(midpoint)})
     cut_after=int(comm.allreduce(cut,op=MPI.SUM))
+    if selection is not None:
+        observed={"loads":after_loads,"cells":[v["owned_cells"] for v in counts],
+                  "cut_faces":cut_after,"migrated_cells":moved}
+        if observed!=selection["predicted"]:raise ValueError("predicted partition costs differ from actual migration")
+        selection["observed"]=observed
     report={**{k:meta[k] for k in ("format","parts","source_partition_sha256","source_manifest_sha256",
                   "global_cells","global_nodes","global_physical_faces","has_anatomy","input_cells","input_nodes","accepted_edges")},
              "rank_counts":counts,"cut_faces":cut_after,"cut_faces_before":meta["cut_faces"],
@@ -306,6 +403,7 @@ def rebalance(comm,source,config,cost_path=None):
              "load_before":old_loads,"load_after":after_loads,"migrated_cells":moved,
              "peak_weight_improved":max(after_loads)<max(old_loads),"regional_volumes":volumes,
              "scope":"synthetic or explicit supplied costs, geometry and lineage preserved, no solver-state migration"}
+    if selection is not None:report["selection"]=selection
     return arrays,parent,midpoint,report
 
 

@@ -27,12 +27,15 @@ FACE_EDGES=np.array(list(combinations(range(3),2)),dtype=np.int64)
 
 
 def settings(cfg):
-    keys(cfg,(),("edge_policy","max_edges","min_quality"))
+    keys(cfg,(),("edge_policy","max_edges","min_quality","max_rounds"))
     policy=cfg.get("edge_policy","interior");cap=cfg.get("max_edges",100000)
     floor=number(cfg.get("min_quality",.01),"min_quality")
     if policy not in ("interior","interface","both") or type(cap) is not int or not 1<=cap<=1000000 or floor>1:
         raise ValueError("invalid distributed refinement settings")
-    return {"edge_policy":policy,"max_edges":cap,"min_quality":floor}
+    rounds=cfg.get("max_rounds",1)
+    if type(rounds) is not int or not 1<=rounds<=256:
+        raise ValueError("max_rounds must be an integer in [1,256]")
+    return {"edge_policy":policy,"max_edges":cap,"min_quality":floor,"max_rounds":rounds}
 
 
 def _prefix(comm,n):
@@ -117,30 +120,71 @@ def _negotiate(comm,rows,cfg,npoints):
         return (np.vstack(candidates) if candidates else np.empty((0,6),dtype=np.int64)),stars
     proposal,stars=phase(comm,proposals)
     local=exchange(comm,proposal,proposal[:,1])
-    def votes():
-        # Total edge priority is identical at every incident cell. Every cell
-        # elects only one edge; a star commits iff ALL its cells elected it.
-        if not len(local):return np.empty((0,4),dtype=np.int64)
-        ix=np.lexsort((local[:,3],local[:,2],-local[:,5],local[:,4],local[:,0]))
-        a=local[ix];first=np.r_[True,a[1:,0]!=a[:-1,0]]
-        return np.column_stack((a[first,2:4],a[first,0],a[first,1]))
-    voted=phase(comm,votes)
-    ballot=exchange(comm,voted,_route(voted[:,:2],comm.size))
-    def unanimous():
-        a,start,count=_groups(ballot,2);selected=[]
-        for i,n in zip(start,count):
-            q=a[i:i+n];edge=tuple(map(int,q[0,:2]))
-            want=stars[edge]
-            if n==len(want) and np.array_equal(q[:,2:][np.argsort(q[:,2])],want[np.argsort(want[:,0])]):
-                selected.append((edge,want))
-        return selected
-    chosen=phase(comm,unanimous)
-    # Bounded rank-prefix cap; deterministic for a fixed partition. The cap
-    # is deliberately not advertised as rank-count invariant top-K selection.
+    chosen=[];history=[];total=0
+    # The active conflict graph remains on the original mesh. One cell
+    # may participate in at most one accepted star across ALL rounds.
+    # Each round removes every star touching a committed cell, including
+    # its incidences on ranks that did not themselves accept a cell.
+    # Nothing is geometrically modified until all voting rounds finish.
+    for turn in range(cfg["max_rounds"]):
+        active=int(comm.allreduce(len(stars),op=MPI.SUM))
+        if not active or total==cfg["max_edges"]:break
+        def votes():
+            if not len(local):return np.empty((0,4),dtype=np.int64)
+            ix=np.lexsort((local[:,3],local[:,2],-local[:,5],local[:,4],local[:,0]))
+            a=local[ix];first=np.r_[True,a[1:,0]!=a[:-1,0]]
+            return np.column_stack((a[first,2:4],a[first,0],a[first,1]))
+        voted=phase(comm,votes)
+        ballot=exchange(comm,voted,_route(voted[:,:2],comm.size))
+        def unanimous():
+            a,start,count=_groups(ballot,2);selected=[]
+            for i,n in zip(start,count):
+                q=a[i:i+n];edge=tuple(map(int,q[0,:2]))
+                want=stars[edge]
+                if n==len(want) and np.array_equal(q[:,2:][np.argsort(q[:,2])],want[np.argsort(want[:,0])]):
+                    selected.append((edge,want))
+            return selected
+        selected=phase(comm,unanimous)
+        offset=_prefix(comm,len(selected))
+        selected=selected[:max(0,cfg["max_edges"]-total-offset)]
+        accepted=int(comm.allreduce(len(selected),op=MPI.SUM))
+        # A strict global priority has a globally best active edge, so a
+        # nonempty graph cannot stall. Fail closed if this invariant breaks.
+        if accepted<=0:raise ValueError("active edge conflict graph made no progress")
+        chosen.extend(selected);total+=accepted
+        cells=np.vstack([inc for _,inc in selected]) if selected else np.empty((0,2),dtype=np.int64)
+        occupied=exchange(comm,cells,cells[:,1])
+        def conflicts():
+            if len(np.unique(occupied[:,0]))!=len(occupied):raise ValueError("conflicting accepted stars")
+            mask=np.isin(local[:,0],occupied[:,0])
+            return np.unique(local[mask,2:4],axis=0)
+        blocked=phase(comm,conflicts)
+        directory_blocked=exchange(comm,blocked,_route(blocked,comm.size))
+        def remove():
+            notices=[]
+            for edge in np.unique(directory_blocked,axis=0).tolist():
+                key=tuple(edge)
+                if key not in stars:raise ValueError("unknown blocked edge")
+                inc=stars.pop(key)
+                notices.append(np.column_stack((inc,np.tile(edge,(len(inc),1)))))
+            return np.vstack(notices) if notices else np.empty((0,4),dtype=np.int64)
+        notices=phase(comm,remove)
+        removed=exchange(comm,notices,notices[:,1])
+        def prune():
+            blocked_keys={(int(row[0]),int(row[2]),int(row[3])) for row in removed}
+            keep=np.fromiter(((int(row[0]),int(row[2]),int(row[3])) not in blocked_keys
+                              for row in local),dtype=bool,count=len(local))
+            remaining=local[keep]
+            if np.isin(remaining[:,0],occupied[:,0]).any():raise ValueError("occupied cell retains a proposal")
+            return remaining
+        local=phase(comm,prune)
+        remaining=int(comm.allreduce(len(stars),op=MPI.SUM))
+        if remaining>=active:raise ValueError("conflict graph did not shrink")
+        history.append({"round":turn+1,"active_before":active,"accepted":accepted,
+                        "removed":active-remaining,"active_after":remaining})
+    # Preserve old one-round ranking/cap semantics by default. Numbering is
+    # deterministic per layout; an uncapped choice is rank-count independent.
     offset=_prefix(comm,len(chosen))
-    chosen=chosen[:max(0,cfg["max_edges"]-offset)]
-    offset=_prefix(comm,len(chosen))
-    total=int(comm.allreduce(len(chosen),op=MPI.SUM))
     def commit():
         messages=[];cross=0;material=0
         for i,(edge,incident) in enumerate(chosen):
@@ -151,7 +195,7 @@ def _negotiate(comm,rows,cfg,npoints):
         return (np.vstack(messages) if messages else np.empty((0,6),dtype=np.int64)),cross
     reply,cross=phase(comm,commit)
     commits=exchange(comm,reply,reply[:,1])
-    return commits,total,int(comm.allreduce(cross,op=MPI.SUM)),len(directory)
+    return commits,total,int(comm.allreduce(cross,op=MPI.SUM)),len(directory),history
 
 
 def _mutate(comm,d,a,commits,parent_v,npoints,ncells):
@@ -276,7 +320,7 @@ def refine(comm,source,config,marking=None):
     mark_hash=phase(comm,lambda:_hash(Path(marking)) if marking is not None else None)
     if len(set(comm.allgather(mark_hash)))!=1:raise ValueError("marking differs across ranks")
     rows,parent_v=phase(comm,lambda:_local_records(d,a,comm.rank,marked,cfg))
-    commit,total,cross,received=_negotiate(comm,rows,cfg,meta["global_nodes"])
+    commit,total,cross,received,rounds=_negotiate(comm,rows,cfg,meta["global_nodes"])
     new,parents,midpoints,vol,quality=_mutate(comm,d,a,commit,parent_v,meta["global_nodes"],meta["global_cells"])
     node=_nodes(comm,new)
     npoints=_global_ids(comm,node["node_ids"]);ncells=_global_ids(comm,new["cell_ids"])
@@ -312,9 +356,9 @@ def refine(comm,source,config,marking=None):
         "cut_faces":int(comm.allreduce(cut,op=MPI.SUM)),"rank_counts":rank_counts,
         "method":"distributed-unanimous-edge-star-v1","settings":cfg,"marking_sha256":mark_hash,
         "input_cells":meta["global_cells"],"input_nodes":meta["global_nodes"],
-        "accepted_edges":total,"cross_rank_edges":cross,
+        "accepted_edges":total,"cross_rank_edges":cross,"negotiation_rounds":rounds,
         "regional_volumes":volumes,"min_quality":float(comm.allreduce(float(quality.min()),op=MPI.MIN)),
-        "scope":"one pass on existing partition, no repartition or native solver format"}
+        "scope":"one topology mutation after disjoint-star elections on original partition, no repartition or native solver format"}
     return arrays,parents,midpoints,report
 
 
