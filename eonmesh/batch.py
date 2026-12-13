@@ -118,6 +118,8 @@ def run_batch(spec_path, destination, *, cache_dir=None):
             raise ValueError("reference must name a batch case")
         if len(recipes) != 1:
             raise ValueError("ranked sweeps require one common geometry recipe")
+        if any(cfg["geometry"]["type"] == "hybrid" for _, cfg, *_ in planned):
+            raise ValueError("ranked sweeps require Tet4 bundles, not hybrid companions")
     destination = Path(destination).absolute()
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)
@@ -160,6 +162,8 @@ def run_batch(spec_path, destination, *, cache_dir=None):
                 if strict and not topology["strict_pass"]:
                     raise ValueError("strict topology audit failed")
                 if cache is not None and not reused:
+                    if cache_module.case_identity(cfg, digest, cache_module.runtime_identity())[0] != cache_key:
+                        raise ValueError("execution identity changed during mesh generation")
                     cache_module.store(cache, cache_key, cache_identity, out)
                 reports[name] = report
                 results[name] = {"status": "passed", "quality": report["mean_ratio"],

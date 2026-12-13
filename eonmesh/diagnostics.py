@@ -53,10 +53,18 @@ def hotspots(points, cells, regions, tags, *, limit=20, threshold=.15, anatomy=N
         locked = fixed[cells[bad]].sum(axis=1)
         chosen = ids[np.lexsort((ids,a.mean_ratio[ids]))[:limit]]
         angles = dihedral_angles(points,cells[chosen])
+        # One surface scan for the selected set rather than O(limit * faces).
+        selected_nodes = np.unique(cells[chosen])
+        relevant = np.isin(a.faces, selected_nodes).any(axis=1)
+        node_tags = {int(n): set() for n in selected_nodes}
+        for face, tag in zip(a.faces[relevant], tags[relevant]):
+            for node in face:
+                if int(node) in node_tags:
+                    node_tags[int(node)].add(int(tag))
         rows = []
         for i, cell in enumerate(chosen):
             nodes = cells[cell]
-            touch = np.isin(a.faces, nodes).any(axis=1)
+            incident_tags = set().union(*(node_tags[int(n)] for n in nodes))
             rows.append({"cell_id":int(cell+1),"mean_ratio":float(a.mean_ratio[cell]),
                          "volume_m3":float(a.volumes[cell]),"min_dihedral_deg":float(angles[i].min()),
                          "max_dihedral_deg":float(angles[i].max()),
@@ -64,7 +72,7 @@ def hotspots(points, cells, regions, tags, *, limit=20, threshold=.15, anatomy=N
                          "node_ids":(nodes+1).tolist(),"locked_nodes":int(fixed[nodes].sum()),
                          "touches_exterior":bool(exterior[nodes].any()),
                          "touches_interface":bool(interface[nodes].any()),
-                         "incident_vertex_patch_tags":sorted(int(t) for t in np.unique(tags[touch]))})
+                         "incident_vertex_patch_tags":sorted(incident_tags)})
         out["regions"][str(region)] = {
             "tetrahedra":len(ids),"below_threshold":len(bad),
             "below_threshold_all_vertices_locked":int(np.count_nonzero(locked==4)),

@@ -319,6 +319,12 @@ def check(directory):
     if "centerline" in cfg:
         required.add("centerline.vtu")
     if "adapt" in cfg:
+        domain = cfg["adapt"].get("domain", "all")
+        if domain not in ("all", "fluid"):
+            raise ValueError("invalid recorded adaptation domain")
+        if domain == "fluid" and ("quality_guard" not in cfg["adapt"] or
+                                  cfg["adapt"].get("preserve_surface", True) is not True):
+            raise ValueError("fluid-only adaptation requires a fixed surface and guard snapshots")
         required.add("adaptation.json")
         if cfg["adapt"]["mode"] in ("anisotropic", "anisotropic-centerline"):
             required.add("adaptation_metric.vtu")
