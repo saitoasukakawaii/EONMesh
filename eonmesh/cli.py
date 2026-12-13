@@ -91,6 +91,16 @@ def main(argv=None):
     ntransfer.add_argument("checkpoint",type=Path)
     ntransfer.add_argument("--settings",type=Path,required=True)
     ntransfer.add_argument("-o","--out",type=Path,required=True)
+    planfsi = commands.add_parser("plan-fsi-candidates", help="prepare verified alternative FSI refinement geometries")
+    planfsi.add_argument("source",type=Path)
+    planfsi.add_argument("fluid",type=Path)
+    planfsi.add_argument("solid",type=Path)
+    planfsi.add_argument("--settings",type=Path,required=True)
+    planfsi.add_argument("-o","--out",type=Path,required=True)
+    rankfsi = commands.add_parser("rank-fsi-candidates", help="rank comparable completed FSI artifacts without re-solving")
+    rankfsi.add_argument("root",type=Path)
+    rankfsi.add_argument("--settings",type=Path,required=True)
+    rankfsi.add_argument("-o","--out",type=Path,required=True)
     accept = commands.add_parser("assess-fsi-candidate", help="recompute source-linked FSI candidate acceptance")
     accept.add_argument("source",type=Path)
     accept.add_argument("derived",type=Path)
@@ -195,6 +205,18 @@ def main(argv=None):
             report = (hotspot_bundle(args.out, limit=args.limit, threshold=args.threshold)
                       if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command in ("plan-fsi-candidates","rank-fsi-candidates"):
+            from .fsi_search import plan,rank
+            from .config import load_json
+            cfg=load_json(args.settings)
+            if args.command=="plan-fsi-candidates":
+                report=plan(args.source,args.fluid,args.solid,cfg,args.out)
+            else:
+                report=rank(args.root,cfg)
+                with args.out.open("x",encoding="utf8") as stream:
+                    json.dump(report,stream,indent=2,allow_nan=False);stream.write("\n")
+            print(json.dumps(report,indent=2,allow_nan=False))
             return 0
         if args.command=="pack-fsi-import":
             from .restart_bridge import pack
