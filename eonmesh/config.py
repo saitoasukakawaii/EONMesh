@@ -70,8 +70,9 @@ def recipe(path):
         "cad",
         "hybrid",
         "dissection",
+        "labelled_tet",
     ):
-        raise ValueError("geometry.type must be tube, surface, cad, hybrid or dissection")
+        raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection or labelled_tet")
     source = None
     if geometry["type"] == "hybrid" and ("adapt" in cfg or "centerline" in cfg or "meshopt" in cfg):
         raise ValueError("hybrid meshes cannot use tetrahedral adaptation or centerlines")
@@ -79,11 +80,13 @@ def recipe(path):
         from .pdeopt import settings
 
         settings(cfg["meshopt"])
-        if geometry["type"] == "dissection":
+        if geometry["type"] in ("dissection", "labelled_tet"):
             raise ValueError("meshopt protocol 1 does not lock internal dissection anatomy interfaces")
-    if geometry["type"] == "dissection" and "adapt" in cfg:
+    if geometry["type"] in ("dissection", "labelled_tet") and "adapt" in cfg:
         raise ValueError("MMG3D adaptation does not transport dissection anatomy IDs")
-    if geometry["type"] in ("surface", "cad"):
+    if geometry["type"] == "labelled_tet" and "centerline" in cfg:
+        raise ValueError("labelled_tet import does not rebuild anatomical centerlines")
+    if geometry["type"] in ("surface", "cad", "labelled_tet"):
         if not isinstance(geometry.get("path"), str) or not geometry["path"]:
             raise ValueError("geometry.path must name a file")
         source = (Path(path).resolve().parent / geometry["path"]).resolve(strict=True)
