@@ -137,9 +137,16 @@ def _stage(directory, cfg, source, scale, threshold):
     if "adapt" in cfg:
         from .adapt import remesh
 
+        before_adaptation = (points, cells, regions, a, tags)
         points, cells, regions, a, tags, audit = remesh(
             points, cells, regions, a, tags, cfg["adapt"], scale, lines
         )
+        if "quality_guard" in cfg["adapt"]:
+            from .adapt_guard import apply
+
+            points, cells, regions, a, tags = apply(
+                directory, before_adaptation, (points, cells, regions, a, tags), audit, cfg["adapt"]
+            )
         if "meshopt" not in cfg and a.mean_ratio.min() < threshold:
             raise ValueError("MMG3D result below min_mean_ratio")
         domains = split(points, cells, regions, a, tags)
@@ -282,6 +289,10 @@ def check(directory):
         required.add("centerline.vtu")
     if "adapt" in cfg:
         required.add("adaptation.json")
+        if "quality_guard" in cfg["adapt"]:
+            from .adapt_guard import FILES
+
+            required.update(FILES)
     if "meshopt" in cfg:
         required.update(("meshopt.json", "meshopt_before.vtu"))
     if (directory / "solid.msh").exists() or (directory / "interface.csv").exists():
@@ -322,6 +333,14 @@ def check(directory):
         if not _consistent(audit["after"], intermediate_report) or audit["mode"] != cfg["adapt"]["mode"]:
             raise ValueError("inconsistent adaptation report")
         settings = cfg["adapt"]
+        if "quality_guard" in settings:
+            from .adapt_guard import verify
+
+            selected = (points, cells, regions, a, surface.cell_data["BoundaryID"][0])
+            if "meshopt" in cfg:
+                prior = _read(directory / "meshopt_before.vtu")
+                selected = (prior.points, cells, regions, None, selected[4])
+            verify(directory, audit, settings, selected, SCALES[cfg["units"]])
         if audit["preserve_surface"] != settings.get("preserve_surface", True) or (
             ("-nosurf" in audit["arguments"]) != audit["preserve_surface"]
         ):

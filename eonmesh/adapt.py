@@ -78,8 +78,12 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
     keys(
         config,
         ("mode",),
-        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change"),
+        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change", "quality_guard"),
     )
+    if "quality_guard" in config:
+        from .adapt_guard import settings
+
+        settings(config["quality_guard"])
     mode = config["mode"]
     preserve = config.get("preserve_surface", True)
     if type(preserve) is not bool:
