@@ -61,7 +61,7 @@ def _validate(points, tets, regions):
         raise ValueError("duplicate point coordinates")
 
 
-def _metrics(points, tets):
+def _metrics_block(points, tets):
     a, b, c, d = points[tets.T]
     u, v, w = b - a, c - a, d - a
     det = np.einsum("ij,ij->i", u, np.cross(v, w))
@@ -82,6 +82,24 @@ def _metrics(points, tets):
     ratios[ratios >= 1 - 8 * np.finfo(float).eps] = 1
     if not np.isfinite(volumes).all() or not np.isfinite(ratios).all():
         raise ValueError("non-finite tetrahedron metrics")
+    return volumes, ratios
+
+
+_METRIC_BLOCK = 131072
+
+
+def _metrics(points, tets):
+    """Bound geometry temporaries while preserving original cell order."""
+    if len(tets) <= _METRIC_BLOCK:
+        return _metrics_block(points, tets)
+    volumes = np.empty(len(tets))
+    ratios = np.empty(len(tets))
+    for begin in range(0, len(tets), _METRIC_BLOCK):
+        end = min(begin + _METRIC_BLOCK, len(tets))
+        try:
+            volumes[begin:end], ratios[begin:end] = _metrics_block(points, tets[begin:end])
+        except ValueError as exc:
+            raise ValueError(f"tetrahedron block starting at {begin}: {exc}") from exc
     return volumes, ratios
 
 

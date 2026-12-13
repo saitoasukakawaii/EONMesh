@@ -29,9 +29,10 @@ def _locked(points, cells, regions, anatomy):
     return np.unique(a.faces)
 
 
-def _summary(a):
-    return {tag: {key: val for key, val in row["mean_ratio"].items()
-                  if key in ("min", "p05", "mean")} for tag, row in a.report["regions"].items()}
+def _dominates(new, old, tolerance=1e-12):
+    """Weak supermajorization: the sum of the k worst qualities never drops."""
+    delta = np.cumsum(np.sort(new) - np.sort(old))
+    return bool(np.all(delta >= -tolerance * np.arange(1, len(delta) + 1)))
 
 
 def verify_geometry(old, new, cells, regions, anatomy, config):
@@ -42,12 +43,12 @@ def verify_geometry(old, new, cells, regions, anatomy, config):
         raise ValueError("repair moved a locked exterior/material vertex")
     if np.any(b.volumes < p["min_relative_volume"] * a.volumes):
         raise ValueError("repair cell volume below relative floor")
-    # Sorted incident quality dominance on each accepted move implies the
+    # Lower-tail cumulative dominance on each accepted move implies the
     # complete distribution in each material cannot decrease.
     labels = regions if anatomy is None else anatomy
     for tag in np.unique(labels):
         mask = labels == tag
-        if np.any(np.sort(b.mean_ratio[mask]) + 1e-12 < np.sort(a.mean_ratio[mask])):
+        if not _dominates(b.mean_ratio[mask], a.mean_ratio[mask]):
             raise ValueError("repair degraded a material quality distribution")
         if abs(b.volumes[mask].sum() / a.volumes[mask].sum() - 1) > 2e-10:
             raise ValueError("repair changed material volume")
@@ -115,7 +116,7 @@ def relocate(points, cells, regions, anatomy, config):
                     if np.any(v < p["min_relative_volume"] * initial.volumes[star]):
                         continue
                     ranked = np.sort(q)
-                    if np.any(ranked + 1e-14 < baseline):
+                    if not _dominates(ranked, baseline, tolerance=1e-14):
                         continue
                     candidate_score = (float(ranked[0]), float(ranked.mean()))
                     if candidate_score[0] > score[0] + 1e-12:
@@ -139,7 +140,7 @@ def write(directory, points, cells, regions, anatomy, tags, a, config):
     from .adapt_guard import snapshot
     from .bundle import _write_json
 
-    snapshot(directory / BEFORE, (points, cells, regions, a, tags))
+    snapshot(directory / BEFORE, (points, cells, regions, a, tags), anatomy=anatomy)
     candidate, result, receipt = relocate(points, cells, regions, anatomy, config)
     _write_json(directory / REPORT, receipt)
     return candidate, result
@@ -147,13 +148,18 @@ def write(directory, points, cells, regions, anatomy, tags, a, config):
 
 def verify(directory, points, cells, regions, anatomy, tags, config):
     from .adapt_guard import read_snapshot
-    from .bundle import _consistent
+    from .bundle import _consistent, _read
     from .config import load_json
 
     old, old_cells, old_regions, _, old_tags = read_snapshot(directory / BEFORE)
     if not (np.array_equal(cells, old_cells) and np.array_equal(regions, old_regions)
             and np.array_equal(tags, old_tags)):
         raise ValueError("repair changed topology or physical labels")
+    snapshot_mesh = _read(directory / BEFORE)
+    recorded_anatomy = snapshot_mesh.cell_data.get("AnatomyID")
+    if ((anatomy is None) != (recorded_anatomy is None) or
+            (anatomy is not None and not np.array_equal(recorded_anatomy[1], anatomy))):
+        raise ValueError("repair changed anatomy labels")
     a, b, fixed = verify_geometry(old, points, cells, regions, anatomy, config)
     receipt = load_json(directory / REPORT)
     p = settings(config)

@@ -20,11 +20,9 @@ Repair is a bounded local geometry operation, not a replacement for the
 EONSim PDE optimizer. All exterior and region/anatomy interface vertices
 are exactly fixed. For each low-quality cell star it tries neighbor and
 quality-weighted face centroids with backtracking. An accepted move must
-improve the worst incident mean ratio, dominate its previous sorted quality
-distribution, and keep positive volumes above a relative input-cell floor.
+improve the worst incident mean ratio, not reduce the cumulative sum of the k worst incident qualities for any k, and keep positive volumes above a relative input-cell floor.
 No relabeling, reconnection or silent geometry changes. The input snapshot
-and receipt are hashed; check rederives the before/after material quality
-distributions, volume, locked nodes and connectivity. A stationary result
+and receipt are hashed; check rederives the before/after material lower-tail cumulative quality distributions, volume, locked nodes and connectivity. A stationary result
 is valid but is not claimed to improve quality. This intentionally
 conservative fixed-topology method may not repair bad cells with all nodes
 locked. It cannot be combined with MMG, PDE, or mixed prism stages yet.
