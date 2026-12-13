@@ -1,0 +1,10 @@
+{
+  "version": 1, "units": "mm",
+  "geometry": {
+    "type": "tube",
+    "stations": [{"x": 0, "radius": 2, "thickness": 0.5}, {"x": 8, "radius": 2, "thickness": 0.5}],
+    "axial_size": 1.6, "radial_layers": 2, "sectors": 12
+  },
+  "adapt": {"mode": "uniform", "size": 0.9, "preserve_surface": true},
+  "quality": {"min_mean_ratio": 0.03}
+}

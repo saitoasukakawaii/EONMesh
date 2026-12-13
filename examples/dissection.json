@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "dissection",
+    "length": 80,
+    "radius": 10,
+    "wall_thickness": 1.5,
+    "flap_thickness": 1.0,
+    "flap_offset": -1.0,
+    "proximal_cap": 2,
+    "distal_cap": 0,
+    "tears": [
+      {"x_start": 10, "x_end": 18, "width": 6, "z_center": 0},
+      {"x_start": 60, "x_end": 66, "width": 4, "z_center": 0}
+    ],
+    "cross_section_size": 2,
+    "axial_size": 2,
+    "wall_layers": 2,
+    "flap_layers": 2
+  },
+  "quality": {"min_mean_ratio": 0.05}
+}

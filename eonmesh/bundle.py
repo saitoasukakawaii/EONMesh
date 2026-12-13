@@ -41,12 +41,17 @@ def _write_msh(path, domain):
     meshio.write(path, mesh, file_format="gmsh22", binary=False)
 
 
-def _write_vtu(directory, points, cells, regions, a, tags):
+def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines):
+    data = {"RegionID": [regions], "MeanRatio": [a.mean_ratio], "Volume_m3": [a.volumes]}
+    if anatomy is not None:
+        data["AnatomyID"] = [anatomy]
+    sizing = {"TargetSize_m": lines.sample(points)} if lines is not None else {}
     meshio.write_points_cells(
         directory / "volume.vtu",
         points,
         [("tetra", cells)],
-        cell_data={"RegionID": [regions], "MeanRatio": [a.mean_ratio], "Volume_m3": [a.volumes]},
+        cell_data=data,
+        point_data=sizing,
     )
     node_ids, indices = np.unique(a.faces.ravel(), return_inverse=True)
     meshio.write_points_cells(
@@ -62,8 +67,30 @@ def _write_vtu(directory, points, cells, regions, a, tags):
     )
 
 
-def _report(a, domains, pairs):
+def _report(a, domains, pairs, anatomy, regions, lines):
+    extra = {}
+    if lines is not None:
+        extra["centerline"] = lines.stats
+    if anatomy is not None:
+        if (
+            anatomy.dtype.kind not in "iu"
+            or anatomy.shape != regions.shape
+            or set(anatomy) != {1, 2, 3, 4, 5}
+            or not np.array_equal(np.isin(anatomy, [1, 2, 5]), regions == 10)
+        ):
+            raise ValueError("inconsistent dissection anatomy IDs")
+        extra["anatomy"] = {
+            str(k): {
+                "name": name,
+                "tetrahedra": int((anatomy == k).sum()),
+                "volume_m3": float(a.volumes[anatomy == k].sum()),
+            }
+            for k, name in enumerate(
+                ["true_lumen", "false_lumen", "flap", "wall_and_caps", "tears"], 1
+            )
+        }
     return {
+        **extra,
         **a.report,
         "length_unit": "m",
         "volume_unit": "m^3",
@@ -78,6 +105,10 @@ def _generate(geometry, scale, source):
         from . import tube
 
         return tube.generate(geometry, scale)
+    if geometry["type"] == "dissection":
+        from . import dissection
+
+        return dissection.generate(geometry, scale)
     if geometry["type"] == "surface":
         from . import surface
 
@@ -89,12 +120,30 @@ def _generate(geometry, scale, source):
 
 def _stage(directory, cfg, source, scale, threshold):
     digest = _hash(source) if source else None
-    points, cells, regions, boundary = _generate(cfg["geometry"], scale, source)
+    geom = cfg["geometry"]
+    points, cells, regions, boundary, *fields = _generate(geom, scale, source)
+    anatomy = fields[0] if fields else None
     if source and _hash(source) != digest:
         raise ValueError("geometry file changed during meshing")
-    a = analyze(points, cells, regions, min_mean_ratio=threshold)
+    a = analyze(points, cells, regions, min_mean_ratio=0 if "adapt" in cfg else threshold)
     tags = label_faces(a, boundary)
     domains = split(points, cells, regions, a, tags)
+    lines = None
+    if "centerline" in cfg:
+        from .centerline import extract
+
+        lines = extract(domains[0], cfg["centerline"], scale)
+        lines.write(directory / "centerline.vtu")
+    if "adapt" in cfg:
+        from .adapt import remesh
+
+        points, cells, regions, a, tags, audit = remesh(
+            points, cells, regions, a, tags, cfg["adapt"], scale, lines
+        )
+        if a.mean_ratio.min() < threshold:
+            raise ValueError("MMG3D result below min_mean_ratio")
+        domains = split(points, cells, regions, a, tags)
+        _write_json(directory / "adaptation.json", audit)
     pairs = []
     if len(domains) == 2:
         pairs = interface_pairs(*domains)
@@ -108,15 +157,22 @@ def _stage(directory, cfg, source, scale, threshold):
         )
     for domain in domains:
         _write_msh(directory / (domain.name + ".msh"), domain)
-    _write_vtu(directory, points, cells, regions, a, tags)
-    report = _report(a, domains, pairs)
+    _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines)
+    report = _report(a, domains, pairs, anatomy, regions, lines)
     _write_json(directory / "quality.json", report)
     _write_json(directory / "eonsim.json", solver_fragment(domains))
     _write_json(directory / "recipe.json", cfg)
     versions = ["numpy", "meshio"]
-    backend = {"tube": None, "cad": "gmsh", "surface": "tetgen"}[cfg["geometry"]["type"]]
-    if backend:
-        versions.append(backend)
+    if geom["type"] == "surface":
+        versions += ["libigl", "netgen-mesher" if geom.get("backend") == "netgen" else "tetgen"]
+    if geom["type"] == "cad":
+        versions.append("gmsh")
+    if geom["type"] == "dissection":
+        versions.append("scipy")
+    if lines is not None:
+        versions += ["scipy", "scikit-image", "vtk"]
+    if "adapt" in cfg:
+        versions += ["scipy", "libigl"]
     if source and source.suffix.lower() == ".vtp":
         versions.append("vtk")
     _write_json(
@@ -134,6 +190,10 @@ def _stage(directory, cfg, source, scale, threshold):
 def build(config_path, destination):
     """Publish only a verified directory. Never merge stale files into a run."""
     cfg, source, scale, threshold = recipe(config_path)
+    if cfg["geometry"]["type"] == "hybrid":
+        from . import hybrid
+
+        return hybrid.build(config_path, destination)
     destination = Path(destination).absolute()
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(f"output already exists: {destination}. Choose a new output path")
@@ -193,6 +253,10 @@ def _consistent(actual, expected):
 def check(directory):
     """Reconstruct quality, patches and interface from exported files without a backend."""
     directory = Path(directory)
+    if (directory / "hybrid.json").exists():
+        from . import hybrid
+
+        return hybrid.check(directory)
     manifest = load_json(directory / "manifest.json")
     if not isinstance(manifest, dict) or not isinstance(manifest.get("sha256"), dict):
         raise ValueError("invalid output manifest")
@@ -205,6 +269,11 @@ def check(directory):
         "recipe.json",
         "eonsim.json",
     }
+    cfg = load_json(directory / "recipe.json")
+    if "centerline" in cfg:
+        required.add("centerline.vtu")
+    if "adapt" in cfg:
+        required.add("adaptation.json")
     if (directory / "solid.msh").exists() or (directory / "interface.csv").exists():
         required.update(("solid.msh", "interface.csv"))
     if manifest.get("format") != 1 or set(entries) != required:
@@ -212,7 +281,7 @@ def check(directory):
     for name in sorted(required):
         if _hash(directory / name) != entries[name]:
             raise ValueError(f"SHA-256 mismatch: {name}")
-    minimum = load_json(directory / "recipe.json").get("quality", {}).get("min_mean_ratio", 0)
+    minimum = cfg.get("quality", {}).get("min_mean_ratio", 0)
     volume = _read(directory / "volume.vtu")
     surface = _read(directory / "boundaries.vtu")
     if [b.type for b in volume.cells] != ["tetra"] or [b.type for b in surface.cells] != [
@@ -222,6 +291,20 @@ def check(directory):
     points, cells = volume.points, volume.cells[0].data
     regions = volume.cell_data["RegionID"][0]
     a = analyze(points, cells, regions, min_mean_ratio=minimum)
+    anatomy = volume.cell_data["AnatomyID"][0] if cfg["geometry"]["type"] == "dissection" else None
+    lines = None
+    if "centerline" in cfg:
+        from .centerline import read
+
+        lines = read(directory / "centerline.vtu")
+        if not np.allclose(
+            volume.point_data["TargetSize_m"], lines.sample(points), rtol=1e-12, atol=0
+        ):
+            raise ValueError("inconsistent target size")
+    if "adapt" in cfg:
+        audit = load_json(directory / "adaptation.json")
+        if not _consistent(audit["after"], a.report) or audit["mode"] != cfg["adapt"]["mode"]:
+            raise ValueError("inconsistent adaptation report")
     for name, metric in (("MeanRatio", a.mean_ratio), ("Volume_m3", a.volumes)):
         if not np.allclose(volume.cell_data[name][0], metric, rtol=1e-12, atol=0):
             raise ValueError(f"{name} is inconsistent with geometry")
@@ -250,7 +333,7 @@ def check(directory):
             raise ValueError("interface mapping does not match mesh")
     if load_json(directory / "eonsim.json") != solver_fragment(domains):
         raise ValueError("EONSim fragment does not match mesh")
-    report = _report(a, domains, pairs)
+    report = _report(a, domains, pairs, anatomy, regions, lines)
     if not _consistent(load_json(directory / "quality.json"), report):
         raise ValueError("quality report does not match geometry")
     return report

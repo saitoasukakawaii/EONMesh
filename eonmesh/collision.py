@@ -1,0 +1,62 @@
+"""Contact checks for a triangle complex using libigl's CGAL broad/narrow phases."""
+
+import numpy as np
+
+
+def check_intersections(points, faces, context="surface"):
+    """Raise ValueError for the first invalid triangle pair, with zero-based indices.
+
+    Pass global vertex IDs and only one copy of shared interface faces. Adjacent
+    triangles may meet exactly on their common edge or vertex. Touching between
+    disconnected pieces (including duplicated vertex coordinates) is invalid.
+    """
+    try:
+        from igl.copyleft.cgal import remesh_self_intersections
+    except ImportError as exc:
+        raise ValueError("surface collision checks require libigl with CGAL support") from exc
+
+    vertices = np.asarray(points, dtype=np.float64)
+    triangles = np.asarray(faces)
+    if (
+        vertices.ndim != 2
+        or vertices.shape[1] != 3
+        or not np.isfinite(vertices).all()
+        or triangles.ndim != 2
+        or triangles.shape[1] != 3
+        or not len(triangles)
+        or triangles.dtype.kind not in "iu"
+        or triangles.min() < 0
+        or triangles.max() >= len(vertices)
+    ):
+        raise ValueError(f"{context}: invalid triangle complex")
+    triangles = np.ascontiguousarray(triangles, dtype=np.int64)
+
+    def contact(i, j):
+        a, b = sorted((int(i), int(j)))
+        raise ValueError(f"{context}: intersection or contact between triangles {a} and {b}")
+
+    a, b, c = vertices[triangles.T]
+    area = np.cross(b - a, c - a)
+    bad = ~np.isfinite(area).all(axis=1) | ~np.any(area != 0, axis=1)
+    if np.any(bad):
+        raise ValueError(f"{context}: degenerate triangle {bad.argmax()}")
+
+    # CGAL may treat identical coordinates as a shared simplex even when the
+    # connectivity is distinct. Explicitly detect those contacts and duplicate faces.
+    ids, first = np.unique(triangles, return_index=True)
+    coords = vertices[ids]
+    order = np.lexsort(coords.T)
+    same = np.all(coords[order[1:]] == coords[order[:-1]], axis=1)
+    if same.any():
+        i, j = order[same.argmax() : same.argmax() + 2]
+        contact(first[i] // 3, first[j] // 3)
+    keys = np.sort(triangles, axis=1)
+    order = np.lexsort(keys.T)
+    same = np.all(keys[order[1:]] == keys[order[:-1]], axis=1)
+    if same.any():
+        contact(*order[same.argmax() : same.argmax() + 2])
+
+    # detect_only avoids any rounding or geometric changes during remeshing.
+    pairs = remesh_self_intersections(vertices, triangles, detect_only=True, first_only=True)[2]
+    if len(pairs):
+        contact(*pairs[0])

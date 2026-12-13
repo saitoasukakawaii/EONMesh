@@ -58,16 +58,26 @@ def is_outlet(tag):
 
 def recipe(path):
     cfg = load_json(path)
-    keys(cfg, ("version", "units", "geometry"), ("quality",))
+    keys(cfg, ("version", "units", "geometry"), ("quality", "centerline", "adapt"))
     if type(cfg["version"]) is not int or cfg["version"] != 1:
         raise ValueError("version must be 1")
     if not isinstance(cfg["units"], str) or cfg["units"] not in SCALES:
         raise ValueError("units must be m, cm, mm or um")
     geometry = cfg["geometry"]
-    if not isinstance(geometry, dict) or geometry.get("type") not in ("tube", "surface", "cad"):
-        raise ValueError("geometry.type must be tube, surface or cad")
+    if not isinstance(geometry, dict) or geometry.get("type") not in (
+        "tube",
+        "surface",
+        "cad",
+        "hybrid",
+        "dissection",
+    ):
+        raise ValueError("geometry.type must be tube, surface, cad, hybrid or dissection")
     source = None
-    if geometry["type"] != "tube":
+    if geometry["type"] == "hybrid" and ("adapt" in cfg or "centerline" in cfg):
+        raise ValueError("hybrid meshes cannot use tetrahedral adaptation or centerlines")
+    if geometry["type"] == "dissection" and "adapt" in cfg:
+        raise ValueError("MMG3D adaptation does not transport dissection anatomy IDs")
+    if geometry["type"] in ("surface", "cad"):
         if not isinstance(geometry.get("path"), str) or not geometry["path"]:
             raise ValueError("geometry.path must name a file")
         source = (Path(path).resolve().parent / geometry["path"]).resolve(strict=True)

@@ -37,9 +37,10 @@ def main(argv=None):
             print(json.dumps(info, indent=2, allow_nan=False))
             return 0
         report = build(args.recipe, args.out) if args.command == "build" else check(args.out)
+        extra = f"{report['wedges']} Wedge6 | " if "wedges" in report else ""
         print(
             f"OK {args.out} ({report['mode'].upper()}) | {report['points']} nodes | "
-            f"{report['tetrahedra']} Tet4 | {report['interface_faces']} interface Tri3 | "
+            f"{report['tetrahedra']} Tet4 | {extra}{report['interface_faces']} interface Tri3 | "
             f"min mean ratio {report['mean_ratio']['min']:.6g}"
         )
         return 0

@@ -1,0 +1,10 @@
+{
+  "version": 1, "units": "mm",
+  "geometry": {
+    "type": "surface", "backend": "netgen",
+    "path": "lumen.obj", "size": 1.5,
+    "ports": [{"id": 1, "tag": 1}, {"id": 2, "tag": 2}],
+    "wall": {"thickness": 0.3, "layers": 2}
+  },
+  "quality": {"min_mean_ratio": 0.005}
+}

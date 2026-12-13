@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "surface",
+    "path": "branch.obj",
+    "ports": [{"id": 1, "tag": 101}, {"id": 2, "tag": 1}, {"id": 3, "tag": 102}],
+    "backend": "tetgen",
+    "max_volume": 0.05,
+    "wall": {"thickness": 0.18, "layers": 2, "smoothing_iterations": 5}
+  }
+}

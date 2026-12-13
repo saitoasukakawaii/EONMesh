@@ -1,9 +1,10 @@
-"""Tagged PLC meshing with TetGen and optional conforming wall extrusion."""
+"""Tagged surface meshing with TetGen or Netgen and conforming wall extrusion."""
 
 from collections import defaultdict
 
 import numpy as np
 
+from .collision import check_intersections
 from .config import EXTERIOR, FLUID, SOLID, WALL, is_outlet, keys, number
 from .surface_prep import prepare
 
@@ -22,30 +23,55 @@ def _boundary(faces, markers):
     return {tuple(row): int(tag) for row, tag in zip(np.sort(faces, axis=1).tolist(), markers)}
 
 
-def _extrude(points, tets, faces, tags, thickness, layers):
+def _directions(points, wall, nodes, planes, iterations):
+    """Diffuse unit displacement directions while keeping rims tangent to each cap."""
+    vectors = np.zeros_like(points)
+    n = normals(points, wall)
+    for column in wall.T:
+        np.add.at(vectors, column, n)
+
+    def normalize():
+        for rim, normal in planes:
+            vectors[rim] -= (vectors[rim] @ normal)[:, None] * normal
+        lengths = np.linalg.norm(vectors[nodes], axis=1)
+        if not np.isfinite(lengths).all() or np.any(lengths <= 0):
+            raise ValueError("undefined wall normal")
+        vectors[nodes] /= lengths[:, None]
+
+    normalize()
+    if iterations:
+        edges = np.column_stack((wall.ravel(), wall[:, [1, 2, 0]].ravel()))
+        a, b = np.unique(np.sort(edges, axis=1), axis=0).T
+        degree = np.bincount(np.r_[a, b], minlength=len(points))
+        for _ in range(iterations):
+            sums = np.zeros_like(vectors)
+            np.add.at(sums, a, vectors[b])
+            np.add.at(sums, b, vectors[a])
+            vectors[nodes] += sums[nodes] / degree[nodes, None]
+            normalize()
+    return vectors[nodes]
+
+
+def _extrude(points, tets, faces, tags, thickness, layers, smoothing_iterations=0):
     """Use one global diagonal rule for the triangular prisms on the lumen wall."""
     from .quality import analyze
 
-    # TetGen facets do not promise outward winding. Reconstruct it from the tets.
+    # Backend facets do not promise outward winding. Reconstruct it from the tets.
     surface = analyze(points, tets, np.full(len(tets), FLUID)).faces
     lookup = _boundary(faces, tags)
     try:
         labels = np.array([lookup[tuple(row)] for row in np.sort(surface, axis=1).tolist()])
     except KeyError as exc:
-        raise ValueError("TetGen returned an unmarked exterior triangle") from exc
+        raise ValueError("mesher returned an unmarked exterior triangle") from exc
     if len(surface) != len(lookup):
-        raise ValueError("TetGen returned extra boundary triangles")
+        raise ValueError("mesher returned extra boundary triangles")
     if 1 not in labels or not any(is_outlet(t) for t in np.unique(labels)):
         raise ValueError("wall extrusion needs a marked inlet and at least one outlet")
     wall = surface[labels == WALL]
     if not len(wall):
         raise ValueError("wall tag 3 is missing")
     nodes = np.unique(wall)
-    vectors = np.zeros_like(points)
-    n = normals(points, wall)
-    for column in wall.T:
-        np.add.at(vectors, column, n)
-    # Project rim displacement into the cap plane to avoid axial overhangs.
+    planes = []
     edge_tags = defaultdict(list)
     for tag in np.unique(labels[labels != WALL]):
         cap = surface[labels == tag]
@@ -57,15 +83,15 @@ def _extrude(points, tets, faces, tags, thickness, layers):
         coords = points[np.unique(cap)]
         if np.ptp(coords @ normal) > 2e-5 * np.linalg.norm(np.ptp(coords, axis=0)):
             raise ValueError(f"port {tag} must be planar for wall extrusion")
-        vectors[rim] -= (vectors[rim] @ normal)[:, None] * normal
+        if any(np.intersect1d(rim, other).size for other, _ in planes):
+            raise ValueError("distinct ports must not share rim nodes")
+        planes.append((rim, normal))
         for a, b, c in cap.tolist():
             for u, v in ((a, b), (b, c), (c, a)):
                 edge_tags[min(u, v), max(u, v)].append(int(tag))
 
-    lengths = np.linalg.norm(vectors[nodes], axis=1)
-    if np.any(lengths <= 0):
-        raise ValueError("undefined wall normal")
-    direction = vectors[nodes] / lengths[:, None]
+    direction = _directions(points, wall, nodes, planes, smoothing_iterations)
+    shells = []
     positions = [points]
     blocks = [tets]
     boundary = _boundary(surface[labels != WALL], labels[labels != WALL])
@@ -81,6 +107,7 @@ def _extrude(points, tets, faces, tags, thickness, layers):
     lower = np.arange(len(points))
     base = np.sort(wall, axis=1)
     for layer in range(layers):
+        shells.append(lower[wall])
         positions.append(points[nodes] + (thickness * (layer + 1) / layers) * direction)
         upper = np.full(len(points), -1)
         upper[nodes] = len(points) + layer * len(nodes) + np.arange(len(nodes))
@@ -100,44 +127,40 @@ def _extrude(points, tets, faces, tags, thickness, layers):
     cells = np.vstack(blocks)
     regions = np.full(len(cells), SOLID)
     regions[: len(tets)] = FLUID
-    return np.vstack(positions), cells, regions, boundary
+    xyz = np.vstack(positions)
+    # Include every intermediate layer, end annulus, port and the fluid interface.
+    combined = np.vstack([*shells, np.asarray(list(boundary), dtype=np.int64)])
+    check_intersections(xyz, combined, context="extruded wall")
+    a, b, c, d = xyz[cells[len(tets) :].T]
+    signed = np.einsum("ij,ij->i", b - a, np.cross(c - a, d - a))
+    if np.any(signed <= 0):
+        layer, face = divmod(int(signed.argmin()) // 3, len(wall))
+        raise ValueError(
+            f"folded wall prism at layer {layer + 1}, wall triangle {face}. "
+            "Adjust wall.smoothing_iterations or the requested thickness."
+        )
+    return xyz, cells, regions, boundary
 
 
-def generate(config, scale, path):
-    keys(
-        config,
-        ("type", "path", "max_volume"),
-        ("ports", "face_data", "face_map", "wall", "min_ratio"),
-    )
+def _tetgen(points, faces, tags, config):
     max_volume = number(config["max_volume"], "max_volume")
     ratio = number(config.get("min_ratio", 2.0), "min_ratio")
     if ratio < 1.1:
         raise ValueError("TetGen radius-edge min_ratio must be >= 1.1")
-    wall = config.get("wall")
-    if "wall" in config:
-        keys(wall, ("thickness", "layers"))
-        thickness = number(wall["thickness"], "wall.thickness")
-        layers = wall["layers"]
-        if type(layers) is not int or layers < 1:
-            raise ValueError("wall.layers must be a positive integer")
     try:
         import tetgen
     except ImportError as exc:
         raise ValueError("install eonmesh[surface] to use the TetGen backend") from exc
-    points, faces, tags = prepare(
-        path, config.get("ports", []), config.get("face_data"), config.get("face_map")
-    )
-    expected = _areas(points, faces, tags)
-    # The oriented surface integral provides a volume check independent of TetGen.
-    a, b, c = (points - points[0])[faces.T]
-    expected_volume = np.einsum("ij,ij->", a, np.cross(b, c)) / 6
     geom = tetgen.TetGen(points, faces.astype(np.int32), tags.astype(np.int32))
     xyz, cells, _, markers = geom.tetrahedralize(
         order=1, fixedvolume=True, maxvolume=max_volume, minratio=ratio, nomergefacet=True
     )
-    exterior = geom.trifaces
+    return xyz, cells, geom.trifaces, markers
+
+
+def _validate_fill(expected, expected_volume, xyz, cells, exterior, markers):
     if len(markers) != len(exterior) or np.any(markers <= 0):
-        raise ValueError("TetGen did not preserve face markers")
+        raise ValueError("mesher did not preserve face markers")
     actual = _areas(xyz, exterior, markers)
     if expected.keys() != actual.keys() or any(
         not np.isclose(actual[k], expected[k], rtol=1e-6, atol=0) for k in expected
@@ -147,8 +170,48 @@ def generate(config, scale, path):
     measured = np.einsum("ij,ij->", b - a, np.cross(c - a, d - a)) / 6
     if not np.isclose(measured, expected_volume, rtol=1e-6, atol=0):
         raise ValueError("tetrahedra do not fill the input lumen volume")
+
+
+def generate(config, scale, path):
+    backend = config.get("backend", "tetgen")
+    common = ("ports", "face_data", "face_map", "wall", "backend")
+    if backend == "tetgen":
+        keys(config, ("type", "path", "max_volume"), (*common, "min_ratio"))
+    elif backend == "netgen":
+        keys(config, ("type", "path", "size"), common)
+        number(config["size"], "size")
+    else:
+        raise ValueError("surface backend must be tetgen or netgen")
+
+    wall = config.get("wall")
+    if "wall" in config:
+        keys(wall, ("thickness", "layers"), ("smoothing_iterations",))
+        thickness = number(wall["thickness"], "wall.thickness")
+        layers = wall["layers"]
+        smoothing = wall.get("smoothing_iterations", 0)
+        if type(layers) is not int or layers < 1:
+            raise ValueError("wall.layers must be a positive integer")
+        if type(smoothing) is not int or not 0 <= smoothing <= 100:
+            raise ValueError("wall.smoothing_iterations must be an integer in [0, 100]")
+
+    points, faces, tags = prepare(
+        path, config.get("ports", []), config.get("face_data"), config.get("face_map")
+    )
+    check_intersections(points, faces, context="input lumen")
+    expected = _areas(points, faces, tags)
+    # Compute the independent oriented volume before passing arrays to a backend.
+    a, b, c = (points - points[0])[faces.T]
+    expected_volume = np.einsum("ij,ij->", a, np.cross(b, c)) / 6
+    if backend == "netgen":
+        from .ng import mesh_plc
+    else:
+        mesh_plc = _tetgen
+    xyz, cells, exterior, markers = mesh_plc(points, faces, tags, config)
+    _validate_fill(expected, expected_volume, xyz, cells, exterior, markers)
     if wall is not None:
-        xyz, cells, regions, boundary = _extrude(xyz, cells, exterior, markers, thickness, layers)
+        xyz, cells, regions, boundary = _extrude(
+            xyz, cells, exterior, markers, thickness, layers, smoothing
+        )
     else:
         regions = np.full(len(cells), FLUID)
         boundary = _boundary(exterior, markers)

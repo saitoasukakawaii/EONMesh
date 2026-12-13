@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "hybrid",
+    "stations": [
+      {"x": 0, "radius": 5.0, "thickness": 0.8},
+      {"x": 6, "radius": 3.5, "thickness": 1.0},
+      {"x": 12, "radius": 4.2, "thickness": 0.9}
+    ],
+    "axial_size": 1.0,
+    "sectors": 24,
+    "radial_layers": 8,
+    "prism_layers": 3,
+    "growth": 1.25,
+    "wall_layers": 2
+  },
+  "quality": {"min_mean_ratio": 0.05}
+}
