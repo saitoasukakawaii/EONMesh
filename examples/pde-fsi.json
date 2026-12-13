@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "tube",
+    "stations": [
+      {
+        "x": 0,
+        "radius": 5,
+        "thickness": 0.9
+      },
+      {
+        "x": 12,
+        "radius": 4.8,
+        "thickness": 0.9
+      },
+      {
+        "x": 20,
+        "radius": 3.6,
+        "thickness": 1
+      },
+      {
+        "x": 28,
+        "radius": 4.6,
+        "thickness": 0.8
+      },
+      {
+        "x": 40,
+        "radius": 4.5,
+        "thickness": 0.8
+      }
+    ],
+    "axial_size": 3,
+    "sectors": 16,
+    "radial_layers": 3,
+    "growth": 1.15,
+    "wall_layers": 2
+  },
+  "quality": {
+    "min_mean_ratio": 0.05
+  },
+  "meshopt": {
+    "method": "laplace",
+    "iterations": 20
+  }
+}

@@ -35,6 +35,12 @@ eonmesh gui
 | MESH-05 主动脉夹层 | [双破口模型](examples/dissection.json) | [真腔、假腔、内膜片、外壁和破口](docs/dissection.md) |
 | MESH-06 本地工作台 | `eonmesh gui` | Streamlit、Plotly 和 VTK 平面剖切 |
 
+## 可选 PDE 网格优化
+
+安装 EONSim-new 的 `eonsim-meshopt` 后，可启用 [固定拓扑 PDE 优化](docs/pdeopt.md)。
+`examples/pde-fsi.json` 是 CLI 与 GUI 共用示例；原有后端无须 PETSc。
+该候选功能的数值资格以真实双仓库验证为准。
+
 ## 命令行
 
 ```bash

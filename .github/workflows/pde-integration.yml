@@ -1,0 +1,87 @@
+name: PDE backend integration
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pde-integration.yml'
+      - 'eonmesh/**'
+      - 'tests/test_pdeopt.py'
+      - 'examples/pde-fsi.json'
+      - 'pyproject.toml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pde-integration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      EONSIM_REF: fe181416c355629cc84ceba968a69c84b4872359
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OMPI_MCA_pml: ob1
+      OMPI_MCA_btl: self,sm,tcp
+      OMPI_MCA_rmaps_base_oversubscribe: '1'
+      PRTE_MCA_rmaps_default_mapping_policy: ':oversubscribe'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install EONMesh
+        run: python -m pip install .
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONSim-new
+          ref: ${{ env.EONSIM_REF }}
+          path: eonsim-core
+          persist-credentials: false
+      - name: Restore locked PETSc and build actual backend
+        shell: bash
+        run: |
+          set -eo pipefail
+          test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
+          state="$RUNNER_TEMP/eonsim-lock"
+          build="$RUNNER_TEMP/eonsim-build"
+          bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$state"
+          export MAMBA_ROOT_PREFIX="$state/mamba"
+          eval "$("$state/micromamba" shell hook -s bash)"
+          micromamba activate "$state/petsc-3.23.7"
+          export LD_LIBRARY_PATH="$CONDA_PREFIX/lib" LIBRARY_PATH="$CONDA_PREFIX/lib"
+          export PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" PETSC_DIR="$CONDA_PREFIX"
+          export CC="$CONDA_PREFIX/bin/gcc" CXX="$CONDA_PREFIX/bin/g++"
+          unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH PETSC_ARCH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+          cmake -S eonsim-core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DEONSIM_VERIFY_LOCKED_RUNTIME=ON "-DCMAKE_PREFIX_PATH=$CONDA_PREFIX" \
+            "-DMPIEXEC_EXECUTABLE=$CONDA_PREFIX/bin/mpiexec" -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS
+          cmake --build "$build" --target eonsim-meshopt --parallel 2
+          echo "EONSIM_MESHOPT=$build/eonsim-meshopt" >> "$GITHUB_ENV"
+          echo "EONSIM_MPIEXEC=$CONDA_PREFIX/bin/mpiexec" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$CONDA_PREFIX/lib" >> "$GITHUB_ENV"
+      - name: Execute real serial and distributed backend and independent bundle check
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          test -x "$EONSIM_MESHOPT"
+          "$EONSIM_MESHOPT" --version
+          sha256sum "$EONSIM_MESHOPT" > evidence/backend.sha256
+          git -C eonsim-core rev-parse HEAD > evidence/eonsim-commit.txt
+          python -m unittest discover -s tests -p test_pdeopt.py -v 2>&1 | tee evidence/unittest.txt
+          if grep -q "test_real_backend_bundle.*skipped" evidence/unittest.txt; then
+            echo "Real backend test must not be skipped" >&2; exit 1
+          fi
+          python eonsim-core/tests/verify_meshopt.py "$EONSIM_MESHOPT" "$EONSIM_MPIEXEC" | tee evidence/mpi-oracle.txt
+          python -m eonmesh.cli build examples/pde-fsi.json -o evidence/bundle
+          python -m eonmesh.cli check evidence/bundle | tee evidence/bundle-check.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pde-integration-evidence
+          path: evidence/
+          if-no-files-found: warn

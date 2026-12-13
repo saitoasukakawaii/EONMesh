@@ -58,7 +58,7 @@ def is_outlet(tag):
 
 def recipe(path):
     cfg = load_json(path)
-    keys(cfg, ("version", "units", "geometry"), ("quality", "centerline", "adapt"))
+    keys(cfg, ("version", "units", "geometry"), ("quality", "centerline", "adapt", "meshopt"))
     if type(cfg["version"]) is not int or cfg["version"] != 1:
         raise ValueError("version must be 1")
     if not isinstance(cfg["units"], str) or cfg["units"] not in SCALES:
@@ -73,8 +73,14 @@ def recipe(path):
     ):
         raise ValueError("geometry.type must be tube, surface, cad, hybrid or dissection")
     source = None
-    if geometry["type"] == "hybrid" and ("adapt" in cfg or "centerline" in cfg):
+    if geometry["type"] == "hybrid" and ("adapt" in cfg or "centerline" in cfg or "meshopt" in cfg):
         raise ValueError("hybrid meshes cannot use tetrahedral adaptation or centerlines")
+    if "meshopt" in cfg:
+        from .pdeopt import settings
+
+        settings(cfg["meshopt"])
+        if geometry["type"] == "dissection":
+            raise ValueError("meshopt protocol 1 does not lock internal dissection anatomy interfaces")
     if geometry["type"] == "dissection" and "adapt" in cfg:
         raise ValueError("MMG3D adaptation does not transport dissection anatomy IDs")
     if geometry["type"] in ("surface", "cad"):
