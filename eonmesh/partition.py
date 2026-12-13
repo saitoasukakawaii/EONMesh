@@ -10,13 +10,11 @@ import numpy as np
 
 from .bundle import _hash, _read, _write_json, check
 from .config import load_json
-from .quality import _group_rows, analyze
-from .topology import _TET_FACES
+from .quality import _tet_face_order, analyze
 
 
 def _adjacency(cells):
-    f = np.sort(cells[:, _TET_FACES].reshape(-1, 3), axis=1)
-    order, paired = _group_rows(f)
+    order, paired = _tet_face_order(cells)
     return order[:-1][paired] // 4, order[1:][paired] // 4
 
 
@@ -71,7 +69,9 @@ def _layout(data, parts):
     left, right = _adjacency(cells)
     cut = owner[left] != owner[right]
     node_owner = np.full(len(points), parts, dtype=np.int32)
-    np.minimum.at(node_owner, cells.ravel(), np.repeat(owner, 4))
+    for start in range(0,len(cells),131072):
+        end = min(start+131072,len(cells))
+        np.minimum.at(node_owner,cells[start:end].ravel(),np.repeat(owner[start:end],4))
     # Pre-sort owned cells, cross-rank ghost requests and physical faces once.
     cell_order = np.argsort(owner, kind="stable")
     cell_offsets = np.r_[0, np.cumsum(np.bincount(owner, minlength=parts))]
