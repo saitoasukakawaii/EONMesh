@@ -47,6 +47,7 @@ def invoke(exe,mpi,root,label,args,ranks=1,fail=None):
 def configuration(mesh,scheme):
     cfg=json.loads((mesh/"eonsim.json").read_text())
     cfg["mesh"]=str(mesh/"fluid.msh")
+    cfg["output"]="solution.vtu"  # Required by the native case parser, including -prepare.
     f=cfg["fsi"];f["domains"]["solid_mesh"]=str(mesh/"solid.msh")
     f.update(material="neo_hookean",density=1,viscosity=1,solid_density=1,young=100,
              poisson=.3,dt=.002,steps=5,pressure=0,output_interval=1,stabilization_tau=.05,
