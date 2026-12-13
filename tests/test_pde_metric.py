@@ -88,17 +88,37 @@ class MetricDeck(unittest.TestCase):
         recover(self.source,field,recovered,{"min_size_m":.0002,"max_size_m":.01,
             "interpolation_tolerance":.005,"rings":8,"min_neighbors":12,"max_condition":1e8})
         deck=self.root/"real-deck";export(self.source,recovered,deck)
-        for ranks in (1,2):
-            out=self.root/f"out{ranks}.msh";report=self.root/f"report{ranks}.json"
-            cmd=[os.environ["EONSIM_MESHOPT_METRIC"],"--input",str(deck/"mesh.msh"),
-                 "--output",str(out),"--report",str(report),"--method","mmpde",
-                 "--metric-file",str(deck/"metric.eonmetric"),"--iterations","3"]
-            if ranks==2:
-                cmd=[os.environ["EONSIM_MPIEXEC"],"-n","2",*cmd,
-                     "--partition-dir",str(self.root/"part")]
-            run=subprocess.run(cmd,capture_output=True,text=True,timeout=90)
-            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
-            receipt=load_json(report)
-            self.assertEqual(receipt["metric_cells"],len(self.cells))
-            self.assertEqual(receipt["ranks"],ranks)
-            self.assertGreater(receipt["after"]["minimum"],0)
+        from eonmesh import pdeopt
+        from eonmesh.bundle import _read
+        original=_read(deck/"mesh.msh")
+        for method in ("mmpde","elliptic-tensor"):
+            coordinates=[]
+            for ranks in (1,2):
+                prefix=f"{method}-{ranks}"
+                out=self.root/(prefix+".msh");report=self.root/(prefix+".json")
+                cmd=[os.environ["EONSIM_MESHOPT_METRIC"],"--input",str(deck/"mesh.msh"),
+                     "--output",str(out),"--report",str(report),"--method",method,
+                     "--metric-file",str(deck/"metric.eonmetric"),"--iterations","3"]
+                if ranks==2:
+                    cmd=[os.environ["EONSIM_MPIEXEC"],"-n","2",*cmd,
+                         "--partition-dir",str(self.root/(prefix+"-part"))]
+                run=subprocess.run(cmd,capture_output=True,text=True,timeout=90)
+                self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+                receipt=load_json(report)
+                self.assertEqual(receipt["metric_cells"],len(self.cells))
+                self.assertEqual(receipt["ranks"],ranks)
+                actual=_read(out)
+                self.assertEqual([b.type for b in actual.cells],[b.type for b in original.cells])
+                for a,b in zip(actual.cells,original.cells):
+                    np.testing.assert_array_equal(a.data,b.data)
+                for name in ("gmsh:physical","gmsh:geometrical"):
+                    for a,b in zip(actual.cell_data[name],original.cell_data[name]):
+                        np.testing.assert_array_equal(a,b)
+                tet=original.cells_dict["tetra"]
+                region=np.full(len(tet),10)
+                controls=pdeopt.settings({"method":method,"iterations":3,"ranks":ranks})
+                before,after=pdeopt.verify_geometry(original.points,actual.points,tet,region,controls,0.)
+                pdeopt._compare_report(receipt,before,after,method,ranks)
+                coordinates.append(actual.points)
+            # Both methods must transport identical geometry at either rank count.
+            np.testing.assert_allclose(coordinates[0],coordinates[1],rtol=0,atol=1e-9)

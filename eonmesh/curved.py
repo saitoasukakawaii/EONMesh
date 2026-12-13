@@ -1,5 +1,4 @@
 """Gmsh complete Q2/Q3 Hex exchange with the native EONHEX optimizer."""
-import hashlib
 import json
 import math
 import os
@@ -11,7 +10,8 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from .cad import _LOCK
-from .pdeopt import _invoke
+from .bundle import _hash
+from .pdeopt import _invoke, _launcher
 
 
 @contextmanager
@@ -213,7 +213,7 @@ def _write_native(path,p,nodes,cells,faces):
         out.write("end\n")
 
 
-def optimize(source,output,*,degree,iterations=30,matrix_free=False,timeout=240):
+def optimize(source,output,*,degree,iterations=30,matrix_free=False,timeout=240,ranks=1):
     """Publish geometry-only MSH4.1 and native identity/quality receipts."""
     source=Path(source).resolve(strict=True)
     output=Path(output).absolute()
@@ -223,6 +223,8 @@ def optimize(source,output,*,degree,iterations=30,matrix_free=False,timeout=240)
         raise ValueError("degree must be 2 or 3")
     if type(iterations) is not int or not 1<=iterations<=10000 or type(matrix_free) is not bool:
         raise ValueError("invalid curved optimizer controls")
+    if type(ranks) is not int or not 1<=ranks<=64:
+        raise ValueError("curved ranks must be an integer in [1,64]")
     if not math.isfinite(timeout) or not 0<timeout<=420:
         raise ValueError("invalid curved optimizer timeout")
     executable=shutil.which(os.environ.get("EONSIM_MESHOPT_HEX","eonsim-meshopt-hex"))
@@ -231,6 +233,9 @@ def optimize(source,output,*,degree,iterations=30,matrix_free=False,timeout=240)
     executable=str(Path(executable).resolve(strict=True))
     if _invoke([executable,"--version"],15)!="eonsim-meshopt-hex EONHEX 1":
         raise ValueError("incompatible curved optimizer protocol")
+    source_hash,backend_hash=_hash(source),_hash(Path(executable))
+    launcher=_launcher() if ranks>1 else None
+    output.parent.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(prefix="eonhex-",dir=output.parent) as temp:
         root=Path(temp)
         stage=root/"publish"
@@ -245,12 +250,18 @@ def optimize(source,output,*,degree,iterations=30,matrix_free=False,timeout=240)
             native=_native(initial/"geometry.eonhex",degree)
             mapping,locked=_map(gmsh.model.mesh,degree,selected,native)
             native_nodes,cells,faces=native
+            if ranks>len(cells):
+                raise ValueError("curved rank count exceeds Hex cell count")
             curved={i:(key,points[mapping[i]]) for i,(key,_) in native_nodes.items()}
             deck=root/"input.eonhex"
             _write_native(deck,degree,curved,cells,faces)
             solved=root/"solved"
-            _invoke([*args,"--geometry-in",str(deck),"--iterations",str(iterations),
-                     "--matrix-free",str(int(matrix_free)),"--output",str(solved)],timeout)
+            command=[*args,"--geometry-in",str(deck),"--iterations",str(iterations),
+                     "--matrix-free",str(int(matrix_free)),"--output",str(solved)]
+            if launcher is not None:
+                command=[str(launcher),"-n",str(ranks),*command,
+                         "--partition-dir",str(root/"partitions")]
+            _invoke(command,timeout)
             updated,new_cells,new_faces=_native(solved/"geometry.eonhex",degree)
             if new_cells!=cells or new_faces!=faces or list(updated)!=list(curved):
                 raise ValueError("optimizer changed native identity or topology")
@@ -266,7 +277,9 @@ def optimize(source,output,*,degree,iterations=30,matrix_free=False,timeout=240)
                     gmsh.model.mesh.setNode(source_id,list(pos),[])
                 expected[source_id]=pos
             report=json.loads((solved/"report.json").read_text())
-            if (report.get("protocol")!=1 or report.get("degree")!=degree or
+            actual_ranks=report.get("ranks",1)
+            if (type(actual_ranks) is not int or actual_ranks!=ranks or
+                    report.get("protocol")!=1 or report.get("degree")!=degree or
                     report.get("nodes")!=len(curved) or report.get("cells")!=len(cells) or
                     not math.isfinite(report["after"]["certified_minimum"]) or
                     report["after"]["certified_minimum"]<=0 or
@@ -286,9 +299,15 @@ def optimize(source,output,*,degree,iterations=30,matrix_free=False,timeout=240)
                     raise ValueError("Gmsh export coordinate roundtrip mismatch")
         shutil.copyfile(corner,stage/"topology.msh")
         shutil.copyfile(solved/"geometry.eonhex",stage/"geometry.eonhex")
-        report.update(source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
-                      backend_sha256=hashlib.sha256(Path(executable).read_bytes()).hexdigest(),
-                      gmsh_nodes=len(points),locked_nodes=len(locked),format="MSH4.1")
+        shutil.copyfile(deck,stage/"input.eonhex")
+        if (_hash(source)!=source_hash or _hash(Path(executable))!=backend_hash):
+            raise ValueError("curved source or backend changed during optimization")
+        report.update(source_sha256=source_hash, backend_sha256=backend_hash,
+                      ranks=ranks, gmsh_nodes=len(points),locked_nodes=len(locked),format="MSH4.1",
+                      input_eonhex_sha256=_hash(stage/"input.eonhex"),
+                      output_eonhex_sha256=_hash(stage/"geometry.eonhex"),
+                      topology_sha256=_hash(stage/"topology.msh"),
+                      optimized_msh_sha256=_hash(stage/"optimized.msh"))
         (stage/"report.json").write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
         if output.exists() or output.is_symlink():
             raise ValueError("output path appeared during optimization")

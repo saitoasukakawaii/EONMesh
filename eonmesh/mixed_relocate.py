@@ -133,25 +133,42 @@ def relocate(points, tets, wedges, tet_regions, wedge_regions, *,
                 break
         if not progress or attempted >= max_moves:
             break
-    # Full independent re-evaluation rather than trusting cached local metrics.
-    av, aq = _metrics(x, t)
-    bv, bq, bh = _wedge_quality(x, w)
-    ids = sorted(locked)
-    if (not np.array_equal(base[ids], x[ids])
-            or np.any(av < relative_volume*vt0) or np.any(bv < relative_volume*vw0)
-            or np.any(np.abs(bh/h0-1) > layer_change)):
+    # Independent full validation rather than trusting cached local metrics.
+    geometry = verify_geometry(base, x, t, w, tr, wr,
+                               relative_volume=relative_volume, layer_change=layer_change)
+    return x, {"format": 1, "attempted": attempted, "accepted": accepted, **geometry}
+
+
+def verify_geometry(points, candidate, tets, wedges, tet_regions, wedge_regions, *,
+                    relative_volume=.05, layer_change=.2):
+    """Recheck a completed candidate without repeating the relocation algorithm."""
+    base,t,w,tr,wr = _arrays(points,tets,wedges,tet_regions,wedge_regions)
+    x,_,_,_,_ = _arrays(candidate,t,w,tr,wr)
+    if x.shape != base.shape:
+        raise ValueError("mixed coordinate count changed")
+    relative_volume = number(relative_volume,"relative_volume")
+    layer_change = number(layer_change,"layer_change")
+    if relative_volume>1 or layer_change>.5:
+        raise ValueError("invalid mixed geometry guards")
+    vt0,qt0 = _metrics(base,t)
+    vw0,qw0,h0 = _wedge_quality(base,w)
+    av,aq = _metrics(x,t)
+    bv,bq,bh = _wedge_quality(x,w)
+    ids = sorted(_locked(t,w,tr,wr))
+    if (not np.array_equal(base[ids],x[ids])
+            or np.any(av<relative_volume*vt0) or np.any(bv<relative_volume*vw0)
+            or np.any(np.abs(bh/h0-1)>layer_change)):
         raise ValueError("mixed final geometry violates fixed-node or layer guard")
-    for r in np.unique(np.r_[tr, wr]):
-        tm, wm = tr == r, wr == r
-        before = vt0[tm].sum()+vw0[wm].sum()
-        after = av[tm].sum()+bv[wm].sum()
-        if (abs(after-before) > 1e-10*before
-                or not _dominates(aq[tm], qt0[tm])
-                or not _dominates(bq[wm], qw0[wm])):
+    for r in np.unique(np.r_[tr,wr]):
+        tm,wm=tr==r,wr==r
+        before=vt0[tm].sum()+vw0[wm].sum()
+        after=av[tm].sum()+bv[wm].sum()
+        if (abs(after-before)>1e-10*before
+                or not _dominates(aq[tm],qt0[tm])
+                or not _dominates(bq[wm],qw0[wm])):
             raise ValueError("mixed final material volume or quality degraded")
-    return x, {"format": 1, "attempted": attempted, "accepted": accepted,
-               "moved_nodes": int(np.count_nonzero(np.any(x != base, axis=1))),
-               "locked_nodes": len(locked), "tet_min_before": float(qt0.min()),
-               "tet_min_after": float(aq.min()), "wedge_min_before": float(qw0.min()),
-               "wedge_min_after": float(bq.min()),
-               "max_relative_layer_change": float(np.max(np.abs(bh/h0-1)))}
+    return {"moved_nodes":int(np.count_nonzero(np.any(x!=base,axis=1))),
+            "locked_nodes":len(ids),"tet_min_before":float(qt0.min()),
+            "tet_min_after":float(aq.min()),"wedge_min_before":float(qw0.min()),
+            "wedge_min_after":float(bq.min()),
+            "max_relative_layer_change":float(np.max(np.abs(bh/h0-1)))}

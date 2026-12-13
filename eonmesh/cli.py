@@ -142,20 +142,32 @@ def main(argv=None):
     trcheck = commands.add_parser("transform-check", help="verify derived mesh against original and replay operations")
     trcheck.add_argument("source",type=Path)
     trcheck.add_argument("out",type=Path)
+    mixed = commands.add_parser("optimize-mixed", help="relocate a verified Tet4/Wedge6 bundle")
+    mixed.add_argument("source", type=Path)
+    mixed.add_argument("--settings", type=Path)
+    mixed.add_argument("-o", "--out", type=Path, required=True)
     curved = commands.add_parser("optimize-curved", help="optimize complete Gmsh Q2/Q3 Hex geometry")
     curved.add_argument("source", type=Path)
     curved.add_argument("--degree", type=int, choices=(2,3), required=True)
     curved.add_argument("--iterations", type=int, default=30)
     curved.add_argument("--matrix-free", action="store_true")
+    curved.add_argument("--ranks", type=int, default=1, help="local MPI ranks for curved optimization")
     curved.add_argument("-o", "--out", type=Path, required=True)
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
     try:
+        if args.command == "optimize-mixed":
+            from .mixed_workflow import optimize
+            from .config import load_json
+
+            report=optimize(args.source,args.out,load_json(args.settings) if args.settings else {})
+            print(json.dumps(report,indent=2,allow_nan=False))
+            return 0
         if args.command == "optimize-curved":
             from .curved import optimize
             report = optimize(args.source, args.out, degree=args.degree,
-                              iterations=args.iterations, matrix_free=args.matrix_free)
+                              iterations=args.iterations, matrix_free=args.matrix_free, ranks=args.ranks)
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
         if args.command == "gui":
