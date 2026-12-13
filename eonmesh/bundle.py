@@ -109,6 +109,10 @@ def _generate(geometry, scale, source):
         from . import dissection
 
         return dissection.generate(geometry, scale)
+    if geometry["type"] == "labelled_tet":
+        from . import labelled_tet
+
+        return labelled_tet.generate(geometry, scale, source)
     if geometry["type"] == "surface":
         from . import surface
 
@@ -128,6 +132,11 @@ def _stage(directory, cfg, source, scale, threshold):
     a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg) else threshold)
     tags = label_faces(a, boundary)
     domains = split(points, cells, regions, a, tags)
+    if geom["type"] == "labelled_tet":
+        from .topology import audit_domains
+
+        if not audit_domains(domains)["strict_pass"]:
+            raise ValueError("imported domains fail strict connectivity/boundary audit")
     lines = None
     if "centerline" in cfg:
         from .centerline import extract
@@ -312,7 +321,7 @@ def check(directory):
     points, cells = volume.points, volume.cells[0].data
     regions = volume.cell_data["RegionID"][0]
     a = analyze(points, cells, regions, min_mean_ratio=minimum)
-    anatomy = volume.cell_data["AnatomyID"][0] if cfg["geometry"]["type"] == "dissection" else None
+    anatomy = volume.cell_data["AnatomyID"][0] if cfg["geometry"]["type"] in ("dissection", "labelled_tet") else None
     lines = None
     if "centerline" in cfg:
         from .centerline import read
@@ -371,6 +380,11 @@ def check(directory):
     domains = split(points, cells, regions, a, tags)
     if lines is not None:
         lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
+    if cfg["geometry"]["type"] == "labelled_tet":
+        from .topology import audit_domains
+
+        if not audit_domains(domains)["strict_pass"]:
+            raise ValueError("imported domains fail strict connectivity/boundary audit")
     for domain in domains:
         _verify_msh(directory / (domain.name + ".msh"), domain)
     if ("solid.msh" in required) != (len(domains) == 2):

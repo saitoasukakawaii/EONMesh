@@ -150,6 +150,8 @@ def _verify(source, directory, data):
             name = f"rank-{rank:04d}-{suffix}.vtu"
             path = directory / name
             files[name] = _hash(path)
+            if files[name] != report.get("sha256", {}).get(name):
+                raise ValueError(f"partition SHA-256 mismatch: {name}")
             if not _same_mesh(_read(path), expected):
                 raise ValueError(f"partition geometry or ownership mismatch: {name}")
     if (files != report.get("sha256") or stats != report.get("ranks")
