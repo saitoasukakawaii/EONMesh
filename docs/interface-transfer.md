@@ -30,3 +30,12 @@ VTUs and history.json include source/target and input/output hashes and
 componentwise integral receipts. No restart writer or temporal integrator
 state inference; EONSim checkpoint format and ALE state compatibility
 must be developed and validated separately.
+
+The physical workflow reuses the completed coarse FSI endpoint and step-3
+VTUs from its existing indicator test. It selects interface-adjacent
+cells using the observed spatial indicator, transfers two accepted time
+levels (including exported algorithmic acceleration and mesh velocity
+fields), checks reference integrals and shared kinematic traces, then
+solves the new mesh from initial conditions. This is not a generalized-alpha
+restart qualification. The independently recorded interface indicator may
+increase or decrease; do not infer a guaranteed error reduction.

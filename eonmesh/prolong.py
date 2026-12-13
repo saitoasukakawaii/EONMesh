@@ -96,7 +96,9 @@ def _arrays(path,points,cells,point_names,cell_names,displacement,tolerance):
 def _integral(value,cells,volume,point):
     q=value[cells].mean(axis=1) if point else value
     if q.ndim==1:q=q[:,None]
-    return volume@q,volume@np.abs(q)
+    magnitude=np.abs(value[cells]).mean(axis=1) if point else np.abs(value)
+    if magnitude.ndim==1:magnitude=magnitude[:,None]
+    return volume@q,volume@magnitude
 
 
 def _conservation(before,after,old_cells,new_cells,old_v,new_v,point):
@@ -161,7 +163,6 @@ def transfer(source,derived,spec_path,destination):
     identities=[_hash(source/"manifest.json"),_hash(derived/"transform.json"),_hash(derived/"mesh"/"manifest.json")]
     old,new,edges,parents=lineage(source,derived)
     names=["all"] if set(old[2])=={10} else ["fluid","solid"]
-    if set(old[2])=={10,20}:names=["fluid","solid"]
     dest.parent.mkdir(parents=True,exist_ok=True)
     entries=[];signature=None;previous=None
     with TemporaryDirectory(dir=dest.parent,prefix=".eonmesh-history-") as tmp:
@@ -181,9 +182,13 @@ def transfer(source,derived,spec_path,destination):
                 disp=cfg.get("coordinate_displacement")
                 if disp is not None and not isinstance(disp,str):raise ValueError("invalid displacement name")
                 schema[name]=[pn,cn,disp]
+                if not isinstance(cfg["path"],str) or not cfg["path"]:
+                    raise ValueError("snapshot path must be a nonempty string")
                 path=(spec_path.parent/cfg["path"]).resolve(strict=True);digest=_hash(path)
                 p,c,_,_=_domain(old,name)
                 pf,cf=_arrays(path,p,c,pn,cn,disp,tol)
+                schema[name].append({k:list(v.shape[1:]) for k,v in pf.items()})
+                schema[name].append({k:list(v.shape[1:]) for k,v in cf.items()})
                 mesh,report=project(old,new,edges,parents,name,pf,cf)
                 file=f"level-{index:04d}-{name}.vtu"
                 meshio.write(stage/file,mesh)

@@ -5,6 +5,9 @@ on:
       - 'eonmesh/fsi_estimate.py'
       - 'eonmesh/refine.py'
       - 'eonmesh/transform.py'
+      - 'eonmesh/prolong.py'
+      - 'tests/verify_interface_transfer.py'
+      - 'tests/test_interface_transfer.py'
       - 'tests/verify_fsi_indicator.py'
       - 'tests/test_fsi_estimate.py'
       - '.github/workflows/fsi-indicator.yml'
@@ -67,6 +70,7 @@ jobs:
           sha256sum "$build/eonsim" > evidence/eonsim.sha256
           # Use setup-python rather than any interpreter in the PETSc environment.
           "$pythonLocation/bin/python" tests/verify_fsi_indicator.py "$build/eonsim" "$CONDA_PREFIX/bin/mpiexec" eonsim-core evidence/fsi-indicator | tee evidence/fsi-indicator.log
+          "$pythonLocation/bin/python" tests/verify_interface_transfer.py "$build/eonsim" "$CONDA_PREFIX/bin/mpiexec" eonsim-core evidence/fsi-indicator evidence/interface-transfer | tee evidence/interface-transfer.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
