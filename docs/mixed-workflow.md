@@ -33,3 +33,5 @@ This first workflow supports the existing structured radial hybrid format,
 not arbitrary imported hybrid meshes or a mixed finite-element PDE solver.
 The retained snapshots and whole-mesh verification have a storage and
 memory cost. Performance and production FSI certification are separate.
+
+For the optional native finite-element PDE backend, see [native mixed workflow](mixed-native-workflow.md). The default local algorithm is unchanged.
