@@ -1,0 +1,383 @@
+"""MOPT-33: conservative nonnested reference FSI state candidate.
+
+Consume an already audited neutral state with a solver-exported physics
+identity. Only interior remeshing with exactly unchanged tagged exterior and
+material traces is supported. The native solver must rebuild its own reduced
+layout, validate prescribed slots and advance a physical continuation.
+"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from . import bundle, p1_projection, quality
+from .config import keys, load_json, number
+from .domains import split
+from .native_state import POINT_BASE, ALPHA, BDF, settings as native_settings
+from .partition import _load
+
+
+def settings(cfg):
+    keys(cfg,(),("coverage_tolerance","max_pairs","current_volume_tolerance",
+                "momentum_relative_tolerance"))
+    p={"coverage_tolerance":p1_projection._tolerance(cfg.get("coverage_tolerance",2e-9)),
+       "max_pairs":cfg.get("max_pairs",1000000),
+       "current_volume_tolerance":number(cfg.get("current_volume_tolerance",1e-8),
+                                         "current_volume_tolerance"),
+       "momentum_relative_tolerance":None}
+    if cfg.get("momentum_relative_tolerance") is not None:
+        p["momentum_relative_tolerance"]=number(cfg["momentum_relative_tolerance"],
+                                                "momentum_relative_tolerance")
+    if (type(p["max_pairs"]) is not int or not 1<=p["max_pairs"]<=100000000
+            or p["current_volume_tolerance"]>1e-6
+            or (p["momentum_relative_tolerance"] is not None
+                and p["momentum_relative_tolerance"]>1e-2)):
+        raise ValueError("invalid reference FSI projection controls")
+    return p
+
+
+def _schema(scheme):
+    result=dict(POINT_BASE)
+    if scheme=="generalized_alpha":
+        result.update(ALPHA)
+    elif scheme=="bdf2":
+        result.update(BDF)
+    elif scheme!="backward_euler":
+        raise ValueError("unsupported reference FSI scheme")
+    return result
+
+
+def _active(scheme,name):
+    physical=slice(0,7) if name=="fluid" else slice(7,10)
+    result=[("physical",physical)]
+    if name=="solid":
+        result.append(("solid_displacement",slice(None)))
+    if scheme=="bdf2":
+        result.append(("previous_physical",physical))
+        if name=="solid":
+            result.append(("previous_displacement",slice(None)))
+    elif scheme=="generalized_alpha":
+        if name=="fluid":
+            result.extend((k,slice(None)) for k in ("fluid_rate","mesh_velocity","mesh_acceleration"))
+        else:
+            result.append(("solid_acceleration",slice(None)))
+    return result
+
+
+def _domains(data):
+    x,t,r,a,tags,anatomy=data
+    if anatomy is not None or set(r)!={10,20} or len(t)>1000000:
+        raise ValueError("reference projection requires pure conforming elastic FSI Tet4 <=1M cells")
+    return {d.name:d for d in split(x,t,r,a,tags)}
+
+
+def _boundary(d):
+    """Geometric face identity includes material-side boundary tag."""
+    xyz=[tuple(map(float,p)) for p in d.points]
+    ids=np.unique(d.faces)
+    nodes={xyz[i]:int(i) for i in ids}
+    if len(nodes)!=len(ids):
+        raise ValueError("ambiguous material boundary coordinates")
+    faces={(int(tag),tuple(sorted(xyz[i] for i in face)))
+           for face,tag in zip(d.faces,d.tags)}
+    if len(faces)!=len(d.faces):
+        raise ValueError("duplicate material boundary face")
+    return nodes,faces
+
+
+def _fixed(old,new):
+    a,af=_boundary(old);b,bf=_boundary(new)
+    if a.keys()!=b.keys() or af!=bf:
+        raise ValueError("nonnested FSI projection requires unchanged exact tagged material traces")
+    ids=np.array(sorted(b.values()),dtype=np.intp)
+    match=np.array([a[tuple(new.points[i])] for i in ids],dtype=np.intp)
+    return ids,match
+
+
+def _validated_fields(data,fields,scheme,tolerance):
+    schema=_schema(scheme)
+    if set(fields)!=set(schema):
+        raise ValueError("unexpected neutral FSI field schema")
+    result={}
+    for k,width in schema.items():
+        v=np.asarray(fields[k])
+        if v.shape!=(len(data[0]),width) or v.dtype.kind!="f" or not np.isfinite(v).all():
+            raise ValueError("invalid neutral FSI field "+k)
+        result[k]=v
+    active=_domains(data)
+    shared=np.intersect1d(active["fluid"].global_ids,active["solid"].global_ids)
+    if not len(shared):
+        raise ValueError("missing conforming FSI trace")
+    pairs=[("physical","solid_displacement")]
+    if scheme=="bdf2":
+        pairs.append(("previous_physical","previous_displacement"))
+    for x,d in pairs:
+        q=result[x][shared]
+        if (not np.allclose(q[:,:3],q[:,7:10],rtol=tolerance,atol=tolerance)
+                or not np.allclose(q[:,4:7],result[d][shared],rtol=tolerance,atol=tolerance)):
+            raise ValueError("FSI endpoint/history trace mismatch")
+    # Reject noncanonical inactive input rather than silently discarding
+    # material extension data that a native solver may consider prescribed.
+    for name,d in active.items():
+        mask=np.ones(len(data[0]),dtype=bool);mask[d.global_ids]=False
+        for k,slot in _active(scheme,name):
+            if np.any(np.abs(result[k][mask,slot])>tolerance):
+                raise ValueError("nonzero inactive source or target FSI slot")
+    return result
+
+
+def _physical(data,fields,scheme):
+    domains=_domains(data);result={}
+    pairs=[("endpoint","physical","solid_displacement")]
+    if scheme=="bdf2":
+        pairs.append(("previous","previous_physical","previous_displacement"))
+    for name,key,disp in pairs:
+        state={}
+        for domain,d in domains.items():
+            q=fields[key][d.global_ids]
+            displacement=q[:,4:7] if domain=="fluid" else fields[disp][d.global_ids]
+            velocity=q[:,:3] if domain=="fluid" else q[:,7:10]
+            region=np.full(len(d.cells),d.region)
+            before=quality.analyze(d.points,d.cells,region).volumes
+            after=quality.analyze(d.points+displacement,d.cells,region).volumes
+            if np.any(after<=0) or not np.isfinite(after).all():
+                raise ValueError("nonpositive FSI current cell geometry")
+            weights=after if domain=="fluid" else before
+            v=velocity[d.cells]
+            impulse=(weights[:,None]*v.mean(axis=1)).sum(axis=0)
+            absolute=(weights[:,None]*np.abs(v).mean(axis=1)).sum(axis=0)
+            kinetic=.5*float(weights@((np.sum(v*v,axis=(1,2))+np.sum(v.sum(axis=1)**2,axis=1))/20))
+            state[domain]={"reference_volume":float(before.sum()),
+                           "current_volume":float(after.sum()),
+                           "min_J":float(np.min(after/before)),
+                           "momentum_per_density":impulse.tolist(),
+                           "momentum_absolute_scale":absolute.tolist(),
+                           "kinetic_energy_per_density":kinetic}
+            if any(not np.isfinite(np.asarray(x)).all() for x in state[domain].values()):
+                raise ValueError("nonfinite FSI physical integral diagnostic")
+        result[name]=state
+    return result
+
+
+def _physical_gate(before,after,p):
+    errors={}
+    for name,a in before.items():
+        errors[name]={}
+        for domain,q in a.items():
+            z=after[name][domain]
+            dv=abs(z["current_volume"]/q["current_volume"]-1)
+            if dv>p["current_volume_tolerance"]:
+                raise ValueError("nonnested FSI current material volume changed")
+            dm=np.abs(np.array(z["momentum_per_density"])-q["momentum_per_density"])
+            scale=np.maximum(q["momentum_absolute_scale"],z["momentum_absolute_scale"])
+            relative=np.divide(dm,scale,out=np.zeros_like(dm),where=scale>0)
+            if (not np.isfinite(relative).all() or
+                    (p["momentum_relative_tolerance"] is not None
+                     and np.any(relative>p["momentum_relative_tolerance"]))):
+                raise ValueError("nonnested FSI momentum diagnostic exceeded configured gate")
+            errors[name][domain]={"current_volume_relative_error":float(dv),
+                "momentum_absolute_scale_relative_error":float(relative.max()),
+                "kinetic_energy_per_density_change":z["kinetic_energy_per_density"]-q["kinetic_energy_per_density"]}
+    return {"before":before,"after":after,"errors":errors,
+            "scope":"current fluid/reference solid integrals per unit density; no discrete energy or divergence guarantee"}
+
+
+def project_fields(old,new,fields,scheme,cfg=None,*,state_tolerance=1e-10,saved=None,evidence=None):
+    """Project all active components once per material using a shared P1 mass.
+
+    With saved and evidence, recompute retained cross-mass blocks and KKT
+    residuals without solving or repeating BVH search. Return neutral fields,
+    raw cross-mass evidence, and independent diagnostics.
+    """
+    p=settings({} if cfg is None else cfg)
+    tol=number(state_tolerance,"state_tolerance")
+    if tol>1e-8:
+        raise ValueError("state tolerance exceeds reference transfer bound")
+    source=_validated_fields(old,fields,scheme,tol)
+    target_domains=_domains(new);source_domains=_domains(old)
+    out={k:np.zeros((len(new[0]),width)) for k,width in _schema(scheme).items()}
+    retained={};reports={}
+    if (saved is None)!=(evidence is None):
+        raise ValueError("offline verification requires both fields and cross-mass evidence")
+    if saved is not None:
+        saved=_validated_fields(new,saved,scheme,tol)
+    for name,a in source_domains.items():
+        b=target_domains[name];ids,match=_fixed(a,b)
+        slots=_active(scheme,name)
+        v=np.column_stack([source[k][a.global_ids,slot] for k,slot in slots])
+        fixed=v[match]
+        r=np.full(len(a.cells),a.region);s=np.full(len(b.cells),b.region)
+        operands=(a.points,a.cells,r,b.points,b.cells,s,v)
+        kwargs=dict(fixed_nodes=ids,fixed_values=fixed,tolerance=p["coverage_tolerance"],
+                    max_pairs=p["max_pairs"])
+        data=p1_projection._inputs(*operands,ids,fixed)
+        names=("source_cell","target_cell","blocks","source_coverage","target_coverage")
+        if saved is None:
+            overlap=p1_projection.build_projection(*operands[:6],tolerance=p["coverage_tolerance"],
+                                                   max_pairs=p["max_pairs"])
+            result,lam,info=p1_projection.project(*operands,overlap=overlap,**kwargs)
+        else:
+            count=evidence[name+"_candidate_pairs"]
+            if count.shape!=() or count.dtype.kind not in "iu" or not 1<=int(count)<=p["max_pairs"]:
+                raise ValueError("invalid FSI projection pair receipt")
+            overlap=p1_projection.ProjectionMap(*(evidence[name+"_"+k] for k in names),
+                                                p["coverage_tolerance"],int(count))
+            p1_projection._verify_blocks(data,overlap)
+            result=np.column_stack([saved[k][b.global_ids,slot] for k,slot in slots])
+            lam=evidence[name+"_multipliers"]
+            info=p1_projection._audit_solution(data,p1_projection._system(data,overlap),
+                                               result,lam,overlap.tolerance)
+        for k in names:
+            retained[name+"_"+k]=getattr(overlap,k)
+        retained[name+"_candidate_pairs"]=np.array(overlap.candidate_pairs,dtype=np.int64)
+        retained[name+"_multipliers"]=lam
+        offset=0
+        for k,slot in slots:
+            width=source[k][:,slot].shape[1]
+            out[k][b.global_ids,slot]=result[:,offset:offset+width]
+            offset+=width
+        reports[name]=dict(info,trace_nodes=len(ids),
+                           field_components=[{"field":k,"components":source[k][:,slot].shape[1]} for k,slot in slots])
+    _validated_fields(new,out,scheme,tol)
+    if saved is not None:
+        if set(evidence)!=set(retained) or any(not np.array_equal(out[k],saved[k]) for k in out):
+            raise ValueError("saved FSI inactive slot or cross-mass evidence mismatch")
+    diagnostics={"domains":reports,"physical_integrals":_physical_gate(
+        _physical(old,source,scheme),_physical(new,out,scheme),p)}
+    return out,retained,diagnostics
+
+
+def _inputs(source,target,neutral):
+    original,new=_load(source),_load(target)
+    state=neutral/"reference-state.npz"
+    report=load_json(neutral/"state.json")
+    identity={"source_manifest_sha256":bundle._hash(source/"manifest.json"),
+              "target_manifest_sha256":bundle._hash(target/"manifest.json"),
+              "source_neutral_receipt_sha256":bundle._hash(neutral/"state.json"),
+              "source_neutral_state_sha256":bundle._hash(state)}
+    if (report.get("schema")!="eonmesh.neutral-fsi-state" or report.get("native_restart_compatible") is not False
+            or report.get("target_manifest_sha256")!=identity["source_manifest_sha256"]
+            or report.get("state_sha256")!=identity["source_neutral_state_sha256"]):
+        raise ValueError("neutral source identity differs from source mesh")
+    native=report["source"];cfg=native_settings(native["settings"])
+    if cfg["rcr_count"]:
+        raise ValueError("reference FSI projection does not support RCR histories")
+    glob=native["global_state"];token=np.asarray(glob.get("transfer_physics_signature",[]))
+    if (token.shape!=(2,) or token.dtype.kind not in "iuf" or not np.isfinite(token).all()
+            or np.any(token!=np.floor(token)) or np.any(token<0) or np.any(token>2**32-1)):
+        raise ValueError("source requires solver-exported physics identity")
+    shapes={"rigid":2};scheme=cfg["scheme"]
+    if scheme=="bdf2":shapes.update(previous_rigid=2,time_metadata=1)
+    if scheme=="generalized_alpha":shapes["time_metadata"]=2
+    if set(glob)!=set(shapes)|{"transfer_physics_signature"}:
+        raise ValueError("unexpected neutral global history schema")
+    for k,n in shapes.items():
+        a=np.asarray(glob[k])
+        if a.shape!=(n,) or a.dtype.kind not in "iuf" or not np.isfinite(a).all():
+            raise ValueError("invalid neutral global history "+k)
+    clock=native["checkpoint"]
+    if (type(clock["step"]) is not int or clock["step"]<=0
+            or number(clock["time"],"time")<=0 or number(clock["next_dt"],"next_dt")<=0):
+        raise ValueError("invalid neutral accepted clock")
+    if scheme=="bdf2" and not 0<glob["time_metadata"][0]<=clock["time"]:
+        raise ValueError("reset or invalid BDF2 history")
+    if scheme=="generalized_alpha" and glob["time_metadata"][0]!=1:
+        raise ValueError("unready generalized-alpha history")
+    with np.load(state,allow_pickle=False) as f:
+        schema=_schema(scheme)
+        if set(f.files)!={"format","points","cells","regions",*schema} or f["format"].shape!=() or f["format"].item()!=1:
+            raise ValueError("invalid source neutral archive")
+        if any(not np.array_equal(f[k],v) for k,v in zip(("points","cells","regions"),original[:3])):
+            raise ValueError("neutral source geometry differs from source mesh")
+        fields={k:f[k] for k in schema}
+    return original,new,fields,native,cfg,identity
+
+
+def _state(path,data,fields):
+    np.savez_compressed(path,format=np.array(1),points=data[0],cells=data[1],regions=data[2],**fields)
+
+
+def export(source,target,neutral,destination,cfg=None):
+    source,target,neutral=map(lambda p:Path(p).resolve(strict=True),(source,target,neutral))
+    raw=Path(destination).absolute()
+    if raw.exists() or raw.is_symlink():
+        raise FileExistsError(raw)
+    dest=raw.resolve()
+    if any(dest==p or p in dest.parents or dest in p.parents for p in (source,target,neutral)):
+        raise ValueError("FSI projection output must be separate from inputs")
+    p=settings({} if cfg is None else cfg)
+    old,new,fields,native,controls,identity=_inputs(source,target,neutral)
+    out,evidence,diagnostics=project_fields(old,new,fields,controls["scheme"],p,
+                                          state_tolerance=controls["state_tolerance"])
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    with TemporaryDirectory(prefix=".fsi-reference-projection-",dir=dest.parent) as temp:
+        stage=Path(temp)/"state";stage.mkdir()
+        _state(stage/"reference-state.npz",new,out)
+        np.savez_compressed(stage/"cross-mass.npz",**evidence)
+        receipt={"format":1,"schema":"eonmesh.neutral-fsi-state","method":"nonnested-reference-constrained-P1",
+                 "source":native,**identity,"target_points":len(new[0]),"target_cells":len(new[1]),
+                 "projection_settings":p,"integrals":diagnostics,
+                 "state_sha256":bundle._hash(stage/"reference-state.npz"),
+                 "cross_mass_sha256":bundle._hash(stage/"cross-mass.npz"),
+                 "native_restart_compatible":False,"requires_solver_import":True,
+                 "scope":"interior reference projection candidate; no divergence-free or physical continuation guarantee"}
+        bundle._write_json(stage/"state.json",receipt)
+        verify(source,target,neutral,stage)
+        if dest.exists() or dest.is_symlink():
+            raise FileExistsError(dest)
+        stage.rename(dest)
+    return receipt
+
+
+def verify(source,target,neutral,directory):
+    source,target,neutral,directory=map(Path,(source,target,neutral,directory))
+    receipt=load_json(directory/"state.json")
+    old,new,fields,native,controls,identity=_inputs(source,target,neutral)
+    if (receipt.get("format")!=1 or receipt.get("schema")!="eonmesh.neutral-fsi-state"
+            or receipt.get("method")!="nonnested-reference-constrained-P1"
+            or any(receipt.get(k)!=v for k,v in identity.items())
+            or receipt.get("source")!=native or receipt.get("native_restart_compatible") is not False
+            or receipt.get("requires_solver_import") is not True
+            or receipt.get("target_points")!=len(new[0]) or receipt.get("target_cells")!=len(new[1])
+            or receipt.get("state_sha256")!=bundle._hash(directory/"reference-state.npz")
+            or receipt.get("cross_mass_sha256")!=bundle._hash(directory/"cross-mass.npz")):
+        raise ValueError("invalid FSI reference projection identity")
+    with np.load(directory/"reference-state.npz",allow_pickle=False) as f:
+        if set(f.files)!={"format","points","cells","regions",*_schema(controls["scheme"])} or f["format"].shape!=() or f["format"].item()!=1:
+            raise ValueError("invalid target neutral archive")
+        if any(not np.array_equal(f[k],v) for k,v in zip(("points","cells","regions"),new[:3])):
+            raise ValueError("target neutral geometry mismatch")
+        saved={k:f[k] for k in _schema(controls["scheme"])}
+    with np.load(directory/"cross-mass.npz",allow_pickle=False) as f:
+        evidence={k:f[k] for k in f.files}
+    p=settings(receipt["projection_settings"])
+    if p!=receipt["projection_settings"]:
+        raise ValueError("noncanonical FSI projection settings")
+    _,_,diagnostics=project_fields(old,new,fields,controls["scheme"],p,
+        state_tolerance=controls["state_tolerance"],saved=saved,evidence=evidence)
+    if not bundle._consistent(receipt["integrals"],diagnostics):
+        raise ValueError("FSI projection diagnostic receipt mismatch")
+    if _inputs(source,target,neutral)[-1]!=identity:
+        raise ValueError("FSI projection inputs changed during audit")
+    return receipt
+
+
+def main():
+    import argparse
+    import json
+
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source",type=Path)
+    parser.add_argument("target",type=Path)
+    parser.add_argument("neutral",type=Path)
+    parser.add_argument("-o","--out",type=Path,required=True)
+    parser.add_argument("--settings",type=Path)
+    parser.add_argument("--check",action="store_true")
+    a=parser.parse_args()
+    report=(verify(a.source,a.target,a.neutral,a.out) if a.check else
+            export(a.source,a.target,a.neutral,a.out,load_json(a.settings) if a.settings else {}))
+    print(json.dumps(report,indent=2,allow_nan=False))
+
+
+if __name__=="__main__":
+    main()
