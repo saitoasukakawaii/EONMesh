@@ -130,7 +130,7 @@ def _stage(directory, cfg, source, scale, threshold):
     anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
         raise ValueError("geometry file changed during meshing")
-    a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg) else threshold)
+    a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg or "repair" in cfg) else threshold)
     tags = label_faces(a, boundary)
     domains = split(points, cells, regions, a, tags)
     if geom["type"] == "labelled_tet":
@@ -173,6 +173,13 @@ def _stage(directory, cfg, source, scale, threshold):
         points, a, audit = optimize(points, cells, regions, a, tags, cfg["meshopt"], threshold)
         domains = split(points, cells, regions, a, tags)
         _write_json(directory / "meshopt.json", audit)
+    if "repair" in cfg:
+        from .repair import write
+
+        points, a = write(directory, points, cells, regions, anatomy, tags, a, cfg["repair"])
+        if a.mean_ratio.min() < threshold:
+            raise ValueError("repair result below min_mean_ratio")
+        domains = split(points, cells, regions, a, tags)
     pairs = []
     if len(domains) == 2:
         pairs = interface_pairs(*domains)
@@ -321,6 +328,10 @@ def check(directory):
             required.update(FILES)
     if "meshopt" in cfg:
         required.update(("meshopt.json", "meshopt_before.vtu"))
+    if "repair" in cfg:
+        from .repair import BEFORE, REPORT
+
+        required.update((BEFORE, REPORT))
     if (directory / "solid.msh").exists() or (directory / "interface.csv").exists():
         required.update(("solid.msh", "interface.csv"))
     if manifest.get("format") != 1 or set(entries) != required:
@@ -404,6 +415,10 @@ def check(directory):
     ):
         raise ValueError("boundary VTU is inconsistent with tetrahedra")
     tags = surface.cell_data["BoundaryID"][0]
+    if "repair" in cfg:
+        from .repair import verify
+
+        verify(directory, points, cells, regions, anatomy, tags, cfg["repair"])
     domains = split(points, cells, regions, a, tags)
     if "boundary_layer" in cfg["geometry"]:
         from .prisms import verify

@@ -40,6 +40,10 @@ def main(argv=None):
     partcheck = commands.add_parser("partition-check", help="reconstruct and check partition data")
     partcheck.add_argument("source", type=Path)
     partcheck.add_argument("out", type=Path)
+    anatomical = commands.add_parser("anatomy-check", help="audit labelled dissection material topology")
+    anatomical.add_argument("out", type=Path)
+    anatomical.add_argument("--collision", action="store_true", help="require exact CGAL material surface collision check")
+    anatomical.add_argument("--strict", action="store_true", help="return nonzero on anatomy failures")
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
@@ -101,6 +105,12 @@ def main(argv=None):
                       else build_medical(args.directory, args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
+        if args.command == "anatomy-check":
+            from .anatomy import audit_bundle
+
+            report = audit_bundle(args.out, collision=args.collision)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 1 if args.strict and not report["strict_pass"] else 0
         if args.command == "topology":
             from .topology import audit_bundle
 
