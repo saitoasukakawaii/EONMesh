@@ -35,3 +35,16 @@ marks both domains from exported endpoint fields, bisects eligible
 interior edge stars without changing the interface, and re-solves from
 initial conditions. Indicator before/after and physical conservation are
 reported; a reduction is not assumed. No transient state transfer.
+
+Optional endpoint_momentum: {"fluid_density":1,"solid_density":1}
+requires EONSim's generalized-alpha exported mesh_velocity,
+fluid_algorithmic_acceleration and solid algorithmic_acceleration.
+It adds the reference-volume weighted strong residuals
+J_f[rho_f(a_f+(u-w)·grad u)+grad p] and rho_s a_s,
+with h_K^2/traction_scale^2 scaling and exact squared affine Tet4
+integration. For P1, constant viscosity and constant deformation
+gradient, the interior viscous and solid stress divergences vanish.
+Zero body loads only. The output is an exploratory endpoint spatial
+indicator: generalized-alpha equilibrates the stage, not the endpoint.
+It is not the discrete stage residual, temporal estimator, stabilized
+weak residual, or external traction/load audit. Disabled by default.
