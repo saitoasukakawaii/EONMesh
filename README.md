@@ -83,3 +83,7 @@ eonmesh check out/dissection
 - [MMG 分域质量约束及回退](docs/quality-guard.md)
 - [分叉参数扫描、批处理与 EONMedImage v1 导入](docs/batch-medical.md)
 - [Tet4 网格拓扑审查](docs/topology.md) 与 [分区、幽灵单元](docs/partition.md)
+
+### Cross-repository mesh qualification (MESH-18)
+
+The pinned EONSim integration workflow also builds a narrow native reader against EONSim::mesh. It checks small CFD, conforming FSI and PDE-optimized FSI bundles against the independent EONMesh quality report, prepares native METIS/HDF5 partitions for 1, 2 and 4 ranks and reads every rank back to verify ownership, geometry, connectivity and physical tags. This gate validates mesh ingestion and partitioning, not fluid/solid equations, transient stability or physical FSI convergence. The standalone EONMesh RCB export remains a separate diagnostic format. See the CI artifacts for observed results.
