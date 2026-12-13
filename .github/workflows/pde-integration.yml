@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      EONSIM_REF: fe181416c355629cc84ceba968a69c84b4872359
+      EONSIM_REF: cc7cf4ff0ff687172da34d51c46edf3b74c6d15b
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
@@ -77,7 +77,7 @@ jobs:
           sha256sum "$EONSIM_MESHOPT" > evidence/backend.sha256
           git -C eonsim-core rev-parse HEAD > evidence/eonsim-commit.txt
           python -m unittest discover -s tests -p test_pdeopt.py -v 2>&1 | tee evidence/unittest.txt
-          if grep -q "test_real_backend_bundle.*skipped" evidence/unittest.txt; then
+          if grep -Eq "test_real_backend_(mpi_)?bundle.*skipped" evidence/unittest.txt; then
             echo "Real backend test must not be skipped" >&2; exit 1
           fi
           python eonsim-core/tests/verify_meshopt.py "$EONSIM_MESHOPT" "$EONSIM_MPIEXEC" | tee evidence/mpi-oracle.txt

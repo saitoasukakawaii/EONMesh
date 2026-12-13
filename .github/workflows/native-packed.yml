@@ -34,7 +34,11 @@ jobs:
           set -eo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y openmpi-bin python3-mpi4py python3-h5py-mpi python3-meshio python3-numpy
+          # System Open MPI 4 and pinned Open MPI 5 use different BTL names.
+          # Do not inherit the solver environment's shared-memory transport.
+          unset OMPI_MCA_btl OMPI_MCA_pml PRTE_MCA_rmaps_default_mapping_policy
           export H5PY_ALWAYS_USE_MPI=1 PYTHONPATH="$GITHUB_WORKSPACE"
+          export OMPI_MCA_rmaps_base_oversubscribe=1
           mkdir -p evidence
           /usr/bin/python3 tests/verify_native_packed.py prepare evidence/packed | tee evidence/packed-prepare.log
       - uses: actions/setup-python@v5
