@@ -34,7 +34,7 @@ cell connectivity uses global IDs. AnatomyID is zero if absent. The
 receipt identifies whether it is present.
 
 Each rank writes only its own hyperslab with the MPI collective transfer
-property. Ranks with no records participate using empty selections.
+property. Ranks with no local records participate using empty selections for globally nonempty datasets. A globally zero-row dataset has no HDF5 storage address, so every rank skips its data transfer consistently while retaining the dataset and offsets.
 The file is reopened collectively and every local array compared
 exactly before atomic directory publication. Check reconstructs from
 the source shards again. Hashing the entire published file is a

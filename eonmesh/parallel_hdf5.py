@@ -35,6 +35,12 @@ def _io(h5,d,offset,arr,write):
     """Force collective I/O even for ranks with zero rows."""
     a=np.ascontiguousarray(arr)
     n=len(a)
+    # A globally empty contiguous HDF5 dataset has no allocated address.
+    # All participants consistently skip its transfer. Locally empty ranks
+    # still participate in every globally nonempty collective operation.
+    if d.shape[0]==0:
+        if n!=0:raise ValueError("nonempty local rows for globally empty dataset")
+        return a
     fs=d.id.get_space()
     ms=h5.h5s.create_simple((max(n,1),)+a.shape[1:])
     if n:
