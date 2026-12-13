@@ -111,6 +111,16 @@ def main(argv=None):
     accept.add_argument("--indicator",type=Path,required=True)
     accept.add_argument("--policy",type=Path,required=True)
     accept.add_argument("-o","--out",type=Path,required=True)
+    fsi_cycle = commands.add_parser("adaptive-fsi", help="resumable fixed-step FSI checkpoint candidate windows")
+    fsi_cycle.add_argument("source",type=Path)
+    fsi_cycle.add_argument("partition",type=Path)
+    fsi_cycle.add_argument("checkpoint",type=Path)
+    fsi_cycle.add_argument("--case",type=Path,required=True)
+    fsi_cycle.add_argument("--solver",type=Path,required=True)
+    fsi_cycle.add_argument("--mpiexec",type=Path,required=True)
+    fsi_cycle.add_argument("--settings",type=Path,required=True)
+    fsi_cycle.add_argument("--max-windows",type=int)
+    fsi_cycle.add_argument("-o","--out",type=Path,required=True)
     cycle = commands.add_parser("adaptive-poisson", help="resumable manufactured Poisson solve/mark/refine loop")
     cycle.add_argument("source",type=Path)
     cycle.add_argument("--solver",type=Path,required=True)
@@ -253,6 +263,13 @@ def main(argv=None):
                     json.dump(report,stream,indent=2,allow_nan=False);stream.write("\n")
             print(json.dumps(report,indent=2,allow_nan=False))
             return 1 if args.command=="assess-fsi-candidate" and not report["accepted"] else 0
+        if args.command=="adaptive-fsi":
+            from .fsi_cycle import run
+            from .config import load_json
+            report=run(args.source,args.partition,args.checkpoint,args.case,args.solver,args.mpiexec,
+                       load_json(args.settings),args.out,max_windows=args.max_windows)
+            print(json.dumps(report,indent=2,allow_nan=False))
+            return 0
         if args.command=="adaptive-poisson":
             from .cycle import run
             from .config import load_json
