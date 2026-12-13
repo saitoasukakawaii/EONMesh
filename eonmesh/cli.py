@@ -138,10 +138,22 @@ def main(argv=None):
     trcheck = commands.add_parser("transform-check", help="verify derived mesh against original and replay operations")
     trcheck.add_argument("source",type=Path)
     trcheck.add_argument("out",type=Path)
+    curved = commands.add_parser("optimize-curved", help="optimize complete Gmsh Q2/Q3 Hex geometry")
+    curved.add_argument("source", type=Path)
+    curved.add_argument("--degree", type=int, choices=(2,3), required=True)
+    curved.add_argument("--iterations", type=int, default=30)
+    curved.add_argument("--matrix-free", action="store_true")
+    curved.add_argument("-o", "--out", type=Path, required=True)
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
     try:
+        if args.command == "optimize-curved":
+            from .curved import optimize
+            report = optimize(args.source, args.out, degree=args.degree,
+                              iterations=args.iterations, matrix_free=args.matrix_free)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
         if args.command == "gui":
             import subprocess
             from importlib.util import find_spec

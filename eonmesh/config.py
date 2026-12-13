@@ -74,6 +74,12 @@ def recipe(path):
         "tet_mesh",
     ):
         raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection, labelled_tet or tet_mesh")
+    if "surface_slip" in geometry:
+        from .cad_slip import settings
+
+        if geometry["type"] != "cad" or any(k in cfg for k in ("adapt", "meshopt", "repair")):
+            raise ValueError("surface_slip requires CAD without subsequent MMG/PDE/repair stages")
+        settings(geometry["surface_slip"])
     source = None
     if "adapt" in cfg and isinstance(cfg["adapt"], dict) and cfg["adapt"].get("domain") == "fluid":
         if cfg["adapt"].get("preserve_surface", True) is not True or "quality_guard" not in cfg["adapt"]:
