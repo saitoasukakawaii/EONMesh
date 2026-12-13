@@ -1,0 +1,62 @@
+name: FSI archived candidate selection and planning
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/fsi_search.py'
+      - 'tests/test_fsi_search.py'
+      - 'tests/verify_fsi_search.py'
+      - '.github/workflows/fsi-search.yml'
+  workflow_dispatch:
+    inputs:
+      artifact_id:
+        description: "Existing compatible FSI evidence artifact ID (default original qualification)"
+        required: false
+        type: string
+      artifact_sha256:
+        description: "Expected archive SHA-256; required with alternate artifact"
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      GH_TOKEN: ${{ github.token }}
+      ARTIFACT_ID: ${{ inputs.artifact_id || '16676760277' }}
+      ARTIFACT_SHA: ${{ inputs.artifact_sha256 || 'b2b49e79fb0d1892cf4fd6c5aacbc6f5382c3e893e8dd89bc5fff6947d2e7643' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install analysis dependencies
+        run: python -m pip install . scipy
+      - name: Fetch exact prior evidence, no solver build or solve
+        shell: bash
+        run: |
+          set -eo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$ARTIFACT_SHA" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/evidence.zip"
+          echo "$ARTIFACT_SHA  $RUNNER_TEMP/evidence.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/archive"
+          unzip -q "$RUNNER_TEMP/evidence.zip" -d "$RUNNER_TEMP/archive"
+          mkdir -p evidence
+          python tests/verify_fsi_search.py "$RUNNER_TEMP/archive" evidence/search | tee evidence/search.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fsi-candidate-search-evidence
+          path: |
+            evidence/search.log
+            evidence/search/rank.json
+            evidence/search/rank-spec.json
+            evidence/search/planned/plan.json
+          if-no-files-found: warn
