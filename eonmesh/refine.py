@@ -67,6 +67,8 @@ def refine(points,cells,regions,marked,config):
         used.update(ids)
         if len(stars)>=p["max_edges"]:break
 
+    existing_points=set(map(tuple,points))
+
     def evaluate(star):
         edge,ids=star
         local_ids,inv=np.unique(cells[ids].ravel(),return_inverse=True)
@@ -74,7 +76,7 @@ def refine(points,cells,regions,marked,config):
         local=inv.reshape(-1,4)
         local_edge=tuple(int(np.searchsorted(local_ids,i)) for i in edge)
         middle=(points[edge[0]]+points[edge[1]])*.5
-        if np.any(np.all(points==middle,axis=1)):
+        if tuple(middle) in existing_points:
             return None
         children=_children(local,local_edge,len(local_ids))
         try:

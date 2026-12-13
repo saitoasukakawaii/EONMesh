@@ -113,3 +113,10 @@ eonmesh metric-check out/anisotropic
 - [Exact packed face grouping and controlled scaling](docs/scaling.md): 紧凑无损三角面编码、百万级同机对比与 10,110,954 Tet4 基准。
 - `adapt.metric_neighbors` 可选 1～32；对最近中心线边的 SPD 张量做距离加权平均，默认 1 保留原行为。多个分支的切向方向不会因符号相反而相消；不改变质量门槛，也不声称是解误差 Hessian。
 - `eonmesh batch examples/branch-reference-sweep.json -o out/reference` 保留所有不合格候选及原因。
+
+### MESH-19～26: 自适应与求解成本
+
+- [Pareto 筛选、局部双锥翻转与显式 Tet4 交换](docs/adaptive-next.md)
+- [曲率代理表面细分与连续张量场](docs/surface-metric-next.md)
+- [并行 rank 文件输出、边星共形细化及 Poisson 残差标记](docs/parallel-adapt.md)
+- 新的 Adaptive mesh and convergence evidence CI 使用固定 EONSim main，实际计算三档 P1 Poisson / Stokes 制造解并独立积分误差；从已计算的中等网格场执行标记及细化后复算。弹性 FSI 保持原多边形几何、时间步与物理参数，改变径向和轴向网格密度，记录求解时间、界面跳跃、质量守恒及 QoI 相对最细计算结果的偏差。这不是患者级验证，也不将最细计算值当解析解。

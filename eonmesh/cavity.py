@@ -119,8 +119,8 @@ def improve(points,cells,regions,config):
         if not accepted:break
         keep=np.ones(len(cells),dtype=bool);keep[list(used)]=False
         next_cells=np.vstack([cells[keep],*(v[1] for v in accepted)])
-        next_regions=np.r_[regions[keep],*(np.full(len(new),regions[ids[0]],dtype=regions.dtype)
-                                            for ids,new,_,_ in accepted)]
+        next_regions=np.concatenate([regions[keep],*(np.full(len(new),regions[ids[0]],dtype=regions.dtype)
+                                            for ids,new,_,_ in accepted)])
         qa=analyze(points,next_cells,next_regions)
         # A local gain cannot justify degrading any global region statistic.
         if any(qa.report["regions"][k]["mean_ratio"][m]+1e-12<row["mean_ratio"][m]
