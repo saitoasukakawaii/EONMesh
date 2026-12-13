@@ -106,3 +106,10 @@ eonmesh batch examples/branch-normal-sweep.json -o out/normals --cache local-cac
 eonmesh hotspots out/normals/baseline --threshold 0.15
 eonmesh metric-check out/anisotropic
 ```
+
+### 原始几何法向、连续张量场与大规模网格
+
+- [Reference PLC wall normals](docs/reference-wall-normals.md): 以原始壁面连续节点法向场代替后端细分法向。
+- [Exact packed face grouping and controlled scaling](docs/scaling.md): 紧凑无损三角面编码、百万级同机对比与 10,110,954 Tet4 基准。
+- `adapt.metric_neighbors` 可选 1～32；对最近中心线边的 SPD 张量做距离加权平均，默认 1 保留原行为。多个分支的切向方向不会因符号相反而相消；不改变质量门槛，也不声称是解误差 Hessian。
+- `eonmesh batch examples/branch-reference-sweep.json -o out/reference` 保留所有不合格候选及原因。

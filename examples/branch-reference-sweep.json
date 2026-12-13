@@ -1,10 +1,14 @@
 {
   "version": 1,
   "strict_topology": true,
-  "reference": "reference-tetgen",
+  "reference": "baseline",
   "max_volume_change": 0.03,
   "max_patch_area_change": 0.05,
   "cases": [
+    {
+      "name": "baseline",
+      "recipe": "branch-fsi.json"
+    },
     {
       "name": "reference-tetgen",
       "recipe": "branch-fsi.json",
