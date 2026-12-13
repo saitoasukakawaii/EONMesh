@@ -40,7 +40,31 @@ def field(points, config, scale, lines=None):
         raise ValueError("metric_neighbors must be an integer in [1,32]")
     k = min(neighbors,len(vectors))
     tree = cKDTree((p+q)*.5)
-    if k == 1:
+    radius=config.get("metric_radius")
+    if radius is not None:
+        radius=number(radius,"metric_radius")*scale
+        if neighbors!=1:
+            raise ValueError("metric_radius and metric_neighbors>1 are mutually exclusive")
+        if len(points)*len(vectors)>500000000:
+            raise ValueError("smooth global metric work budget exceeded")
+        # All segments contribute through normalized Gaussian weights.
+        # Subtract minimum squared distance in the exponent for stability.
+        # No nearest-k membership jump. Runtime is bounded by work budget.
+        t=vectors/norm[:,None]
+        h=lines.target[lines.edges].mean(axis=1)/scale
+        edge_metric=(np.eye(3)[None,:,:]+(ratio**-2-1)*t[:,:,None]*t[:,None,:])/h[:,None,None]**2
+        centers=(p+q)*.5
+        m=np.empty((len(points),3,3))
+        block=max(1,min(8192,1000000//len(vectors)))
+        for start in range(0,len(points),block):
+            end=min(start+block,len(points))
+            delta=(points[start:end,None,:]-centers[None,:,:])/radius
+            d2=np.einsum("nki,nki->nk",delta,delta)
+            exponent=-.5*(d2-d2.min(axis=1)[:,None])
+            w=np.exp(exponent)
+            w/=w.sum(axis=1)[:,None]
+            m[start:end]=np.einsum("nk,kij->nij",w,edge_metric)
+    elif k == 1:
         ids = tree.query(points)[1]
         t = vectors[ids] / norm[ids,None]
         h = lines.target[lines.edges[ids]].mean(axis=1) / scale

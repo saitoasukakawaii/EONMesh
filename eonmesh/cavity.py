@@ -82,7 +82,7 @@ def improve(points,cells,regions,config):
         if len(history)>=cfg["max_operations"]:break
         order,pair=_tet_face_order(cells)
         left,right=order[:-1][pair],order[1:][pair]
-        shared_faces={tuple(sorted(f)) for f in _face_vertices(cells,left)}
+        existing_faces={tuple(sorted(f)) for f in cells[:,[[1,2,3],[0,3,2],[0,1,3],[0,2,1]]].reshape(-1,3)}
         all_edges={}
         for i,t in enumerate(cells.tolist()):
             for edge in combinations(sorted(t),2):
@@ -104,7 +104,7 @@ def improve(points,cells,regions,config):
         for (d,e),ids in all_edges.items():
             if len(ids)!=3 or len(set(regions[ids]))!=1 or min(a.mean_ratio[ids])>=cfg["target"]:continue
             face=tuple(sorted(set(cells[ids].ravel())-{d,e}))
-            if len(face)!=3 or face in shared_faces or not _pierces(points,face,d,e):continue
+            if len(face)!=3 or face in existing_faces or not _pierces(points,face,d,e):continue
             expected={frozenset((d,e,x,y)) for x,y in combinations(face,2)}
             if {frozenset(t) for t in cells[ids]}!=expected:continue
             new=oriented(points,[[d,*face],[e,*face]])
