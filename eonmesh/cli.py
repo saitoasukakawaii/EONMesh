@@ -37,6 +37,7 @@ def main(argv=None):
     partition = commands.add_parser("partition", help="export RCB Tet4 ownership and one face-ghost layer")
     partition.add_argument("source", type=Path)
     partition.add_argument("--parts", type=int, required=True)
+    partition.add_argument("--workers", type=int, default=1)
     partition.add_argument("-o", "--out", type=Path, required=True)
     partcheck = commands.add_parser("partition-check", help="reconstruct and check partition data")
     partcheck.add_argument("source", type=Path)
@@ -51,6 +52,23 @@ def main(argv=None):
     hot.add_argument("--threshold", type=float, default=.15)
     metric = commands.add_parser("metric-check", help="audit achieved anisotropic cell and edge metrics")
     metric.add_argument("out", type=Path)
+    est = commands.add_parser("estimate", help="scalar P1 Poisson residual marking (all Dirichlet)")
+    est.add_argument("source",type=Path)
+    est.add_argument("field",type=Path)
+    est.add_argument("--field-name",default="u")
+    est.add_argument("--rhs",type=float,default=0.)
+    est.add_argument("--diffusivity",type=float,default=1.)
+    est.add_argument("--theta",type=float,default=.5)
+    est.add_argument("-o","--out",type=Path,required=True)
+    trans = commands.add_parser("transform", help="derive immutable Tet4 mesh by flips or edge-star refinement")
+    trans.add_argument("source",type=Path)
+    trans.add_argument("--method",choices=["flips","refine"],required=True)
+    trans.add_argument("--settings",type=Path)
+    trans.add_argument("--marking",type=Path)
+    trans.add_argument("-o","--out",type=Path,required=True)
+    trcheck = commands.add_parser("transform-check", help="verify derived mesh against original and replay operations")
+    trcheck.add_argument("source",type=Path)
+    trcheck.add_argument("out",type=Path)
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
@@ -95,7 +113,7 @@ def main(argv=None):
         if args.command in ("partition", "partition-check"):
             from .partition import check_partition, export_partition
 
-            report = (export_partition(args.source, args.out, args.parts)
+            report = (export_partition(args.source, args.out, args.parts, workers=args.workers)
                       if args.command == "partition" else check_partition(args.source, args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
@@ -118,6 +136,24 @@ def main(argv=None):
             report = (hotspot_bundle(args.out, limit=args.limit, threshold=args.threshold)
                       if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command == "estimate":
+            from .estimate import estimate
+            report=estimate(args.source,args.field,name=args.field_name,rhs=args.rhs,
+                            diffusivity=args.diffusivity,theta=args.theta)
+            with args.out.open("x",encoding="utf8") as stream:
+                json.dump(report,stream,indent=2,allow_nan=False)
+                stream.write("\n")
+            print(json.dumps({"eta_l2":report["eta_l2"],"marked":len(report["marked_cell_ids"])}))
+            return 0
+        if args.command in ("transform","transform-check"):
+            from .transform import transform,verify
+            from .config import load_json
+            report=(transform(args.source,args.out,args.method,
+                    load_json(args.settings) if args.settings else {},
+                    load_json(args.marking) if args.marking else None)
+                    if args.command=="transform" else verify(args.source,args.out))
+            print(json.dumps(report,indent=2,allow_nan=False))
             return 0
         if args.command == "anatomy-check":
             from .anatomy import audit_bundle
