@@ -54,8 +54,9 @@ def _source(directory):
     for name,original in _COPIES.items():
         if name=="source_hybrid.json":
             continue
-        hashes=m["sha256"] if original in ("tet4/volume.vtu","tet4/boundaries.vtu") else h["sha256"]
-        key=original.removeprefix("tet4/") if hashes is m["sha256"] else original
+        companion_file=original in ("tet4/volume.vtu","tet4/boundaries.vtu")
+        hashes=m["sha256"] if companion_file else h["sha256"]
+        key=original.removeprefix("tet4/") if companion_file else original
         if _hash(directory/name)!=hashes.get(key):
             raise ValueError("mixed original snapshot hash mismatch: "+name)
     v=bundle._read(directory/"source_volume.vtu")
@@ -201,8 +202,11 @@ def verify(directory):
 def optimize(source,destination,cfg=None):
     """Relocate a checked hybrid bundle; publish both native and Tet4 geometry."""
     source=Path(source).resolve(strict=True)
-    dest=Path(destination).resolve()
-    if dest.exists() or dest.is_symlink() or source==dest or source in dest.parents:
+    raw_dest=Path(destination).absolute()
+    if raw_dest.exists() or raw_dest.is_symlink():
+        raise FileExistsError(raw_dest)
+    dest=raw_dest.resolve()
+    if source==dest or source in dest.parents:
         raise ValueError("mixed output must be a new directory outside source")
     if load_json(source/"hybrid.json").get("format")!=1:
         raise ValueError("mixed relocation requires original format-1 hybrid bundle")
