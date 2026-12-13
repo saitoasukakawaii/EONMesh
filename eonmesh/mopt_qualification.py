@@ -47,7 +47,7 @@ def audit(source, directory):
             or type(threshold) not in (int,float) or not 0<=threshold<=1):
         raise ValueError("invalid benchmark qualification controls")
     raw=dict(report["settings"])
-    if raw.get("method") not in ("metric-graph","mmpde","tmop-tet4"):
+    if raw.get("method") not in ("metric-graph","mmpde","tmop-tet4","elliptic-tensor"):
         # Normalized settings include the implicit identity metric even when
         # the input recipe is not allowed to specify a metric.
         if raw.pop("metric",None)!=[1.,1.,1.]:
