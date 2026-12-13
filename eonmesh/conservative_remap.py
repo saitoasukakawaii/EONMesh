@@ -160,7 +160,7 @@ class OverlapMap:
         """Volume-weighted target P0 averages, with regional signed conservation."""
         report=self.validate()
         a=np.asarray(values)
-        if (a.ndim<1 or a.shape[0]!=len(self.source_volumes)
+        if (a.ndim<1 or a.size==0 or a.shape[0]!=len(self.source_volumes)
                 or a.dtype.kind not in "iuf" or not np.isfinite(a).all()):
             raise ValueError("expected one finite source cell-average field")
         a=a.astype(float)
@@ -232,3 +232,136 @@ def build_map(old_points, old_cells, old_regions, points, cells, regions, *,
               overlap.target_volumes,overlap.source_regions,overlap.target_regions):
         v.setflags(write=False)
     return overlap
+
+
+def export(source, target, field, destination, *, tolerance=2e-9, max_pairs=1000000):
+    """Publish a source-bound P0 field and overlap map on verified Tet4 bundles."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from .bundle import _hash, _write_json
+    from .partition import _load
+
+    source,target,field=map(lambda p:Path(p).resolve(strict=True),(source,target,field))
+    raw=Path(destination).absolute()
+    if raw.exists() or raw.is_symlink():
+        raise FileExistsError(raw)
+    dest=raw.resolve()
+    if any(p==dest or p in dest.parents for p in (source,target)):
+        raise ValueError("remap destination must be outside input bundles")
+    if field.suffix.lower()!=".npy" or not field.is_file():
+        raise ValueError("source field must be a cell-ordered .npy array")
+    manifests=(source/"manifest.json",target/"manifest.json")
+    identity=tuple(_hash(p) for p in (*manifests,field))
+    old=_load(source);new=_load(target)
+    if old[5] is not None or new[5] is not None:
+        raise ValueError("anatomically labelled meshes require an anatomy-aware remap")
+    values=np.load(field,allow_pickle=False)
+    overlap=build_map(*old[:3],*new[:3],tolerance=tolerance,max_pairs=max_pairs)
+    result,diagnostics=overlap.apply(values)
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    with TemporaryDirectory(dir=dest.parent,prefix=".conservative-remap-") as tmp:
+        stage=Path(tmp)/"publish";stage.mkdir()
+        np.savez_compressed(stage/"overlap.npz",source_cell=overlap.source,
+            target_cell=overlap.target,overlap_m3=overlap.volumes,
+            source_volume_m3=overlap.source_volumes,target_volume_m3=overlap.target_volumes,
+            source_region=overlap.source_regions,target_region=overlap.target_regions)
+        np.save(stage/"field.npy",result,allow_pickle=False)
+        # A second source verification prevents publication from stale inputs.
+        from .bundle import check
+        check(source);check(target)
+        if tuple(_hash(p) for p in (*manifests,field))!=identity:
+            raise ValueError("remap source, target or field changed during transfer")
+        report={"format":1,"method":"tetrahedral-overlap-P0",
+                "source_manifest_sha256":identity[0],"target_manifest_sha256":identity[1],
+                "source_field_sha256":identity[2],"source_cells":len(old[1]),
+                "target_cells":len(new[1]),"field_shape":list(result.shape),
+                "coverage_tolerance":overlap.tolerance,"max_pairs":max_pairs,
+                "sha256":{p.name:_hash(p) for p in stage.iterdir()},
+                "scope":"cell averages; not a native restart or P1 momentum projection",
+                **diagnostics}
+        _write_json(stage/"remap.json",report)
+        if dest.exists() or dest.is_symlink():
+            raise FileExistsError(dest)
+        stage.rename(dest)
+    return report
+
+
+def verify(source,target,field,directory):
+    """Recheck saved intersections and P0 values without rerunning the search."""
+    from pathlib import Path
+
+    from .bundle import _consistent,_hash
+    from .config import load_json
+    from .partition import _load
+
+    source,target,field,directory=map(Path,(source,target,field,directory))
+    report=load_json(directory/"remap.json")
+    if report.get("format")!=1 or report.get("method")!="tetrahedral-overlap-P0":
+        raise ValueError("invalid remap receipt")
+    identity=tuple(_hash(p) for p in (source/"manifest.json",target/"manifest.json",field))
+    if identity!=(report.get("source_manifest_sha256"),report.get("target_manifest_sha256"),
+                  report.get("source_field_sha256")):
+        raise ValueError("remap input identity mismatch")
+    hashes={name:_hash(directory/name) for name in ("field.npy","overlap.npz")}
+    if report.get("sha256")!=hashes:
+        raise ValueError("remap output hash mismatch")
+    old,new=_load(source),_load(target)
+    if old[5] is not None or new[5] is not None:
+        raise ValueError("anatomically labelled meshes require an anatomy-aware remap")
+    with np.load(directory/"overlap.npz",allow_pickle=False) as data:
+        keys=("source_cell","target_cell","overlap_m3","source_volume_m3",
+              "target_volume_m3","source_region","target_region")
+        if set(data.files)!=set(keys):
+            raise ValueError("invalid overlap archive")
+        arrays=[data[k] for k in keys]
+    if (not np.array_equal(arrays[3],old[3].volumes) or not np.array_equal(arrays[4],new[3].volumes)
+            or not np.array_equal(arrays[5],old[2]) or not np.array_equal(arrays[6],new[2])):
+        raise ValueError("saved cell identities or volumes differ from source geometry")
+    count,limit=report["candidate_pairs"],report["max_pairs"]
+    if type(count) is not int or type(limit) is not int or not len(arrays[0])<=count<=limit<=100000000:
+        raise ValueError("invalid remap candidate-pair receipt")
+    overlap=OverlapMap(*arrays,_tolerance(report["coverage_tolerance"]),count)
+    overlap.validate()
+    # Recompute every recorded positive overlap from the actual source and
+    # target tetrahedra. Two-sided coverage ensures omitted significant
+    # intersections cannot be concealed by missing entries for valid meshes.
+    for i,j,w in zip(overlap.source,overlap.target,overlap.volumes):
+        actual=intersection_volume(old[0][old[1][i]],new[0][new[1][j]])
+        if not np.isclose(actual,w,rtol=1e-10,atol=0):
+            raise ValueError("saved intersection differs from geometry")
+    expected,diagnostics=overlap.apply(np.load(field,allow_pickle=False))
+    actual=np.load(directory/"field.npy",allow_pickle=False)
+    if not np.array_equal(actual,expected):
+        raise ValueError("saved target field differs from overlap transfer")
+    if (report.get("source_cells")!=len(old[1]) or report.get("target_cells")!=len(new[1])
+            or report.get("field_shape")!=list(expected.shape)
+            or not _consistent({k:report[k] for k in diagnostics},diagnostics)):
+        raise ValueError("remap diagnostic receipt mismatch")
+    if tuple(_hash(p) for p in (source/"manifest.json",target/"manifest.json",field))!=identity:
+        raise ValueError("remap inputs changed during audit")
+    return report
+
+
+def main():
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source",type=Path)
+    parser.add_argument("target",type=Path)
+    parser.add_argument("field",type=Path)
+    parser.add_argument("-o","--out",type=Path,required=True)
+    parser.add_argument("--tolerance",type=float,default=2e-9)
+    parser.add_argument("--max-pairs",type=int,default=1000000)
+    parser.add_argument("--check",action="store_true",help="recheck existing output instead of computing it")
+    args=parser.parse_args()
+    report=(verify(args.source,args.target,args.field,args.out) if args.check else
+            export(args.source,args.target,args.field,args.out,tolerance=args.tolerance,
+                   max_pairs=args.max_pairs))
+    print(json.dumps(report,indent=2,allow_nan=False))
+
+
+if __name__=="__main__":
+    main()
