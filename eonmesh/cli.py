@@ -45,6 +45,12 @@ def main(argv=None):
     anatomical.add_argument("out", type=Path)
     anatomical.add_argument("--collision", action="store_true", help="require exact CGAL material surface collision check")
     anatomical.add_argument("--strict", action="store_true", help="return nonzero on anatomy failures")
+    hot = commands.add_parser("hotspots", help="localize low-quality cells and locked vertices")
+    hot.add_argument("out", type=Path)
+    hot.add_argument("--limit", type=int, default=20)
+    hot.add_argument("--threshold", type=float, default=.15)
+    metric = commands.add_parser("metric-check", help="audit achieved anisotropic cell and edge metrics")
+    metric.add_argument("out", type=Path)
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
@@ -104,6 +110,13 @@ def main(argv=None):
 
             report = (check_medical(args.directory) if args.command == "medical-check"
                       else build_medical(args.directory, args.out))
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command in ("hotspots", "metric-check"):
+            from .diagnostics import hotspot_bundle, metric_bundle
+
+            report = (hotspot_bundle(args.out, limit=args.limit, threshold=args.threshold)
+                      if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
         if args.command == "anatomy-check":

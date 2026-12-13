@@ -13,7 +13,7 @@ def _variant(cfg, overrides):
     result = copy.deepcopy(cfg)
     if not overrides:
         return result
-    keys(overrides, (), ("backend", "max_volume", "min_ratio", "size", "wall_smoothing_iterations"))
+    keys(overrides, (), ("backend", "max_volume", "min_ratio", "size", "wall_smoothing_iterations", "wall_normal_weighting"))
     g = result["geometry"]
     if g["type"] != "surface":
         raise ValueError("meshing overrides require surface geometry")
@@ -22,7 +22,7 @@ def _variant(cfg, overrides):
         raise ValueError("invalid surface meshing backend")
     g["backend"] = backend
     allowed = {"max_volume", "min_ratio"} if backend == "tetgen" else {"size"}
-    if set(overrides) - allowed - {"backend", "wall_smoothing_iterations"}:
+    if set(overrides) - allowed - {"backend", "wall_smoothing_iterations", "wall_normal_weighting"}:
         raise ValueError("meshing overrides do not match backend")
     for name in {"max_volume", "min_ratio", "size"} - allowed:
         g.pop(name, None)
@@ -37,6 +37,10 @@ def _variant(cfg, overrides):
         if type(n) is not int or not 0 <= n <= 100:
             raise ValueError("invalid wall smoothing iteration count")
         g["wall"]["smoothing_iterations"] = n
+    if "wall_normal_weighting" in overrides:
+        if "wall" not in g or overrides["wall_normal_weighting"] not in ("area", "angle"):
+            raise ValueError("wall_normal_weighting requires a wall and area or angle")
+        g["wall"]["normal_weighting"] = overrides["wall_normal_weighting"]
     return result
 
 
