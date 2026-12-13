@@ -83,7 +83,7 @@ def run_batch(spec_path, destination):
         name = case["name"]
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name):
             raise ValueError("unsafe batch case name")
-        if name.lower() in names:
+        if name.lower() == "recipes" or name.lower() in names:
             raise ValueError("duplicate batch case name")
         names.add(name.lower())
         if not isinstance(case["recipe"], str):

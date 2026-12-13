@@ -33,6 +33,13 @@ def main(argv=None):
     medbuild = commands.add_parser("medical-build", help="verify and mesh EONMedImage geometry")
     medbuild.add_argument("directory", type=Path)
     medbuild.add_argument("-o", "--out", type=Path, required=True)
+    partition = commands.add_parser("partition", help="export RCB Tet4 ownership and one face-ghost layer")
+    partition.add_argument("source", type=Path)
+    partition.add_argument("--parts", type=int, required=True)
+    partition.add_argument("-o", "--out", type=Path, required=True)
+    partcheck = commands.add_parser("partition-check", help="reconstruct and check partition data")
+    partcheck.add_argument("source", type=Path)
+    partcheck.add_argument("out", type=Path)
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
@@ -73,6 +80,13 @@ def main(argv=None):
 
                 info = surface_prep.inspect(path)
             print(json.dumps(info, indent=2, allow_nan=False))
+            return 0
+        if args.command in ("partition", "partition-check"):
+            from .partition import check_partition, export_partition
+
+            report = (export_partition(args.source, args.out, args.parts)
+                      if args.command == "partition" else check_partition(args.source, args.out))
+            print(json.dumps(report, indent=2, allow_nan=False))
             return 0
         if args.command == "batch":
             from .batch import run_batch
