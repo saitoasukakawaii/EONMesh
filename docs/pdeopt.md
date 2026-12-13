@@ -19,10 +19,19 @@ hyperelastic、winslow、mmpde、tmop-tet4。目标能量方法尚未完成外�
 数值基准验收；tmop-tet4 是仿射 Tet4 目标矩阵模型而非完整高阶 TMOP。
 metric-graph、mmpde、tmop-tet4 接受三个正的对角度量；默认均为 1。
 对于 hyperelastic 或 tmop-tet4，可选 matrix_free: true。
-可设置 weight_power、poisson、timeout。协议 1 仅支持串行 Tet4，
+可设置 weight_power、poisson、timeout。协议 1 支持固定拓扑 Tet4，
 锁定全部外边界和流固界面，禁止改变拓扑。暂不接受混合单元或夹层
 内部解剖标签的几何更新。单独优化流体与固体后按原始节点 ID 合并。
 若同时使用 MMG，先执行 MMG，再执行 PDE 固定拓扑优化。
+
+MPI 工作台候选：在 meshopt 配方中设置 `"ranks": 2`，默认 1，可取 1–64 的整数。
+Linux/WSL 本地 MPI 环境中通过受信任的 `EONSIM_MPIEXEC`（默认 PATH 中的
+`mpiexec`）启动匹配的 `eonsim-meshopt`。每个域独立使用所请求的进程数，
+分区存放在该次调用的临时目录，不改变拓扑；不得超过域单元数。
+配方不允许执行任意命令或注入 MPI 参数。每个回执必须报告实际 rank 数，
+旧串行回执缺少该字段时只按 1 rank 验证。MPI 超时时终止本地进程组。
+本接口不是 Slurm 或跨机器任务调度器。新增并行工作台集成需通过最新固定
+EONSim 提交的真实 CI，不能将旧的独立 MPI CLI 测试当作本次验收。
 
 meshopt_before.vtu 存储 PDE 前的完整几何，meshopt.json 保存质量前后、
 后端身份、实际配置及两域回执，均纳入 bundle manifest。check 无需
@@ -39,4 +48,5 @@ meshopt_before.vtu 存储 PDE 前的完整几何，meshopt.json 保存质量前�
 
     EONSIM_MESHOPT=/absolute/path/to/eonsim-meshopt python -m unittest discover -s tests -p test_pdeopt.py -v
 
+同时设置 `EONSIM_MPIEXEC=/absolute/path/to/mpiexec` 以执行真实双 rank 网格包。
 未设置环境变量时，真实后端测试明确跳过，不将 mock 通过视为实算通过。
