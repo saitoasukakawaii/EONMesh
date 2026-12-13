@@ -419,12 +419,13 @@ def run(source,partition,checkpoint,case_path,executable,mpiexec,config,destinat
                     "selected_checkpoint":str(next_ck.relative_to(root)),
                     "selected_cells":selected_row["cells"],
                     "job_receipts":{k:_hash(folder/k/"job.json") for k in ["baseline",*rows]}}
+            if _state(mesh,part,ck,native)[2]!=state[2]:raise ValueError("accepted input changed during window")
+            if (_hash(case_path)!=plan["case_sha256"] or _hash(exe)!=plan["solver"]["sha256"] or
+                    _hash(mpi)!=plan["mpi"]["sha256"] or runtime_identity()!=plan["runtime"]):
+                raise ValueError("cycle runtime or case changed during window")
             if (folder/"window.json").exists():
                 if load_json(folder/"window.json")!=record:raise ValueError("completed window selection changed")
             else:_atomic(folder/"window.json",record)
-            if _state(mesh,part,ck,native)[2]!=state[2]:raise ValueError("accepted input changed during window")
-            if _hash(exe)!=plan["solver"]["sha256"] or _hash(mpi)!=plan["mpi"]["sha256"] or runtime_identity()!=plan["runtime"]:
-                raise ValueError("cycle runtime changed during window")
             windows.append(record);current=(target,target_part,next_ck)
             _atomic(root/"summary.json",{"format":1,"windows":windows,"reused_attempts":reused,
                 "new_attempts":executed,"finished":len(windows)==len(cfg["stop_steps"]),
