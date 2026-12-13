@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      EONSIM_REF: 756c15b19c969219fad259de79e06d0496654741
+      EONSIM_REF: 1637f58ff35c7b3f6144c20dfb7bd0d5c556cdd4
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
