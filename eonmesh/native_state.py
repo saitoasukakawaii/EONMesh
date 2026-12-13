@@ -237,6 +237,46 @@ def audit(source,partition,checkpoint,config):
     return read(source,partition,checkpoint,config)[2]
 
 
+def _prolong_fields(points,cells,regions,old_count,edges,fields):
+    """Prolong active FE fields only; canonical zero for new inactive slots.
+
+    A fluid-only edge may touch a shared node with nonzero solid velocity;
+    similarly a solid-only edge can touch a shared node carrying pressure.
+    Such inactive extension slots are not FE functions on that material.
+    Never change original nodes or active interpolants, including all
+    shared interface components and the algorithmic time histories.
+    """
+    nf=len(points)
+    if set(edges)!=set(range(old_count,nf)):raise ValueError("incomplete midpoint identities")
+    fluid=np.zeros(nf,dtype=bool);solid=np.zeros(nf,dtype=bool)
+    fluid[np.unique(cells[regions==10])]=True
+    solid[np.unique(cells[regions==20])]=True
+    new=np.arange(nf)>=old_count
+    result={};inactive={}
+    for k,v in fields.items():
+        w=np.empty((nf,v.shape[1]));w[:old_count]=v
+        for mid,(i,j) in edges.items():
+            if not 0<=i<old_count or not 0<=j<old_count:raise ValueError("invalid midpoint parent")
+            w[mid]=.5*v[i]+.5*v[j]
+        masks=[]
+        if k in ("physical","previous_physical"):
+            masks=[(new&~fluid,slice(0,7)),(new&~solid,slice(7,10))]
+        elif k in ("solid_displacement","previous_displacement","solid_acceleration"):
+            masks=[(new&~solid,slice(None))]
+        elif k in ("fluid_rate","mesh_velocity","mesh_acceleration"):
+            masks=[(new&~fluid,slice(None))]
+        else:raise ValueError("unknown neutral nodal field "+k)
+        changed=0;maximum=0.
+        for mask,slot in masks:
+            a=w[mask,slot]
+            changed+=int(np.count_nonzero(a))
+            if a.size:maximum=max(maximum,float(np.max(np.abs(a))))
+            w[mask,slot]=0.
+        if not np.isfinite(w).all():raise ValueError("nonfinite prolonged state")
+        result[k]=w;inactive[k]={"zeroed_nonzero_components":changed,"max_removed_absolute":maximum}
+    return result,inactive
+
+
 def transfer(source,derived,partition,checkpoint,config,destination):
     """Neutral target reference state, never a native solver restart file."""
     source=Path(source);derived=Path(derived);dest=Path(destination).absolute()
@@ -246,12 +286,7 @@ def transfer(source,derived,partition,checkpoint,config,destination):
     if receipt["source_manifest_sha256"]!=_hash(source/"manifest.json"):
         raise ValueError("source changed during state transfer")
     p,t,r,a,tags,_=old;q,c,s,b,btags,_=new
-    result={}
-    for k,v in fields.items():
-        w=np.empty((len(q),v.shape[1]));w[:len(p)]=v
-        for mid,(i,j) in edges.items():w[mid]=.5*v[i]+.5*v[j]
-        if not np.isfinite(w).all():raise ValueError("nonfinite prolonged state")
-        result[k]=w
+    result,inactive=_prolong_fields(q,c,s,len(p),edges,fields)
     # Check the active fluid/solid fields in their respective domains.
     reports={}
     for name in ("fluid","solid"):
@@ -277,7 +312,7 @@ def transfer(source,derived,partition,checkpoint,config,destination):
                 raise ValueError("neutral state readback mismatch")
         report={"format":1,"schema":"eonmesh.neutral-fsi-state","source":receipt,
                 "target_manifest_sha256":target,"transform_sha256":identity,
-                "target_points":len(q),"target_cells":len(c),"integrals":reports,
+                "target_points":len(q),"target_cells":len(c),"integrals":reports,"inactive_new_slots":inactive,
                 "state_sha256":_hash(path),"native_restart_compatible":False,
                 "scope":"nested reference physical/history state only; EONSim must reconstruct reduced layout and signature"}
         _write_json(stage/"state.json",report)
