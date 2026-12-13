@@ -46,7 +46,13 @@ def audit(source, directory):
             or type(tolerance) not in (int,float) or not 0<tolerance<=1e-4
             or type(threshold) not in (int,float) or not 0<=threshold<=1):
         raise ValueError("invalid benchmark qualification controls")
-    cfg=pdeopt.settings(report["settings"])
+    raw=dict(report["settings"])
+    if raw.get("method") not in ("metric-graph","mmpde","tmop-tet4"):
+        # Normalized settings include the implicit identity metric even when
+        # the input recipe is not allowed to specify a metric.
+        if raw.pop("metric",None)!=[1.,1.,1.]:
+            raise ValueError("invalid implicit benchmark metric")
+    cfg=pdeopt.settings(raw)
     if cfg!=report["settings"] or cfg["ranks"]!=1:
         raise ValueError("invalid canonical benchmark settings")
     expected=[(i+1,n) for i in range(repeats)
