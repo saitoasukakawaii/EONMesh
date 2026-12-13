@@ -45,3 +45,16 @@ jobs:
           eonmesh inspect "$GITHUB_WORKSPACE/examples/lumen.obj"
           eonmesh build "$GITHUB_WORKSPACE/examples/surface-fsi.json" -o surface-fsi
           eonmesh build "$GITHUB_WORKSPACE/examples/cad-fsi.json" -o cad-fsi
+      - name: Check installed GUI templates, hybrid elements and new mesh backends
+        if: matrix.package == '.[all]'
+        working-directory: ${{ runner.temp }}
+        run: |
+          python - <<'PY'
+          from eonmesh.viewer import PRESETS, EXAMPLES
+          for name in PRESETS.values():
+              assert (EXAMPLES / (name + ".json")).is_file(), name
+          PY
+          for case in netgen-fsi dissection hybrid branch-fsi mmg-fsi adaptive; do
+            eonmesh build "$GITHUB_WORKSPACE/examples/$case.json" -o "$case"
+            eonmesh check "$case"
+          done

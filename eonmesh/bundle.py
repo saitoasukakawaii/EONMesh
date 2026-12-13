@@ -12,7 +12,7 @@ import meshio
 import numpy as np
 
 from . import __version__
-from .config import load_json, recipe
+from .config import SCALES, load_json, recipe
 from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
 from .quality import analyze
 
@@ -305,6 +305,21 @@ def check(directory):
         audit = load_json(directory / "adaptation.json")
         if not _consistent(audit["after"], a.report) or audit["mode"] != cfg["adapt"]["mode"]:
             raise ValueError("inconsistent adaptation report")
+        settings = cfg["adapt"]
+        if audit["preserve_surface"] != settings.get("preserve_surface", True) or (
+            ("-nosurf" in audit["arguments"]) != audit["preserve_surface"]
+        ):
+            raise ValueError("adaptation boundary policy mismatch")
+        for k, v in a.report["regions"].items():
+            old = audit["before"]["regions"][k]["volume"]["sum"]
+            if not old > 0:
+                raise ValueError("invalid input volume")
+            change = v["volume"]["sum"] / old - 1
+            if (
+                abs(change) > settings.get("max_volume_change", 0.01) + 1e-12
+                or abs(audit["relative_volume_change"][k] - change) > 1e-12
+            ):
+                raise ValueError("inconsistent volume change")
     for name, metric in (("MeanRatio", a.mean_ratio), ("Volume_m3", a.volumes)):
         if not np.allclose(volume.cell_data[name][0], metric, rtol=1e-12, atol=0):
             raise ValueError(f"{name} is inconsistent with geometry")
@@ -319,6 +334,8 @@ def check(directory):
         raise ValueError("boundary VTU is inconsistent with tetrahedra")
     tags = surface.cell_data["BoundaryID"][0]
     domains = split(points, cells, regions, a, tags)
+    if lines is not None:
+        lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
     for domain in domains:
         _verify_msh(directory / (domain.name + ".msh"), domain)
     if ("solid.msh" in required) != (len(domains) == 2):

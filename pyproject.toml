@@ -18,14 +18,20 @@ vtp = ["eonmesh[surface]", "vtk>=9.2,<10"]
 centerline = ["scipy>=1.10", "scikit-image>=0.22", "vtk>=9.2,<10"]
 dissection = ["scipy>=1.10"]
 mmg = ["scipy>=1.10", "libigl>=2.6.3,<3", "pymmg==1.0.0; platform_system=='Linux' and platform_machine=='x86_64'"]
-gui = ["streamlit>=1.49,<2", "plotly>=5.20,<8"]
+gui = ["streamlit>=1.60,<2", "plotly>=5.20,<8"]
 all = ["eonmesh[netgen,cad,vtp,centerline,dissection,mmg,gui]"]
 
 [project.scripts]
 eonmesh = "eonmesh.cli:main"
 
 [tool.setuptools]
-packages = ["eonmesh"]
+packages = ["eonmesh","eonmesh.examples"]
+
+[tool.setuptools.package-dir]
+"eonmesh.examples" = "examples"
+
+[tool.setuptools.package-data]
+"eonmesh.examples" = ["*.json","*.obj","*.brep"]
 
 [tool.ruff]
 line-length = 100

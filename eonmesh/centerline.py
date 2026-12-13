@@ -22,6 +22,34 @@ class Lines:
 
         return self.target[cKDTree(self.points).query(points)[1]]
 
+    def validate(self, tags, config, scale):
+        ends = {int(t) for t in np.unique(tags) if is_outlet(t)}
+        if ends != set(self.outlet) or len(self.edges) + len(ends) != len(self.points):
+            raise ValueError("centerline branches do not cover all outlets")
+        if len(np.unique(self.edges)) != len(self.points):
+            raise ValueError("unused centerline points")
+        for tag in ends:
+            edges = self.edges[self.outlet == tag]
+            if (
+                not np.array_equal(edges[:-1, 1], edges[1:, 0])
+                or len(np.unique(edges)) != len(edges) + 1
+                or not np.array_equal(self.points[edges[0, 0]], self.points[0])
+            ):
+                raise ValueError("discontinuous centerline or inconsistent inlet")
+        step = scale * config["spacing"]
+        lengths = np.linalg.norm(
+            self.points[self.edges[:, 0]] - self.points[self.edges[:, 1]], axis=1
+        )
+        target = np.clip(
+            2 * self.radius / config["samples_per_diameter"],
+            config["min_size"] * scale,
+            config["max_size"] * scale,
+        )
+        if not np.allclose(lengths, step, rtol=1e-8, atol=0) or not np.allclose(
+            self.target, target, rtol=1e-12, atol=0
+        ):
+            raise ValueError("centerline grid or size field differs from recipe")
+
     def write(self, path):
         meshio.write_points_cells(
             path,

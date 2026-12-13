@@ -1,0 +1,76 @@
+import io
+import json
+import tempfile
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+from zipfile import ZipFile
+
+import numpy as np
+
+from eonmesh.bundle import check
+from eonmesh.viewer import EXAMPLES, PRESETS, _clip, _shell, figure, run
+
+
+class ViewerTests(unittest.TestCase):
+    def test_examples_available_and_file_handling(self):
+        for name in PRESETS.values():
+            self.assertTrue((EXAMPLES / (name + ".json")).is_file())
+        cfg = json.loads((EXAMPLES / "surface-fsi.json").read_text())
+        for path in ("../another.obj", "/tmp/x.stl", "other.ply", "C:\\x.stl"):
+            cfg["geometry"]["path"] = path
+            with self.assertRaises(ValueError):
+                run(json.dumps(cfg))
+
+    def test_mixed_view_and_archive(self):
+        result = run((EXAMPLES / "hybrid.json").read_text())
+        vertices, faces, regions = _shell(result["mesh"], 2, 0.5, "RegionID")
+        self.assertSetEqual(set(regions), {10, 20})
+        self.assertGreater(len(faces), 100)
+        self.assertLess(faces.max(), len(vertices))
+        self.assertEqual(len(faces), len(np.unique(np.sort(faces, axis=1), axis=0)))
+        with tempfile.TemporaryDirectory() as tmp, ZipFile(io.BytesIO(result["zip"])) as z:
+            self.assertIsNone(z.testzip())
+            z.extractall(tmp)
+            self.assertEqual(check(tmp), result["summary"])
+        if find_spec("vtkmodules"):
+            xyz, tris, labels = _clip(result["zip"], 2, 0.5, "RegionID")
+            self.assertSetEqual(set(labels), {10, 20})
+            self.assertAlmostEqual(float(xyz[tris, 2].max()), 0, places=10)
+            self.assertEqual(len(tris), len(labels))
+        if find_spec("plotly"):
+            for f in ("RegionID", "BoundaryID", "MinJacobian_m3"):
+                self.assertGreater(len(figure(result, f).data), 1)
+
+    @unittest.skipUnless(
+        find_spec("scipy") and find_spec("vtkmodules"), "install dissection and vtk"
+    )
+    def test_plane_through_flap_and_both_tears(self):
+        data = run((EXAMPLES / "dissection.json").read_text())
+        points, faces, labels = _clip(data["zip"], 2, 0.5, "AnatomyID")
+        xyz = points[faces] * 1000
+        plane = (np.abs(xyz[:, :, 2]) < 1.0e-10).all(axis=1)
+        a, b, c = xyz.transpose(1, 0, 2)
+        area = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+        self.assertAlmostEqual(area[plane].sum(), 80 * 23, delta=0.003)
+        self.assertAlmostEqual(area[plane & (labels == 5)].sum(), 8 + 6, delta=0.003)
+
+    @unittest.skipUnless(find_spec("streamlit") and find_spec("plotly"), "install eonmesh[gui]")
+    def test_application(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_file(
+            str(Path(__file__).resolve().parents[1] / "eonmesh/gui.py"), default_timeout=60
+        ).run()
+        self.assertFalse(list(app.exception) + list(app.error))
+        self.assertEqual(len(app.get("plotly_chart")), 1)
+        self.assertEqual(app.metric[1].value, "49,920")
+        app.sidebar.selectbox[0].select("直管 · CFD").run()
+        self.assertFalse(app.metric)
+        app.sidebar.button[1].click().run()
+        self.assertFalse(list(app.exception) + list(app.error))
+        self.assertEqual(app.metric[1].value, "12,600")
+        app.sidebar.text_area[0].set_value("{").run()
+        app.sidebar.button[1].click().run()
+        self.assertTrue(app.error)
+        self.assertFalse(app.metric)

@@ -22,8 +22,35 @@ def main(argv=None):
     generate.add_argument("-o", "--out", type=Path, required=True, help="new output directory")
     verify = commands.add_parser("check", help="recheck a generated bundle")
     verify.add_argument("out", type=Path)
+    gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
+    gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
     try:
+        if args.command == "gui":
+            import subprocess
+            from importlib.util import find_spec
+
+            if not find_spec("streamlit") or not find_spec("plotly"):
+                raise ValueError("install eonmesh[gui] or eonmesh[all] for the workbench")
+            if not 1 <= args.port <= 65535:
+                raise ValueError("port must be in [1,65535]")
+            print(f"EONMesh http://127.0.0.1:{args.port}", flush=True)
+            return subprocess.call(
+                [
+                    sys.executable,
+                    "-m",
+                    "streamlit",
+                    "run",
+                    str(Path(__file__).with_name("gui.py")),
+                    "--server.address=127.0.0.1",
+                    f"--server.port={args.port}",
+                    "--server.headless=true",
+                    "--browser.gatherUsageStats=false",
+                    "--server.fileWatcherType=none",
+                    "--theme.base=light",
+                    "--theme.primaryColor=#117aa1",
+                ]
+            )
         if args.command == "inspect":
             path = args.path.resolve(strict=True)
             if path.suffix.lower() in (".step", ".stp", ".brep"):
