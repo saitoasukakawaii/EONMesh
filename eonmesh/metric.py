@@ -1,0 +1,81 @@
+"""SPD physical mesh metrics in inverse squared recipe units, for MMG Medit files."""
+import numpy as np
+
+from .config import keys, number
+
+
+def _spd(m):
+    if not np.isfinite(m).all() or not np.array_equal(m, np.swapaxes(m, -1, -2)):
+        raise ValueError("metric must be finite and symmetric")
+    values = np.linalg.eigvalsh(m)
+    if np.any(values <= 0) or np.any(values[..., -1] / values[..., 0] > 1e6):
+        raise ValueError("metric must be positive definite with condition number <= 1e6")
+    return values
+
+
+def field(points, config, scale, lines=None):
+    mode = config["mode"]
+    if mode == "anisotropic":
+        raw = config.get("metric")
+        if not isinstance(raw, list) or len(raw) != 3 or any(
+                not isinstance(row, list) or len(row) != 3 for row in raw):
+            raise ValueError("anisotropic metric requires a 3 by 3 matrix")
+        m = np.array([[number(x, "metric coefficient", positive=False) for x in row] for row in raw])
+        _spd(m)
+        return np.broadcast_to(m, (len(points), 3, 3)).copy()
+    if mode != "anisotropic-centerline" or lines is None:
+        raise ValueError("anisotropic-centerline requires extracted centerlines")
+    ratio = number(config.get("axial_ratio"), "axial_ratio")
+    if not .1 <= ratio <= 10:
+        raise ValueError("axial_ratio must be in [0.1,10]")
+    from scipy.spatial import cKDTree
+
+    p, q = lines.points[lines.edges.T]
+    vectors = q - p
+    norm = np.linalg.norm(vectors, axis=1)
+    if not np.isfinite(norm).all() or np.any(norm <= 0):
+        raise ValueError("degenerate centerline edge")
+    ids = cKDTree((p + q) * .5).query(points)[1]
+    t = vectors[ids] / norm[ids, None]
+    h = lines.target[lines.edges[ids]].mean(axis=1) / scale
+    m = (np.eye(3)[None, :, :] + (ratio**-2 - 1) * t[:, :, None] * t[:, None, :])
+    m /= h[:, None, None] ** 2
+    # Symmetrize exactly to avoid round-off-induced asymmetry.
+    m = (m + m.transpose(0, 2, 1)) * .5
+    _spd(m)
+    return m
+
+
+def file_values(m):
+    """Medit symmetric tensor file order (not the MMG C API order)."""
+    _spd(m)
+    return m[:, (0, 1, 1, 2, 2, 2), (0, 0, 1, 0, 1, 2)]
+
+
+def stats(m):
+    eigen = _spd(m)
+    return {"eigenvalue_range_recipe_units_minus2": [float(eigen.min()), float(eigen.max())],
+            "principal_size_range_recipe_units": [float(1 / np.sqrt(eigen.max())),
+                                                   float(1 / np.sqrt(eigen.min()))]}
+
+
+def write_snapshot(path, points, config, scale, lines):
+    import meshio
+
+    m = field(points, config, scale, lines)
+    meshio.write_points_cells(path, points, [("vertex", np.arange(len(points))[:, None])],
+                              point_data={"Metric_recipe_units_minus2": m.reshape(-1, 9)})
+
+
+def verify_snapshot(path, config, scale, lines, recorded, expected_points=None):
+    from .bundle import _read, _consistent
+
+    mesh = _read(path)
+    if ([b.type for b in mesh.cells] != ["vertex"] or
+            not np.array_equal(mesh.cells[0].data.ravel(), np.arange(len(mesh.points))) or
+            (expected_points is not None and not np.array_equal(mesh.points, expected_points))):
+        raise ValueError("invalid anisotropic metric snapshot points")
+    m = field(mesh.points, config, scale, lines)
+    if (not np.allclose(mesh.point_data["Metric_recipe_units_minus2"], m.reshape(-1, 9),
+                       rtol=1e-12, atol=0) or not _consistent(recorded, stats(m))):
+        raise ValueError("anisotropic metric snapshot disagrees with requested field")

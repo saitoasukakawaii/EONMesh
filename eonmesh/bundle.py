@@ -147,6 +147,10 @@ def _stage(directory, cfg, source, scale, threshold):
         from .adapt import remesh
 
         before_adaptation = (points, cells, regions, a, tags)
+        if cfg["adapt"]["mode"] in ("anisotropic", "anisotropic-centerline"):
+            from .metric import write_snapshot
+
+            write_snapshot(directory / "adaptation_metric.vtu", points, cfg["adapt"], scale, lines)
         points, cells, regions, a, tags, audit = remesh(
             points, cells, regions, a, tags, cfg["adapt"], scale, lines
         )
@@ -298,6 +302,8 @@ def check(directory):
         required.add("centerline.vtu")
     if "adapt" in cfg:
         required.add("adaptation.json")
+        if cfg["adapt"]["mode"] in ("anisotropic", "anisotropic-centerline"):
+            required.add("adaptation_metric.vtu")
         if "quality_guard" in cfg["adapt"]:
             from .adapt_guard import FILES
 
@@ -350,6 +356,16 @@ def check(directory):
                 prior = _read(directory / "meshopt_before.vtu")
                 selected = (prior.points, cells, regions, None, selected[4])
             verify(directory, audit, settings, selected, SCALES[cfg["units"]])
+        if settings["mode"] in ("anisotropic", "anisotropic-centerline"):
+            from .metric import verify_snapshot
+
+            input_points = None
+            if "quality_guard" in settings:
+                from .adapt_guard import read_snapshot, FILES
+
+                input_points = read_snapshot(directory / FILES[0])[0]
+            verify_snapshot(directory / "adaptation_metric.vtu", settings, SCALES[cfg["units"]],
+                            lines, audit["metric"], input_points)
         if audit["preserve_surface"] != settings.get("preserve_surface", True) or (
             ("-nosurf" in audit["arguments"]) != audit["preserve_surface"]
         ):

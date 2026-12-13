@@ -78,7 +78,7 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
     keys(
         config,
         ("mode",),
-        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change", "quality_guard"),
+        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change", "quality_guard", "metric", "axial_ratio"),
     )
     if "quality_guard" in config:
         from .adapt_guard import settings
@@ -101,7 +101,16 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
         args += ["-hausd", str(number(config["hausdorff"], "hausdorff"))]
     if "size" in config and mode != "uniform":
         raise ValueError("only uniform mode accepts size")
-    if mode == "centerline" and lines is not None:
+    if ("metric" in config and mode != "anisotropic" or
+            "axial_ratio" in config and mode != "anisotropic-centerline"):
+        raise ValueError("metric or axial_ratio specified for wrong adaptation mode")
+    metric = None
+    if mode in ("anisotropic", "anisotropic-centerline"):
+        from .metric import field, file_values
+
+        metric = field(points, config, scale, lines)
+        sizes = file_values(metric)
+    elif mode == "centerline" and lines is not None:
         sizes = lines.sample(points) / scale
     elif mode == "uniform":
         sizes = np.full(len(points), number(config.get("size"), "size"))
@@ -109,7 +118,7 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
         sizes = None
         args += ["-optim"]
     else:
-        raise ValueError("expected uniform, optimize or centerline mode with centerline settings")
+        raise ValueError("expected uniform, optimize, centerline, anisotropic or anisotropic-centerline mode")
     with TemporaryDirectory(prefix="eonmesh-mmg-") as folder:
         root = Path(folder)
         meshio.write_points_cells(
@@ -121,7 +130,7 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
         if sizes is not None:
             with (root / "metric.sol").open("w", encoding="ascii") as out:
                 out.write(
-                    f"MeshVersionFormatted 2\nDimension 3\nSolAtVertices\n{len(sizes)}\n1 1\n"
+                    f"MeshVersionFormatted 2\nDimension 3\nSolAtVertices\n{len(sizes)}\n1 {3 if metric is not None else 1}\n"
                 )
                 np.savetxt(out, sizes, fmt="%.17g")
                 out.write("End\n")
@@ -166,4 +175,8 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
         "after": result.report,
         "relative_volume_change": delta,
     }
+    if metric is not None:
+        from .metric import stats
+
+        audit["metric"] = stats(metric)
     return q, tets, region, result, labels, audit
