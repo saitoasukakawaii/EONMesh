@@ -84,6 +84,15 @@ def verify(directory, audit, config, selected, scale):
     from .bundle import _consistent
 
     before, candidate = [read_snapshot(directory / f) for f in FILES]
+    domain = config.get("domain","all")
+    if domain not in ("all","fluid") or audit.get("domain","all") != domain:
+        raise ValueError("adaptation domain receipt mismatch")
+    if domain == "fluid":
+        from .adapt_domain import verify_solid
+
+        if config.get("preserve_surface",True) is not True:
+            raise ValueError("fluid-only adaptation requires a fixed surface")
+        verify_solid(before,candidate)
     policy = settings(config["quality_guard"])
     failures = violations(before[3].report, candidate[3].report, policy)
     if failures and policy["on_degradation"] == "reject":

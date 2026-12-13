@@ -1,0 +1,52 @@
+name: Quality and reuse evidence
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/**'
+      - 'examples/branch-normal-sweep.json'
+      - 'tests/verify_quality_resume.py'
+      - '.github/workflows/quality-resume.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: quality-resume-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  actual-candidates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install actual mesher dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libglu1-mesa
+          python -m pip install '.[all]'
+      - name: Execute branch and fluid-only MMG candidates and prove cache reuse
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          python tests/verify_quality_resume.py evidence/quality | tee evidence/quality.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-and-reuse-evidence
+          path: |
+            evidence/quality.log
+            evidence/quality/summary.json
+            evidence/quality/hotspots.json
+            evidence/quality/*-spec.json
+            evidence/quality/*/batch.json
+            evidence/quality/adapt/*/adaptation.json
+          if-no-files-found: warn

@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "strict_topology": true,
+  "reference": "baseline",
+  "max_volume_change": 0.03,
+  "max_patch_area_change": 0.05,
+  "cases": [
+    {
+      "name": "baseline",
+      "recipe": "branch-fsi.json"
+    },
+    {
+      "name": "tetgen-angle",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 5
+      }
+    },
+    {
+      "name": "tetgen-angle-fine",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "max_volume": 0.025,
+        "min_ratio": 1.6,
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 5
+      }
+    },
+    {
+      "name": "netgen-angle-0",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.35,
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 0
+      }
+    },
+    {
+      "name": "netgen-angle-2",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.35,
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 2
+      }
+    },
+    {
+      "name": "netgen-angle-5",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.35,
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 5
+      }
+    },
+    {
+      "name": "netgen-angle-10",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.35,
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 10
+      }
+    }
+  ]
+}

@@ -94,3 +94,15 @@ The pinned EONSim integration workflow also builds a narrow native reader agains
 - `eonmesh batch examples/branch-closure.json -o out/branch-closure`：对同一分叉几何进行实际质量筛选。
 - `python tests/benchmark_large_mesh.py --grid 56 --parts 8`：独立 Linux 进程内 1,053,696 个 Tet4 的生成、质量、拓扑与分区布局耗时和峰值内存；不包含求解或磁盘 I/O。
 - Mesh closure evidence CI 在固定 EONMedImage 提交上检查实际共形五标签输出、空间壁厚和 MMG 度量；在固定 EONSim-new main 提交上运行制造解 CFD 和短时非零弹性 FSI（1/2 rank）。生成实际验收报告，不以 CI 配置本身作为验证结果。合成几何，不涉及真实患者数据。
+
+### 质量诊断与已验证网格复用
+
+- [固定边界质量热点、角度加权壁面法向及度量空间诊断](docs/quality-diagnostics.md)
+- [仅流体域 MMG 自适应与固体网格不可变验收](docs/fluid-only-adaptation.md)
+- [本地批处理断点恢复、逐算例缓存与校验](docs/cache.md)
+
+```bash
+eonmesh batch examples/branch-normal-sweep.json -o out/normals --cache local-cache
+eonmesh hotspots out/normals/baseline --threshold 0.15
+eonmesh metric-check out/anisotropic
+```
