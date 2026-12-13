@@ -5,6 +5,7 @@ on:
       - 'eonmesh/**'
       - 'tests/verify_adaptive_solver.py'
       - 'tests/verify_mesh_next.py'
+      - 'tests/verify_mpi_refine.py'
       - '.github/workflows/adaptive-next.yml'
   workflow_dispatch:
 permissions:
@@ -30,14 +31,20 @@ jobs:
       - name: Install real meshers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libglu1-mesa
-          python -m pip install '.[all]'
+          sudo apt-get install -y libglu1-mesa openmpi-bin libopenmpi-dev
+          python -m pip install '.[all]' mpi4py
       - name: Actual Pareto, cavity operations and concurrent rank output
         shell: bash
         run: |
           set -eo pipefail
           mkdir -p evidence
           python tests/verify_mesh_next.py evidence/geometry | tee evidence/geometry.log
+      - name: Actual two-rank coordinated refinement and serial equality
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          python tests/verify_mpi_refine.py "$(command -v mpiexec)" evidence/mpi | tee evidence/mpi.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -48,6 +55,9 @@ jobs:
             evidence/geometry/pareto/batch.json
             evidence/geometry/flips/transform.json
             evidence/geometry/rank-files/partition.json
+            evidence/mpi.log
+            evidence/mpi/mpi-summary.json
+            evidence/mpi/parallel/transform.json
           if-no-files-found: warn
   physical:
     runs-on: ubuntu-24.04

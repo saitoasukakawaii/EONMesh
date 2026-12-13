@@ -99,13 +99,18 @@ def _replay(old,p,t,r,method,history,config,marked):
         owner=partition_cells(x,c,config["parts"])
         protected={tuple(sorted(e)) for f in a.faces.tolist() for e in combinations(f,2)}
         replacements={}
+        edges={tuple(step["edge"]):[] for step in history}
+        for ci,cell in enumerate(c.tolist()):
+            for edge in combinations(sorted(cell),2):
+                if edge in edges:edges[edge].append(ci)
+        marked_set=set(marked)
         for i,step in enumerate(history):
             edge=tuple(step["edge"]);mid=step["midpoint"]
             if len(edge)!=2 or not 0<=edge[0]<edge[1]<len(x) or edge in protected or mid!=len(x)+i:
                 raise ValueError("invalid protected refinement edge")
-            ids=np.flatnonzero(np.isin(c,edge).sum(axis=1)==2).tolist()
+            ids=edges[edge]
             if (not ids or ids!=step["cells"] or set(ids)&replacements.keys()
-                    or not set(ids)&set(marked) or len(set(reg[ids]))!=1
+                    or not set(ids)&marked_set or len(set(reg[ids]))!=1
                     or step["owner_partitions"]!=sorted(set(int(v) for v in owner[ids]))
                     or not np.array_equal(p[mid],(x[edge[0]]+x[edge[1]])*.5)):
                 raise ValueError("refinement history does not cover complete edge star")
@@ -123,7 +128,7 @@ def _replay(old,p,t,r,method,history,config,marked):
             raise ValueError("refinement history differs from final mesh")
 
 
-def transform(source,destination,method,config,marked=None):
+def transform(source,destination,method,config,marked=None,*,evaluator=None):
     source=Path(source);dest=Path(destination).absolute()
     if dest.exists() or dest.is_symlink():raise FileExistsError(dest)
     old=_input(source);p,t,r,a,tags,_=old
@@ -139,7 +144,7 @@ def transform(source,destination,method,config,marked=None):
         marked=np.asarray(marked["marked_cell_ids"])
         if marked.dtype.kind not in "iu":raise ValueError("invalid one-based marked cell IDs")
         marked=(marked-1).tolist()
-        p,t,r,history=refine(p,t,r,np.asarray(marked),cfg)
+        p,t,r,history=refine(p,t,r,np.asarray(marked),cfg,evaluator=evaluator)
     else:raise ValueError("unknown transform method")
     q,newtags=_verify_geometry(old,p,t,r,method,cfg["min_quality"])
     _replay(old,p,t,r,method,history,cfg,marked)

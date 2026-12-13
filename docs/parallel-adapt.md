@@ -39,3 +39,18 @@ replays selected cavity operations against the original cells without
 rerunning the meshing or candidate search. The explicit tet_mesh import
 format is zero-based NPZ format=1, points in recipe units, cells,
 regions (10/20), exterior_faces and exterior_tags.
+
+## Transitional MPI evaluation
+
+```bash
+mpiexec -n 4 python -m eonmesh.mpi_refine source --marking marks.json --settings refine.json -o derived
+``
+
+Install mpi4py matching the MPI runtime. Rank zero selects complete edge
+stars, then scatters compact local geometry tasks to workers and gathers
+ordered decisions. The normal transform checker replays the accepted
+operations and publishes one global conforming result. The new CI compares
+actual two-rank output with serial connectivity and labels exactly. No rank
+writes a partial shared mesh. The global source, candidate selection and
+publication still reside on rank zero; this is not a fully distributed
+mesh generator, dynamic load balancer, or MPI-IO implementation.

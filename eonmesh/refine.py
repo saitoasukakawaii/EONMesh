@@ -33,7 +33,21 @@ def _children(cells,edge,mid):
     return np.stack((a,b),axis=1).reshape(-1,4)
 
 
-def refine(points,cells,regions,marked,config):
+def evaluate_star(task):
+    """Pure local task, suitable for a thread or a remote MPI worker."""
+    edge,ids,xyz,local,local_edge,middle,parent_volumes,floor=task
+    children=_children(local,local_edge,len(xyz))
+    try:
+        volumes,quality=_metrics(np.vstack((xyz,middle)),children)
+    except ValueError:
+        return None
+    if quality.min()<floor or not np.allclose(volumes.reshape(-1,2).sum(axis=1),
+                                parent_volumes,rtol=1e-12,atol=0):
+        return None
+    return edge,ids,middle
+
+
+def refine(points,cells,regions,marked,config,*,evaluator=None):
     p=settings(config);a=analyze(points,cells,regions)
     if len(cells)>1000000:
         raise ValueError("edge-star reference algorithm limited to one million input cells")
@@ -68,31 +82,21 @@ def refine(points,cells,regions,marked,config):
         if len(stars)>=p["max_edges"]:break
 
     existing_points=set(map(tuple,points))
-
-    def evaluate(star):
-        edge,ids=star
+    tasks=[]
+    for edge,ids in stars:
         local_ids,inv=np.unique(cells[ids].ravel(),return_inverse=True)
-        xyz=points[local_ids]
-        local=inv.reshape(-1,4)
         local_edge=tuple(int(np.searchsorted(local_ids,i)) for i in edge)
         middle=(points[edge[0]]+points[edge[1]])*.5
-        if tuple(middle) in existing_points:
-            return None
-        children=_children(local,local_edge,len(local_ids))
-        try:
-            volumes,quality=_metrics(np.vstack((xyz,middle)),children)
-        except ValueError:
-            return None
-        if quality.min()<p["min_quality"] or not np.allclose(volumes.reshape(-1,2).sum(axis=1),
-                                    a.volumes[ids],rtol=1e-12,atol=0):
-            return None
-        return edge,ids,middle
-
-    if p["workers"]==1:
-        good=list(map(evaluate,stars))
+        if tuple(middle) in existing_points:continue
+        tasks.append((edge,ids,points[local_ids],inv.reshape(-1,4),local_edge,
+                      middle,a.volumes[ids],p["min_quality"]))
+    if evaluator is not None:
+        good=evaluator(tasks)
+    elif p["workers"]==1:
+        good=list(map(evaluate_star,tasks))
     else:
         with ThreadPoolExecutor(max_workers=p["workers"]) as pool:
-            good=list(pool.map(evaluate,stars))
+            good=list(pool.map(evaluate_star,tasks))
     good=[x for x in good if x is not None]
     new_points=[points];replacements={};history=[]
     for edge,ids,midpoint in good:
