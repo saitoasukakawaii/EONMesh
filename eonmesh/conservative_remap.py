@@ -30,8 +30,8 @@ def _planes(t):
     return a/lengths[:,None], b/lengths
 
 
-def _intersection_hull(left, right):
-    """Common normalized convex hull of two tetrahedra, or None."""
+def _intersection_geometry(left, right):
+    """Normalized convex overlap geometry and physical volume, or None."""
     from scipy.spatial import ConvexHull, QhullError
 
     x,y = (np.asarray(v,dtype=float) for v in (left,right))
@@ -76,35 +76,34 @@ def _intersection_hull(left, right):
     volume=float(hull.volume*scale**3)
     if not np.isfinite(volume) or volume<=0:
         raise ValueError("unrepresentable tetrahedron intersection volume")
-    return vertices,hull,lo,scale
+    return a,b,vertices,hull.simplices,scale,volume
 
 
-
-def intersection_volume(left,right):
+def intersection_volume(left, right):
     """Volume of two positive tetrahedra (zero for disjoint/touching cells)."""
-    value=_intersection_hull(left,right)
-    if value is None:return 0.
-    _,hull,_,scale=value
-    return float(hull.volume*scale**3)
+    overlap=_intersection_geometry(left,right)
+    return 0. if overlap is None else overlap[-1]
 
 
 def intersection_subtetrahedra(left,right):
     """Positive-volume common-refinement pieces in pair-normalized coordinates.
 
-    Return pieces, physical volumes, origin and scale. Keep the same robust
-    halfspace, conditioning and hull calculation as intersection_volume.
+    Reuse the MOPT-33 geometry and hull; return pieces, physical volumes,
+    origin and scale for the independent reference projection.
     """
-    value=_intersection_hull(left,right)
-    if value is None:return np.empty((0,4,3)),np.empty(0),None,None
-    vertices,hull,lo,scale=value
+    g=_intersection_geometry(left,right)
+    if g is None:
+        return np.empty((0,4,3)),np.empty(0),None,None
+    _,_,vertices,faces,scale,volume=g
+    origin=np.minimum(np.asarray(left,dtype=float).min(axis=0),
+                      np.asarray(right,dtype=float).min(axis=0))
     center=vertices.mean(axis=0)
-    pieces=np.concatenate((np.broadcast_to(center,(len(hull.simplices),1,3)),
-                           vertices[hull.simplices]),axis=1)
+    pieces=np.concatenate((np.broadcast_to(center,(len(faces),1,3)),vertices[faces]),axis=1)
     volumes=np.abs(np.linalg.det(pieces[:,1:]-pieces[:,:1]))/6*scale**3
-    if not np.isfinite(volumes).all() or not np.isclose(volumes.sum(),hull.volume*scale**3,rtol=2e-10,atol=0):
+    if not np.isfinite(volumes).all() or not np.isclose(volumes.sum(),volume,rtol=2e-10,atol=0):
         raise ValueError("intersection hull subdivision volume differs")
     good=volumes>0
-    return pieces[good],volumes[good],lo,scale
+    return pieces[good],volumes[good],origin,scale
 
 
 class _AabbTree:
