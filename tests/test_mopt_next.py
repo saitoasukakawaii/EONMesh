@@ -45,7 +45,7 @@ class MixedRelocation(unittest.TestCase):
         z,_=mixed_relocate.relocate(x,t,w,tr,wr)
         np.testing.assert_array_equal(z[14],x[14])
         with self.assertRaises(ValueError):
-            mixed_relocate.relocate(x,t,w[:,::-1],tr,wr)
+            mixed_relocate.relocate(x,t,w[:,[0,2,1,3,5,4]],tr,wr)
 
 
 class ConservativeTransfer(unittest.TestCase):
