@@ -67,7 +67,7 @@ def _directions(points, wall, nodes, planes, iterations, weighting="area"):
 
 
 def _extrude(points, tets, faces, tags, thickness, layers, smoothing_iterations=0, growth=1,
-             normal_weighting="area"):
+             normal_weighting="area", reference=None):
     """Use one global diagonal rule for the triangular prisms on the lumen wall."""
     from .quality import analyze
 
@@ -105,7 +105,13 @@ def _extrude(points, tets, faces, tags, thickness, layers, smoothing_iterations=
             for u, v in ((a, b), (b, c), (c, a)):
                 edge_tags[min(u, v), max(u, v)].append(int(tag))
 
-    direction = _directions(points, wall, nodes, planes, smoothing_iterations, normal_weighting)
+    if reference is None:
+        direction = _directions(points, wall, nodes, planes, smoothing_iterations, normal_weighting)
+    else:
+        from .wall_reference import reference_directions
+
+        direction = reference_directions(reference, points, nodes, planes,
+                                         smoothing_iterations, normal_weighting)
     distances = thickness_values(thickness, points[nodes])
     spacing = fractions(layers, growth)
     shells = []
@@ -209,7 +215,10 @@ def generate(config, scale, path):
         settings(config["boundary_layer"])
     wall = config.get("wall")
     if "wall" in config:
-        keys(wall, ("thickness", "layers"), ("smoothing_iterations", "growth", "normal_weighting"))
+        keys(wall, ("thickness", "layers"), ("smoothing_iterations", "growth", "normal_weighting", "normal_source"))
+        normal_source = wall.get("normal_source", "mesher")
+        if normal_source not in ("mesher", "reference"):
+            raise ValueError("wall.normal_source must be mesher or reference")
         weighting = wall.get("normal_weighting", "area")
         if weighting not in ("area", "angle"):
             raise ValueError("wall.normal_weighting must be area or angle")
@@ -243,7 +252,8 @@ def generate(config, scale, path):
     _validate_fill(expected, expected_volume, xyz, cells, exterior, markers)
     if wall is not None:
         xyz, cells, regions, boundary = _extrude(
-            xyz, cells, exterior, markers, thickness, layers, smoothing, growth, weighting
+            xyz, cells, exterior, markers, thickness, layers, smoothing, growth, weighting,
+            (points, faces, tags) if normal_source == "reference" else None
         )
     else:
         regions = np.full(len(cells), FLUID)

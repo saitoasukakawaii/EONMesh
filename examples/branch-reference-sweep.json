@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "strict_topology": true,
+  "reference": "reference-tetgen",
+  "max_volume_change": 0.03,
+  "max_patch_area_change": 0.05,
+  "cases": [
+    {
+      "name": "reference-tetgen",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "wall_normal_source": "reference",
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 0
+      }
+    },
+    {
+      "name": "reference-tetgen-fine",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "max_volume": 0.025,
+        "min_ratio": 1.6,
+        "wall_normal_source": "reference",
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 0
+      }
+    },
+    {
+      "name": "netgen-ref-35-0",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.35,
+        "wall_normal_source": "reference",
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 0
+      }
+    },
+    {
+      "name": "netgen-ref-50-0",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.5,
+        "wall_normal_source": "reference",
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 0
+      }
+    },
+    {
+      "name": "netgen-ref-35-2",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.35,
+        "wall_normal_source": "reference",
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 2
+      }
+    },
+    {
+      "name": "netgen-ref-50-2",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.5,
+        "wall_normal_source": "reference",
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 2
+      }
+    },
+    {
+      "name": "netgen-ref-35-5",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.35,
+        "wall_normal_source": "reference",
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 5
+      }
+    },
+    {
+      "name": "netgen-ref-50-5",
+      "recipe": "branch-fsi.json",
+      "meshing": {
+        "backend": "netgen",
+        "size": 0.5,
+        "wall_normal_source": "reference",
+        "wall_normal_weighting": "angle",
+        "wall_smoothing_iterations": 5
+      }
+    }
+  ]
+}
