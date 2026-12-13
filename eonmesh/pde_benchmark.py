@@ -1,5 +1,6 @@
 """Opt-in end-to-end MPI mesh optimization benchmark (not a FSI benchmark)."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import math
@@ -29,14 +30,35 @@ def _work(receipt):
         for name, domain in sorted(receipt["domains"].items())}
 
 
-def _summarize(rows, ranks, repeats, tolerance):
+def _coordinate_envelope(lower, upper, candidate, scale):
+    """Update coordinate extrema; the L-infinity pairwise spread is exact."""
+    np.minimum(lower, candidate, out=lower)
+    np.maximum(upper, candidate, out=upper)
+    return float(np.max(upper - lower) / scale)
+
+
+def _summarize(rows, ranks, repeats, tolerance, *, pairwise_spread):
+    if Counter(row["ranks"] for row in rows) != Counter({rank: repeats for rank in ranks}):
+        raise ValueError("incomplete or unexpected rank samples")
+    if not math.isfinite(pairwise_spread) or pairwise_spread < 0:
+        raise ValueError("invalid pairwise coordinate spread")
+    for row in rows:
+        for field in ("relative_motion", "relative_difference"):
+            if not math.isfinite(row[field]) or row[field] < 0:
+                raise ValueError("invalid coordinate diagnostic")
     reasons = set()
+    if len(ranks) < 2:
+        reasons.add("no_parallel_comparison")
     if repeats < 2:
         reasons.add("fewer_than_two_samples")
     if any(row["relative_motion"] <= tolerance for row in rows):
         reasons.add("no_resolved_mesh_motion")
-    if any(row["relative_difference"] > tolerance for row in rows):
+    if pairwise_spread > tolerance or any(
+            row["relative_difference"] > tolerance for row in rows):
         reasons.add("different_coordinates")
+    if any(domain["status"] == "quality_stalled"
+           for row in rows for domain in row["work"].values()):
+        reasons.add("quality_stalled")
     if any(row["work"] != rows[0]["work"] for row in rows):
         reasons.add("different_work_counters_or_status")
     if len({row["receipt"]["backend_sha256"] for row in rows}) != 1:
@@ -50,6 +72,7 @@ def _summarize(rows, ranks, repeats, tolerance):
         "comparable": not reasons,
         "diagnostic_reasons": sorted(reasons),
         "median_seconds": medians,
+        "max_pairwise_relative_difference": pairwise_spread,
         "speedup": ({key: medians["1"]/value for key, value in medians.items()}
                     if not reasons else None),
     }
@@ -90,6 +113,8 @@ def benchmark(source, cfg, ranks, repeats, out, *, tolerance=1e-8, threshold=0.)
         raise ValueError("invalid source coordinate extent")
     rows = []
     reference = None
+    lower = upper = None
+    pairwise_spread = 0.
     for repeat in range(repeats):
         # Alternating order reduces deterministic first/last-position bias.
         for rank in (ranks if repeat % 2 == 0 else reversed(ranks)):
@@ -104,13 +129,15 @@ def benchmark(source, cfg, ranks, repeats, out, *, tolerance=1e-8, threshold=0.)
                 raise ValueError("optimizer mutated source geometry or topology")
             if candidate.shape != original.shape or not np.isfinite(candidate).all():
                 raise ValueError("invalid candidate coordinates")
-            if receipt["settings"]["ranks"] != rank:
-                raise ValueError("backend receipt rank mismatch")
+            if receipt["settings"] != dict(normalized, ranks=rank):
+                raise ValueError("backend receipt settings mismatch")
             # Outside timed region: independently recompute acceptance.
             _, verified = pdeopt.verify_geometry(
                 original, candidate, cells, regions, normalized, threshold)
             if reference is None:
                 reference = candidate.copy()
+                lower, upper = candidate.copy(), candidate.copy()
+            pairwise_spread = _coordinate_envelope(lower, upper, candidate, scale)
             motion = float(np.max(np.abs(candidate-original))/scale)
             delta = float(np.max(np.abs(candidate-reference))/scale)
             rows.append({
@@ -135,7 +162,8 @@ def benchmark(source, cfg, ranks, repeats, out, *, tolerance=1e-8, threshold=0.)
                  "thread_environment": {key: os.environ.get(key) for key in
                                         ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                                          "MKL_NUM_THREADS")}},
-        "samples": rows, **_summarize(rows, ranks, repeats, tolerance),
+        "samples": rows, **_summarize(rows, ranks, repeats, tolerance,
+                                      pairwise_spread=pairwise_spread),
     }
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".pde-benchmark-", dir=out.parent) as tmp:
@@ -164,7 +192,7 @@ def main():
                        tolerance=args.relative_tolerance, threshold=args.min_mean_ratio)
     print(json.dumps({key: report[key] for key in
                       ("points", "cells", "comparable", "diagnostic_reasons",
-                       "median_seconds", "speedup")}, indent=2, allow_nan=False))
+                       "median_seconds", "max_pairwise_relative_difference", "speedup")}, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":
