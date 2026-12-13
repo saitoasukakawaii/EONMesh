@@ -12,8 +12,7 @@ running; a nonzero exit status means at least one failure or failed comparison.
 Failed topology/comparison cases may have a valid mesh bundle for diagnosis,
 but are not ranked. No result directories are overwritten.
 
-Ranked sweeps require one common surface recipe and a named reference. Only
-mesher sizing/backend and wall normal smoothing may vary. Regional volume,
+Ranked sweeps require one common geometry recipe and a named reference. Surface mesher sizing/backend, wall normal weighting/smoothing, fixed-topology repair and explicit adaptation options may vary. An adapt object replaces the base adaptation, and null disables it. Geometry dimensions and port labels are not changed by these overrides. Regional volume,
 patch identity/area and optional strict topology are checked before ranking
 by minimum, P05 and mean mean ratio, then element count. Ranking is a
 candidate search, not a guarantee of mesh quality or a convergence test.
