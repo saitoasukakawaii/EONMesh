@@ -104,7 +104,7 @@ def refine(points,cells,regions,marked,config,*,evaluator=None):
         new_points.append(midpoint.reshape(1,3))
         for ci in ids:
             replacements[ci]=_children(cells[ci:ci+1],edge,mid)
-        history.append({"edge":list(edge),"midpoint":mid,"cells":list(ids),
+        history.append({"edge":[int(v) for v in edge],"midpoint":int(mid),"cells":[int(v) for v in ids],
                         "owner_partitions":sorted(set(int(x) for x in owner[ids]))})
     t=[];r=[]
     for ci,cell in enumerate(cells):

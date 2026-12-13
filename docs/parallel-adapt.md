@@ -54,3 +54,8 @@ actual two-rank output with serial connectivity and labels exactly. No rank
 writes a partial shared mesh. The global source, candidate selection and
 publication still reside on rank zero; this is not a fully distributed
 mesh generator, dynamic load balancer, or MPI-IO implementation.
+
+A separate CI benchmark measures actual 1,053,696-cell sharded VTU writes
+with one and four workers, plus complete semantic readback. It excludes
+mesh construction and global layout from write timing. It does not imply
+parallel native HDF5 or throughput on a specific shared filesystem.

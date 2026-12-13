@@ -6,6 +6,7 @@ on:
       - 'tests/verify_adaptive_solver.py'
       - 'tests/verify_mesh_next.py'
       - 'tests/verify_mpi_refine.py'
+      - 'tests/benchmark_partition_io.py'
       - '.github/workflows/adaptive-next.yml'
   workflow_dispatch:
 permissions:
@@ -45,6 +46,13 @@ jobs:
           set -eo pipefail
           mkdir -p evidence
           python tests/verify_mpi_refine.py "$(command -v mpiexec)" evidence/mpi | tee evidence/mpi.log
+      - name: Million-cell independent rank-file write and readback benchmark
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p evidence
+          python tests/benchmark_partition_io.py evidence/io --grid 56 --parts 8 --workers 4 | tee evidence/io.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -58,6 +66,8 @@ jobs:
             evidence/mpi.log
             evidence/mpi/mpi-summary.json
             evidence/mpi/parallel/transform.json
+            evidence/io.log
+            evidence/io/io.json
           if-no-files-found: warn
   physical:
     runs-on: ubuntu-24.04

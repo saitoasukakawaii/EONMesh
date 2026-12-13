@@ -68,8 +68,11 @@ def _replay(old,p,t,r,method,history,config,marked):
         if len(history)>config["max_operations"]:raise ValueError("flip operation budget exceeded")
         cells=set(_canonical(c,reg))
         for step in history:
-            label=step["region"];u=np.asarray(step["old_cells"],dtype=np.int64)
-            v=np.asarray(step["new_cells"],dtype=np.int64)
+            label=step["region"]
+            u=np.asarray(step["old_cells"]);v=np.asarray(step["new_cells"])
+            if (type(label) is not int or label not in set(reg) or u.ndim!=2 or v.ndim!=2
+                    or u.shape[1]!=4 or v.shape[1]!=4 or u.dtype.kind not in "iu" or v.dtype.kind not in "iu"):
+                raise ValueError("invalid flip connectivity or region")
             sizes={"2-3":(2,3),"3-2":(3,2)}
             if step["kind"] not in sizes or (len(u),len(v))!=sizes[step["kind"]]:
                 raise ValueError("invalid flip arity")
@@ -84,6 +87,17 @@ def _replay(old,p,t,r,method,history,config,marked):
                 face=set(v[0])&set(v[1]);apex=set(v.ravel())-face
             if len(face)!=3 or len(apex)!=2 or not _pierces(x,sorted(face),*sorted(apex)):
                 raise ValueError("invalid bipyramid geometry")
+            from itertools import combinations
+            apex_pair=tuple(sorted(apex))
+            expected2={frozenset((*face,d)) for d in apex_pair}
+            expected3={frozenset((*apex_pair,*e)) for e in combinations(sorted(face),2)}
+            two,three=(u,v) if step["kind"]=="2-3" else (v,u)
+            if {frozenset(c) for c in two}!=expected2 or {frozenset(c) for c in three}!=expected3:
+                raise ValueError("flip connectivity is not a bistellar bipyramid")
+            other=cells-before
+            forbidden=apex if step["kind"]=="2-3" else face
+            if any(forbidden<=set(c[1:]) for c in other):
+                raise ValueError("flip introduces a preexisting simplex outside its cavity")
             gain=admissible(x,u,v,floor)
             if gain is None or not np.isclose(gain,step["min_gain"],rtol=1e-12,atol=0):
                 raise ValueError("invalid flip quality gain")

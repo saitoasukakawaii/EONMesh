@@ -73,6 +73,8 @@ def improve(points,cells,regions,config):
     interface triangles remain exactly the same. No general edge collapse.
     """
     cfg=settings(config)
+    if len(cells)>500000:
+        raise ValueError("reference cavity algorithm limited to 500000 input cells")
     cells=np.asarray(cells,dtype=np.int64).copy()
     regions=np.asarray(regions).copy()
     analyze(points,cells,regions)
