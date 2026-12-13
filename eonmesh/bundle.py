@@ -126,7 +126,8 @@ def _stage(directory, cfg, source, scale, threshold):
     digest = _hash(source) if source else None
     geom = cfg["geometry"]
     points, cells, regions, boundary, *fields = _generate(geom, scale, source)
-    anatomy = fields[0] if fields else None
+    layout = fields[0] if fields and isinstance(fields[0], dict) else None
+    anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
         raise ValueError("geometry file changed during meshing")
     a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg) else threshold)
@@ -186,6 +187,10 @@ def _stage(directory, cfg, source, scale, threshold):
     for domain in domains:
         _write_msh(directory / (domain.name + ".msh"), domain)
     _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines)
+    if layout is not None:
+        from .prisms import write
+
+        write(directory, points, cells, regions, a, tags, geom, layout)
     report = _report(a, domains, pairs, anatomy, regions, lines)
     _write_json(directory / "quality.json", report)
     _write_json(directory / "eonsim.json", solver_fragment(domains))
@@ -193,6 +198,8 @@ def _stage(directory, cfg, source, scale, threshold):
     versions = ["numpy", "meshio"]
     if geom["type"] == "surface":
         versions += ["libigl", "netgen-mesher" if geom.get("backend") == "netgen" else "tetgen"]
+        if isinstance(geom.get("wall", {}).get("thickness"), dict):
+            versions.append("scipy")
     if geom["type"] == "cad":
         versions.append("gmsh")
     if geom["type"] == "dissection":
@@ -298,6 +305,10 @@ def check(directory):
         "eonsim.json",
     }
     cfg = load_json(directory / "recipe.json")
+    if "boundary_layer" in cfg["geometry"]:
+        from .prisms import FILES
+
+        required.update(FILES)
     if "centerline" in cfg:
         required.add("centerline.vtu")
     if "adapt" in cfg:
@@ -394,6 +405,10 @@ def check(directory):
         raise ValueError("boundary VTU is inconsistent with tetrahedra")
     tags = surface.cell_data["BoundaryID"][0]
     domains = split(points, cells, regions, a, tags)
+    if "boundary_layer" in cfg["geometry"]:
+        from .prisms import verify
+
+        verify(directory, points, cells, regions, a, tags, cfg["geometry"])
     if lines is not None:
         lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
     if cfg["geometry"]["type"] == "labelled_tet":

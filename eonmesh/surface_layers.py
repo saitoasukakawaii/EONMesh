@@ -1,0 +1,125 @@
+"""Inward fluid prismatic layers with a constrained tetrahedral core."""
+from collections import defaultdict
+
+import numpy as np
+
+from .collision import check_intersections
+from .config import WALL, keys, number
+from .domains import label_faces
+from .layers import fractions
+from .quality import analyze
+
+
+def settings(config):
+    keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations"))
+    thickness = number(config["thickness"], "boundary_layer.thickness")
+    f = fractions(config["layers"], config.get("growth", 1))
+    smoothing = config.get("smoothing_iterations", 0)
+    if type(smoothing) is not int or not 0 <= smoothing <= 100:
+        raise ValueError("boundary_layer smoothing_iterations must be in [0,100]")
+    return thickness, f, smoothing
+
+
+def generate(points, faces, tags, config):
+    from .surface import _directions, _tetgen, normals
+
+    thickness, f, smoothing = settings(config["boundary_layer"])
+    wall = faces[tags == WALL]
+    if not len(wall):
+        raise ValueError("boundary layer needs wall tag 3")
+    nodes = np.unique(wall)
+    planes, edge_tags = [], defaultdict(list)
+    for tag in np.unique(tags[tags != WALL]):
+        cap = faces[tags == tag]
+        rim = np.intersect1d(cap, nodes)
+        normal = normals(points, cap).sum(axis=0)
+        if not len(rim) or not np.linalg.norm(normal):
+            raise ValueError("boundary layer port does not meet wall")
+        normal /= np.linalg.norm(normal)
+        xyz = points[np.unique(cap)]
+        if np.ptp(xyz @ normal) > 2e-5 * np.linalg.norm(np.ptp(xyz, axis=0)):
+            raise ValueError("boundary layer requires planar ports")
+        if any(np.intersect1d(rim, other).size for other, _ in planes):
+            raise ValueError("boundary layer ports share rim nodes")
+        planes.append((rim, normal))
+        for a, b, c in cap.tolist():
+            for u, v in ((a, b), (b, c), (c, a)):
+                edge_tags[tuple(sorted((u, v)))].append(int(tag))
+    if not planes:
+        raise ValueError("boundary layer requires explicit planar ports")
+    direction = _directions(points, wall, nodes, planes, smoothing)
+    inner = points.copy()
+    inner[nodes] -= thickness * direction
+    check_intersections(inner, faces, context="inward layer core")
+    if np.any(np.einsum("ij,ij->i", normals(inner, faces), normals(points, faces)) <= 0):
+        raise ValueError("inward layer core reversed a surface triangle")
+
+    xyz, tets, backend_faces, markers = _tetgen(inner, faces, tags, config, preserve_boundary=True)
+    a = analyze(xyz, tets, np.full(len(tets), 10))
+    lookup = {tuple(p): i for i, p in enumerate(xyz)}
+    try:
+        mapping = np.array([lookup[tuple(p)] for p in inner])
+    except KeyError as exc:
+        raise ValueError("TetGen changed a constrained core vertex") from exc
+    if len(np.unique(mapping)) != len(inner):
+        raise ValueError("TetGen merged core vertices")
+    expected = {tuple(sorted(row)): int(tag) for row, tag in zip(mapping[faces], tags)}
+    labels = label_faces(a, expected)
+    backend = {tuple(sorted(row)): int(tag) for row, tag in zip(backend_faces, markers) if tag > 0}
+    if backend != expected:
+        raise ValueError("TetGen changed constrained core boundary labels or facets")
+
+    wall = a.faces[labels == WALL]
+    nodes_core = np.unique(wall)
+    if not np.array_equal(nodes_core, np.sort(mapping[nodes])):
+        raise ValueError("core wall nodes changed")
+    original = np.full(len(xyz), -1, dtype=int)
+    original[mapping] = np.arange(len(points))
+    outer = points[original[nodes_core]]
+    directions = (outer - xyz[nodes_core]) / thickness
+    rims = {}
+    for edge, markers in edge_tags.items():
+        if len(markers) == 1:
+            i, j = sorted(mapping[list(edge)])
+            rims[(i, j)] = markers[0]
+        elif len(set(markers)) != 1:
+            raise ValueError("distinct ports share boundary edge")
+    boundary = {tuple(sorted(row)): int(tag) for row, tag in
+                zip(a.faces[labels != WALL], labels[labels != WALL])}
+    base = np.sort(wall, axis=1)
+    i, j, k = wall.T
+    reverse = (i > j) ^ (j > k) ^ (i > k)
+    positions, blocks, wedges, split_ids, shells = [xyz], [tets], [], [], []
+    lower = np.arange(len(xyz))
+    first_cell = len(tets)
+    for step, remaining in enumerate(f[-2::-1]):
+        shells.append(lower[wall])
+        new = outer.copy() if remaining == 0 else outer - thickness * remaining * directions
+        positions.append(new)
+        upper = np.full(len(xyz), -1, dtype=int)
+        upper[nodes_core] = len(xyz) + step * len(nodes_core) + np.arange(len(nodes_core))
+        aa, bb, cc = lower[base].T
+        u, v, w = upper[base].T
+        if min(u.min(), v.min(), w.min()) < 0:
+            raise ValueError("missing upper layer node")
+        prism = np.column_stack((aa, bb, cc, u, v, w))
+        cells = np.column_stack((aa, bb, cc, w, aa, v, bb, w, aa, u, v, w)).reshape(-1, 3, 4)
+        prism[reverse] = prism[reverse][:, [1, 0, 2, 4, 3, 5]]
+        cells[reverse] = cells[reverse][:, :, [1, 0, 2, 3]]
+        wedges.append(prism)
+        split_ids.append(np.arange(first_cell, first_cell + 3 * len(prism)).reshape(-1, 3))
+        first_cell += 3 * len(prism)
+        blocks.append(cells.reshape(-1, 4))
+        for (i, j), tag in rims.items():
+            if upper[i] < 0 or upper[j] < 0:
+                raise ValueError("port rim does not lie on layer wall")
+            for tri in ((lower[i], lower[j], upper[j]), (lower[i], upper[i], upper[j])):
+                boundary[tuple(sorted(tri))] = tag
+        lower = upper
+    boundary.update({tuple(sorted(row)): WALL for row in lower[wall]})
+    xyz, cells = np.vstack(positions), np.vstack(blocks)
+    result = analyze(xyz, cells, np.full(len(cells), 10))
+    labels = label_faces(result, boundary)
+    check_intersections(xyz, np.vstack([*shells, result.faces]), context="fluid prismatic layers")
+    return xyz, cells, result.faces, labels, {"wedges": np.vstack(wedges),
+                                             "tetra_ids": np.vstack(split_ids)}

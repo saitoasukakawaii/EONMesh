@@ -1,0 +1,106 @@
+"""Independent mixed Wedge6/Tet4 reconstruction of a surface layer bundle."""
+import meshio
+import numpy as np
+
+from .hybrid import _QUAD, _TRI, _separate, _wedge_metrics
+from .quality import _OUTWARD
+
+FILES = ("fluid_prisms.npz", "layered.vtu", "layered_boundaries.vtu", "prisms.json")
+
+
+def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups):
+    w, g = np.asarray(wedges), np.asarray(groups)
+    if (w.ndim != 2 or w.shape[1] != 6 or not len(w) or w.dtype.kind not in "iu"
+            or g.shape != (len(w), 3) or g.dtype.kind not in "iu"
+            or w.min() < 0 or w.max() >= len(points) or g.min() < 0 or g.max() >= len(cells)
+            or len(np.unique(g)) != g.size or np.any(regions[g] != 10)
+            or np.any(np.diff(np.sort(w, axis=1), axis=1) == 0)):
+        raise ValueError("invalid fluid prism identities")
+    expected_count = int(np.count_nonzero(tags == 3)) * cfg["boundary_layer"]["layers"]
+    if len(w) != expected_count:
+        raise ValueError("fluid prism count disagrees with wall and layer count")
+    order = np.argsort(w[:, :3], axis=1)
+    a, b, c = np.take_along_axis(w[:, :3], order, axis=1).T
+    u, v, z = np.take_along_axis(w[:, 3:], order, axis=1).T
+    expected = np.column_stack((a, b, c, z, a, v, b, z, a, u, v, z)).reshape(-1, 3, 4)
+    if not np.array_equal(np.sort(expected, axis=2), np.sort(cells[g], axis=2)):
+        raise ValueError("Wedge6 does not reconstruct original three-tet decomposition")
+    jac, volumes = _wedge_metrics(points, w)
+    keep = np.ones(len(cells), dtype=bool)
+    keep[g] = False
+    tets, tr = cells[keep], regions[keep]
+    tri, owner, interface = _separate(
+        np.vstack((tets[:, _OUTWARD].reshape(-1, 3), w[:, _TRI].reshape(-1, 3))),
+        np.r_[np.repeat(tr, 4), np.full(2 * len(w), 10)])
+    quad, qr, unexpected = _separate(w[:, _QUAD].reshape(-1, 4), np.full(3 * len(w), 10))
+    if len(unexpected):
+        raise ValueError("unexpected quadrilateral material interface")
+    original = {tuple(sorted(row)): (int(tag), int(regions[o]), int(n >= 0))
+                for row, tag, o, n in zip(analysis.faces, tags, analysis.owners, analysis.neighbors)}
+    def consume(face, region, shared):
+        key = tuple(sorted(face))
+        if key not in original:
+            raise ValueError("mixed boundary does not match Tet4 companion")
+        tag, owner, iface = original.pop(key)
+        if owner != region or iface != shared:
+            raise ValueError("mixed boundary owner or interface mismatch")
+        return tag
+
+    triangles = np.vstack((tri, interface))
+    tri_regions = np.r_[owner, np.full(len(interface), 10)]
+    tri_shared = np.r_[np.zeros(len(tri), dtype=int), np.ones(len(interface), dtype=int)]
+    triangle_tags = [consume(face, region, shared) for face, region, shared in
+                     zip(triangles, tri_regions, tri_shared)]
+    quad_tags = []
+    for q, region in zip(quad, qr):
+        # Side quads are ordered as lower edge then reversed upper edge.
+        x, y, z, v = q
+        first, second = ((x, y, z), (x, z, v)) if x < y else ((x, y, v), (y, z, v))
+        tag = consume(first, region, 0)
+        if consume(second, region, 0) != tag:
+            raise ValueError("mixed quad combines distinct physical tags")
+        quad_tags.append(tag)
+    if original:
+        raise ValueError("mixed boundary omitted Tet4 companion faces")
+    volume = meshio.Mesh(points, [("tetra", tets), ("wedge", w)],
+                         cell_data={"RegionID": [tr, np.full(len(w), 10)],
+                                    "MinJacobian_m3": [6 * analysis.volumes[keep], jac],
+                                    "Volume_m3": [analysis.volumes[keep], volumes]})
+    boundary = meshio.Mesh(points, [("triangle", triangles), ("quad", quad)],
+                           cell_data={"BoundaryID": [np.asarray(triangle_tags), np.asarray(quad_tags, dtype=int)],
+                                      "OtherSideID": [13 * tri_shared, np.zeros(len(quad), dtype=int)],
+                                      "OwnerRegion": [tri_regions, qr]})
+    split_volume = float(analysis.volumes[g].sum())
+    volume_sum = float(volumes.sum())
+    report = {"fluid_wedges": len(w), "remaining_tetrahedra": len(tets),
+              "min_wedge_jacobian_m3": float(jac.min()), "wedge_volume_m3": volume_sum,
+              "split_tet_volume_m3": split_volume,
+              "relative_wedge_vs_split_volume": volume_sum / split_volume - 1}
+    return volume, boundary, report
+
+
+def write(directory, points, cells, regions, analysis, tags, cfg, layout):
+    from .bundle import _write_json
+
+    v, b, r = reconstruct(points, cells, regions, analysis, tags, cfg,
+                          layout["wedges"], layout["tetra_ids"])
+    np.savez_compressed(directory / FILES[0], **layout)
+    meshio.write(directory / FILES[1], v)
+    meshio.write(directory / FILES[2], b)
+    _write_json(directory / FILES[3], r)
+
+
+def verify(directory, points, cells, regions, analysis, tags, cfg):
+    from .bundle import _read, _consistent
+    from .config import load_json
+    from .partition import _same_mesh
+
+    with np.load(directory / FILES[0], allow_pickle=False) as data:
+        if set(data.files) != {"wedges", "tetra_ids"}:
+            raise ValueError("invalid fluid prism NPZ")
+        v, b, r = reconstruct(points, cells, regions, analysis, tags, cfg,
+                              data["wedges"], data["tetra_ids"])
+    if not (_same_mesh(_read(directory / FILES[1]), v) and
+            _same_mesh(_read(directory / FILES[2]), b) and
+            _consistent(load_json(directory / FILES[3]), r)):
+        raise ValueError("layered mesh or prism quality disagrees with Tet4 companion")

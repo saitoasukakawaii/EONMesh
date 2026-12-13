@@ -7,6 +7,7 @@ import numpy as np
 from .collision import check_intersections
 from .config import EXTERIOR, FLUID, SOLID, WALL, is_outlet, keys, number
 from .surface_prep import prepare
+from .layers import fractions, thickness_spec, thickness_values
 
 
 def normals(points, triangles):
@@ -52,7 +53,7 @@ def _directions(points, wall, nodes, planes, iterations):
     return vectors[nodes]
 
 
-def _extrude(points, tets, faces, tags, thickness, layers, smoothing_iterations=0):
+def _extrude(points, tets, faces, tags, thickness, layers, smoothing_iterations=0, growth=1):
     """Use one global diagonal rule for the triangular prisms on the lumen wall."""
     from .quality import analyze
 
@@ -91,6 +92,8 @@ def _extrude(points, tets, faces, tags, thickness, layers, smoothing_iterations=
                 edge_tags[min(u, v), max(u, v)].append(int(tag))
 
     direction = _directions(points, wall, nodes, planes, smoothing_iterations)
+    distances = thickness_values(thickness, points[nodes])
+    spacing = fractions(layers, growth)
     shells = []
     positions = [points]
     blocks = [tets]
@@ -108,7 +111,7 @@ def _extrude(points, tets, faces, tags, thickness, layers, smoothing_iterations=
     base = np.sort(wall, axis=1)
     for layer in range(layers):
         shells.append(lower[wall])
-        positions.append(points[nodes] + (thickness * (layer + 1) / layers) * direction)
+        positions.append(points[nodes] + (distances * spacing[layer + 1])[:, None] * direction)
         upper = np.full(len(points), -1)
         upper[nodes] = len(points) + layer * len(nodes) + np.arange(len(nodes))
         a, b, c = lower[base].T
@@ -142,7 +145,7 @@ def _extrude(points, tets, faces, tags, thickness, layers, smoothing_iterations=
     return xyz, cells, regions, boundary
 
 
-def _tetgen(points, faces, tags, config):
+def _tetgen(points, faces, tags, config, *, preserve_boundary=False):
     max_volume = number(config["max_volume"], "max_volume")
     ratio = number(config.get("min_ratio", 2.0), "min_ratio")
     if ratio < 1.1:
@@ -153,7 +156,8 @@ def _tetgen(points, faces, tags, config):
         raise ValueError("install eonmesh[surface] to use the TetGen backend") from exc
     geom = tetgen.TetGen(points, faces.astype(np.int32), tags.astype(np.int32))
     xyz, cells, _, markers = geom.tetrahedralize(
-        order=1, fixedvolume=True, maxvolume=max_volume, minratio=ratio, nomergefacet=True
+        order=1, fixedvolume=True, maxvolume=max_volume, minratio=ratio, nomergefacet=True,
+        nobisect=preserve_boundary
     )
     return xyz, cells, geom.trifaces, markers
 
@@ -174,7 +178,7 @@ def _validate_fill(expected, expected_volume, xyz, cells, exterior, markers):
 
 def generate(config, scale, path):
     backend = config.get("backend", "tetgen")
-    common = ("ports", "face_data", "face_map", "wall", "backend")
+    common = ("ports", "face_data", "face_map", "wall", "backend", "boundary_layer")
     if backend == "tetgen":
         keys(config, ("type", "path", "max_volume"), (*common, "min_ratio"))
     elif backend == "netgen":
@@ -183,14 +187,20 @@ def generate(config, scale, path):
     else:
         raise ValueError("surface backend must be tetgen or netgen")
 
+    if "boundary_layer" in config:
+        from .surface_layers import settings
+
+        if backend != "tetgen":
+            raise ValueError("fluid boundary layers currently require constrained TetGen")
+        settings(config["boundary_layer"])
     wall = config.get("wall")
     if "wall" in config:
-        keys(wall, ("thickness", "layers"), ("smoothing_iterations",))
-        thickness = number(wall["thickness"], "wall.thickness")
+        keys(wall, ("thickness", "layers"), ("smoothing_iterations", "growth"))
+        thickness = thickness_spec(wall["thickness"])
+        growth = wall.get("growth", 1)
         layers = wall["layers"]
         smoothing = wall.get("smoothing_iterations", 0)
-        if type(layers) is not int or layers < 1:
-            raise ValueError("wall.layers must be a positive integer")
+        fractions(layers, growth)
         if type(smoothing) is not int or not 0 <= smoothing <= 100:
             raise ValueError("wall.smoothing_iterations must be an integer in [0, 100]")
 
@@ -206,13 +216,20 @@ def generate(config, scale, path):
         from .ng import mesh_plc
     else:
         mesh_plc = _tetgen
-    xyz, cells, exterior, markers = mesh_plc(points, faces, tags, config)
+    layout = None
+    if "boundary_layer" in config:
+        from .surface_layers import generate as generate_layers
+
+        xyz, cells, exterior, markers, layout = generate_layers(points, faces, tags, config)
+    else:
+        xyz, cells, exterior, markers = mesh_plc(points, faces, tags, config)
     _validate_fill(expected, expected_volume, xyz, cells, exterior, markers)
     if wall is not None:
         xyz, cells, regions, boundary = _extrude(
-            xyz, cells, exterior, markers, thickness, layers, smoothing
+            xyz, cells, exterior, markers, thickness, layers, smoothing, growth
         )
     else:
         regions = np.full(len(cells), FLUID)
         boundary = _boundary(exterior, markers)
-    return xyz * scale, cells, regions, boundary
+    result = (xyz * scale, cells, regions, boundary)
+    return (*result, layout) if layout is not None else result

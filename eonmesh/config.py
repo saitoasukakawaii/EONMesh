@@ -74,6 +74,8 @@ def recipe(path):
     ):
         raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection or labelled_tet")
     source = None
+    if geometry["type"] == "surface" and "boundary_layer" in geometry and ("adapt" in cfg or "meshopt" in cfg):
+        raise ValueError("fluid prism layers cannot be combined with adaptation or PDE optimization")
     if geometry["type"] == "hybrid" and ("adapt" in cfg or "centerline" in cfg or "meshopt" in cfg):
         raise ValueError("hybrid meshes cannot use tetrahedral adaptation or centerlines")
     if "meshopt" in cfg:
