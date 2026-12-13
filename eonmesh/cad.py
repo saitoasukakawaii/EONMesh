@@ -216,9 +216,13 @@ def _extract(mesh, regions, exterior, scale):
     return points, np.vstack(cells), np.concatenate(labels), boundary
 
 
-def generate(config: dict, scale: float, path: Path) -> tuple:
+def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> tuple:
     """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
-    keys(config, ("type", "path", "size", "volumes", "surfaces"), ("refinement_balls",))
+    keys(config, ("type", "path", "size", "volumes", "surfaces"), ("refinement_balls", "surface_slip"))
+    if "surface_slip" in config:
+        from .cad_slip import settings
+
+        settings(config["surface_slip"])
     if config["type"] != "cad" or not isinstance(config["path"], str) or not config["path"]:
         raise ValueError("expected geometry type 'cad' with a path")
     scale = number(scale, "scale")
@@ -250,4 +254,9 @@ def generate(config: dict, scale: float, path: Path) -> tuple:
             field.setNumbers(background, "FieldsList", fields)
             field.setAsBackgroundMesh(background)
         model.mesh.generate(3)
-        return _extract(model.mesh, regions, exterior, scale)
+        data = _extract(model.mesh, regions, exterior, scale)
+        if "surface_slip" in config:
+            from .cad_slip import apply_cad
+
+            return apply_cad(model, data, exterior, scale, config["surface_slip"], slip_evidence)
+        return data

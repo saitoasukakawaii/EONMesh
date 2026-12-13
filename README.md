@@ -35,6 +35,10 @@ eonmesh gui
 | MESH-05 主动脉夹层 | [双破口模型](examples/dissection.json) | [真腔、假腔、内膜片、外壁和破口](docs/dissection.md) |
 | MESH-06 本地工作台 | `eonmesh gui` | Streamlit、Plotly 和 VTK 平面剖切 |
 
+## 可选 CAD 曲面约束滑移
+
+[CAD Surface Slip](docs/cad-surface-slip.md) 支持指定 OCC 外表面内部节点的切向移动与投影，保留特征边、角点及流固界面，并保存可独立检查的 Tet4 质量证据。
+
 ## 可选 PDE 网格优化
 
 安装 EONSim-new 的 `eonsim-meshopt` 后，可启用 [固定拓扑 PDE 优化](docs/pdeopt.md)。

@@ -100,7 +100,7 @@ def _report(a, domains, pairs, anatomy, regions, lines):
     }
 
 
-def _generate(geometry, scale, source):
+def _generate(geometry, scale, source, *, slip_evidence=None):
     if geometry["type"] == "tube":
         from . import tube
 
@@ -123,19 +123,24 @@ def _generate(geometry, scale, source):
         return surface.generate(geometry, scale, source)
     from . import cad
 
-    return cad.generate(geometry, scale, source)
+    return cad.generate(geometry, scale, source, slip_evidence=slip_evidence)
 
 
 def _stage(directory, cfg, source, scale, threshold):
     digest = _hash(source) if source else None
     geom = cfg["geometry"]
-    points, cells, regions, boundary, *fields = _generate(geom, scale, source)
+    slip_evidence = {} if "surface_slip" in geom else None
+    points, cells, regions, boundary, *fields = _generate(geom, scale, source, slip_evidence=slip_evidence)
     layout = fields[0] if fields and isinstance(fields[0], dict) else None
     anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
         raise ValueError("geometry file changed during meshing")
     a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg or "repair" in cfg) else threshold)
     tags = label_faces(a, boundary)
+    if slip_evidence is not None:
+        from .cad_slip import write
+
+        write(directory, slip_evidence, cells, regions)
     domains = split(points, cells, regions, a, tags)
     if geom["type"] in ("labelled_tet","tet_mesh"):
         from .topology import audit_domains
@@ -336,6 +341,12 @@ def check(directory):
             from .adapt_guard import FILES
 
             required.update(FILES)
+    if "surface_slip" in cfg["geometry"]:
+        from .cad_slip import BEFORE, REPORT
+
+        if cfg["geometry"]["type"] != "cad" or any(k in cfg for k in ("adapt", "meshopt", "repair")):
+            raise ValueError("invalid CAD slip workflow")
+        required.update((BEFORE, REPORT))
     if "meshopt" in cfg:
         required.update(("meshopt.json", "meshopt_before.vtu"))
     if "repair" in cfg:
@@ -425,6 +436,10 @@ def check(directory):
     ):
         raise ValueError("boundary VTU is inconsistent with tetrahedra")
     tags = surface.cell_data["BoundaryID"][0]
+    if "surface_slip" in cfg["geometry"]:
+        from .cad_slip import verify
+
+        verify(directory, points, cells, regions, cfg["geometry"]["surface_slip"])
     if "repair" in cfg:
         from .repair import verify
 

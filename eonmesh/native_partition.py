@@ -197,7 +197,7 @@ def construct(comm,source):
     phase(comm,lambda:_equal(adj,a["adjacency"],"face adjacency differs"))
     flat=adj.reshape(-1,3)
     ghosts=np.unique(flat[(flat[:,1]>=0)&(flat[:,1]!=comm.rank),:2],axis=0)
-    phase(comm,lambda:_equal(ghost,np.column_stack((a["ghost_ids"],a["ghost_ranks"])),"ghost adjacency differs"))
+    phase(comm,lambda:_equal(ghosts,np.column_stack((a["ghost_ids"],a["ghost_ranks"])),"ghost adjacency differs"))
     if (int(comm.allreduce(cut,op=MPI.SUM))!=meta["cut_faces"] or
             _global_ids(comm,a["node_ids"])!=meta["global_nodes"] or
             _global_ids(comm,a["cell_ids"])!=meta["global_cells"] or
