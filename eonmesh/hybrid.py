@@ -246,7 +246,7 @@ def check(directory: Path) -> dict:
     """从独立的纯四面体包重建混合拓扑并核对所有输出。"""
     directory = Path(directory)
     manifest = load_json(directory / "hybrid.json")
-    if isinstance(manifest,dict) and manifest.get("format")==2:
+    if isinstance(manifest,dict) and manifest.get("format") in (2,3):
         from .mixed_workflow import verify
 
         return verify(directory)
