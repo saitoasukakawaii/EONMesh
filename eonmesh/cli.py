@@ -22,6 +22,9 @@ def main(argv=None):
     generate.add_argument("-o", "--out", type=Path, required=True, help="new output directory")
     verify = commands.add_parser("check", help="recheck a generated bundle")
     verify.add_argument("out", type=Path)
+    topology = commands.add_parser("topology", help="audit Tet4 domain and patch connectivity")
+    topology.add_argument("out", type=Path)
+    topology.add_argument("--strict", action="store_true", help="fail on disconnected domains or invalid boundary edges")
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
@@ -62,6 +65,15 @@ def main(argv=None):
 
                 info = surface_prep.inspect(path)
             print(json.dumps(info, indent=2, allow_nan=False))
+            return 0
+        if args.command == "topology":
+            from .topology import audit_bundle
+
+            report = audit_bundle(args.out)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            if args.strict and not report["strict_pass"]:
+                print("eonmesh: strict topology audit failed", file=sys.stderr)
+                return 1
             return 0
         report = build(args.recipe, args.out) if args.command == "build" else check(args.out)
         extra = f"{report['wedges']} Wedge6 | " if "wedges" in report else ""
