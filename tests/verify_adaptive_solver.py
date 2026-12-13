@@ -12,7 +12,7 @@ import numpy as np
 
 from eonmesh.bundle import build,check,_write_json,_hash
 from eonmesh.quality import analyze
-from eonmesh.estimate import estimate
+from eonmesh.estimate import estimate,estimate_stokes
 from eonmesh.transform import transform,verify
 from eonmesh.convergence import assess,qoi_comparison
 from eonmesh.partition import export_partition,check_partition
@@ -125,9 +125,18 @@ def scalar_and_cfd(exe,root):
     assert receipt["operations"] and verify(mesh,d)==receipt
     result=solve(exe,root/"poisson-adapted",d/"mesh","poisson")
     assert result["h1_error"]<=scalar[1]["h1_error"]+1e-10
+    stokes=estimate_stokes(mesh,root/"cfd-4"/"solution.vtu",theta=.6)
+    _write_json(root/"stokes-marks.json",stokes)
+    d2=root/"stokes-derived"
+    rec2=transform(mesh,d2,"refine",{"parts":4,"workers":4,"max_edges":80},stokes)
+    assert rec2["operations"] and verify(mesh,d2)==rec2
+    result2=solve(exe,root/"cfd-adapted",d2/"mesh","cfd")
     return {"poisson":report,"cfd":cfd,"adaptive":{"before":scalar[1],"after":result,
             "marked":len(marks["marked_cell_ids"]),"splits":len(receipt["operations"]),
-            "cross_partition_stars":sum(len(x["owner_partitions"])>1 for x in receipt["operations"])}}
+            "cross_partition_stars":sum(len(x["owner_partitions"])>1 for x in receipt["operations"])},
+            "stokes_adaptive":{"before":cfd[1],"after":result2,"marked":len(stokes["marked_cell_ids"]),
+                               "splits":len(rec2["operations"]),
+                               "scope":"exploratory residual marking; no certified stabilized error bound"}}
 
 
 def fsi(exe,mpi,source,root):

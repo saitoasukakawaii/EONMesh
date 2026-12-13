@@ -39,8 +39,33 @@ def main(out):
                              "operations":len(repair["operations"])},allow_nan=False),flush=True)
     partitions=export_partition(source,out/"rank-files",4,workers=4)
     assert check_partition(source,out/"rank-files")==partitions
-    _write_json(out/"summary.json",{"pareto":result,"flips":repair,
-                 "partition":{"parts":4,"cut_faces":partitions["cut_faces"]}})
+    summary={"pareto":result,"flips":repair,"partition":{"parts":4,"cut_faces":partitions["cut_faces"]}}
+    _write_json(out/"summary.json",summary)
+    # Actual Y branches, with the previously validated centerline extraction settings.
+    cfg=load_json(EX/"branch-fsi.json")
+    cfg["geometry"]["path"]=str(EX/"branch.obj")
+    cfg["centerline"]={"spacing":.1,"min_size":.1,"max_size":.5,"samples_per_diameter":6}
+    recipe=out/"branch-metric.json";_write_json(recipe,cfg)
+    opts={"mode":"anisotropic-centerline","domain":"fluid","preserve_surface":True,
+          "quality_guard":{"on_degradation":"rollback"},"axial_ratio":1.2}
+    spec={"version":1,"reference":"base","cases":[
+        {"name":"base","recipe":str(recipe),"adapt":None},
+        {"name":"nearest","recipe":str(recipe),"adapt":opts},
+        {"name":"gaussian","recipe":str(recipe),"adapt":{**opts,"metric_radius":.3}}],
+        "max_volume_change":1e-8,"max_patch_area_change":1e-8}
+    p=out/"branch-metric-spec.json";_write_json(p,spec)
+    result2=run_batch(p,out/"branch-metric")
+    assert result2["cases"]["base"]["status"]=="passed",result2
+    from eonmesh.diagnostics import metric_bundle
+    metrics={}
+    for name in ("nearest","gaussian"):
+        row=result2["cases"][name]
+        if row["status"]=="passed":
+            metrics[name]=metric_bundle(out/"branch-metric"/name)
+    summary["branch_metric"]={"batch":result2,"diagnostics":metrics}
+    _write_json(out/"summary.json",summary)
+    print("branch_metric",json.dumps({"cases":result2["cases"],
+          "decisions":{k:v["decision"] for k,v in metrics.items()}},allow_nan=False),flush=True)
 
 
 if __name__=="__main__":

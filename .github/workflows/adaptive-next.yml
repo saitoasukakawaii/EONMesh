@@ -61,6 +61,8 @@ jobs:
             evidence/geometry.log
             evidence/geometry/summary.json
             evidence/geometry/pareto/batch.json
+            evidence/geometry/branch-metric/batch.json
+            evidence/geometry/branch-metric/*/adaptation.json
             evidence/geometry/flips/transform.json
             evidence/geometry/rank-files/partition.json
             evidence/mpi.log

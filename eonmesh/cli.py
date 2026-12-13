@@ -60,6 +60,13 @@ def main(argv=None):
     est.add_argument("--diffusivity",type=float,default=1.)
     est.add_argument("--theta",type=float,default=.5)
     est.add_argument("-o","--out",type=Path,required=True)
+    stokes = commands.add_parser("estimate-stokes", help="exploratory steady P1/P1 Stokes residual marking")
+    stokes.add_argument("source",type=Path)
+    stokes.add_argument("field",type=Path)
+    stokes.add_argument("--viscosity",type=float,default=1.)
+    stokes.add_argument("--force",type=float,nargs=3,default=[0.,0.,0.])
+    stokes.add_argument("--theta",type=float,default=.5)
+    stokes.add_argument("-o","--out",type=Path,required=True)
     trans = commands.add_parser("transform", help="derive immutable Tet4 mesh by flips or edge-star refinement")
     trans.add_argument("source",type=Path)
     trans.add_argument("--method",choices=["flips","refine"],required=True)
@@ -137,10 +144,12 @@ def main(argv=None):
                       if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
-        if args.command == "estimate":
-            from .estimate import estimate
-            report=estimate(args.source,args.field,name=args.field_name,rhs=args.rhs,
-                            diffusivity=args.diffusivity,theta=args.theta)
+        if args.command in ("estimate","estimate-stokes"):
+            from .estimate import estimate,estimate_stokes
+            report=(estimate(args.source,args.field,name=args.field_name,rhs=args.rhs,
+                            diffusivity=args.diffusivity,theta=args.theta) if args.command=="estimate"
+                    else estimate_stokes(args.source,args.field,viscosity=args.viscosity,
+                                         force=args.force,theta=args.theta))
             with args.out.open("x",encoding="utf8") as stream:
                 json.dump(report,stream,indent=2,allow_nan=False)
                 stream.write("\n")

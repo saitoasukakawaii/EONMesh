@@ -59,3 +59,15 @@ A separate CI benchmark measures actual 1,053,696-cell sharded VTU writes
 with one and four workers, plus complete semantic readback. It excludes
 mesh construction and global layout from write timing. It does not imply
 parallel native HDF5 or throughput on a specific shared filesystem.
+
+## Experimental steady Stokes marking
+
+`eonmesh estimate-stokes source solution.vtu --viscosity 1 --force 0 0 0 --theta 0.6 -o stokes-marks.json`
+
+The steady constant-viscosity P1/P1 indicator contains element momentum
+residual h^2 |f-grad p|^2/mu, incompressibility mu |div u|^2, and interior
+viscous stress jumps. It assumes all velocity Dirichlet boundaries and
+continuous P1 pressure. It omits stabilization consistency terms, Neumann
+residuals, nonlinear convection, temporal error and FSI interface/solid
+error. It is explicitly exploratory, not a certified estimator; the
+actual Stokes campaign records before/after solution error, even if worse.

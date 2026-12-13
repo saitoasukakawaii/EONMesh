@@ -7,7 +7,7 @@ import numpy as np
 import meshio
 from eonmesh.bundle import build,_hash
 from eonmesh.partition import export_partition,check_partition
-from eonmesh.estimate import indicator,mark,estimate
+from eonmesh.estimate import indicator,mark,estimate,stokes_indicator
 from eonmesh.refine import refine
 from eonmesh.transform import transform,verify
 from tests.benchmark_large_mesh import grid
@@ -20,6 +20,16 @@ class RefineTests(unittest.TestCase):
         self.assertLess(e.sum(),1e-24)
         np.testing.assert_array_equal(mark([4.,3.,2.,1.],.7),[0,1])
         self.assertEqual(len(mark([0.,0.],.5)),0)
+
+    def test_stokes_exact_affine_and_nonzero_residual(self):
+        p,t=grid(2)
+        velocity=np.column_stack((2*p[:,1],np.zeros(len(p)),np.zeros(len(p))))
+        pressure=p[:,0]+2*p[:,2]
+        eta=stokes_indicator(p,t,velocity,pressure,1.,[1.,0.,2.])
+        self.assertLess(eta.sum(),1e-24)
+        self.assertGreater(stokes_indicator(p,t,velocity,pressure).sum(),0)
+        velocity[:,0]=p[:,0]
+        self.assertGreater(stokes_indicator(p,t,velocity,np.zeros(len(p))).sum(),0)
 
     def test_parallel_edge_star_determinism(self):
         p,t=grid(3);r=np.full(len(t),10)
