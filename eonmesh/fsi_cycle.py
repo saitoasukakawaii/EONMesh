@@ -15,17 +15,18 @@ import re
 import signal
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 
-from .bundle import _hash,_write_json
+from .bundle import _hash,_write_json,_read
 from .cache import _inventory,runtime_identity,_digest
 from .config import keys,load_json,number
-from .native_state import read,settings as native_settings,transfer
+from .native_state import read,settings as native_settings,transfer,generation,_native_partition,_checkpoint
 from .restart_bridge import pack
 from .state_conservation import integrals,compare
-from .fsi_estimate import indicators,estimate_fsi,settings as indicator_settings
+from .fsi_estimate import indicators,settings as indicator_settings
 from .fsi_search import _marks,_geometry,_name
 from .adaptive_accept import decision,settings as policy_settings
 from .refine import settings as refine_settings
@@ -268,8 +269,72 @@ def _validate_complete(folder,row,source,partition,checkpoint,initial,case,nativ
         if compare(before,after)!=row["conservation"]:raise ValueError("cached physical integral receipt differs")
     if load_json(folder/"case.json")!=_case(case,mesh,folder):raise ValueError("cached case differs")
     observed=_endpoint(folder,mesh,part,initial,case,native,cfg,end)
-    for k in ("cells","audit","indicator","history"):
+    for k in ("cells","audit","indicator","history","snapshots"):
         if observed[k]!=row[k]:raise ValueError("cached endpoint differs: "+k)
+
+
+def _audit_snapshots(folder,stem,partition,checkpoint,native):
+    """Independent VTU/PVTU vs native checkpoint field/identity audit.
+
+    EONSim writes rank pieces with all local nodes and only the physical
+    domain's owned cells. Compare active nodal fields, geometry and exact
+    native cell order; verify the PVTU piece set, never concatenate
+    ghost nodes or mistake an inactive domain value for a physical value.
+    """
+    gen,clock=generation(checkpoint);ranks=clock["ranks"]
+    report={"pieces":{},"max_field_absolute_error":0.,"max_coordinate_absolute_error":0.}
+    for suffix,region in (("",10),("_solid",20)):
+        name=stem+suffix
+        if ranks>1:
+            path=folder/(name+".pvtu")
+            root=ET.parse(path).getroot()
+            pieces=[e.attrib.get("Source") for e in root.findall("./PUnstructuredGrid/Piece")]
+            expected=[f"{name}_rank{i}.vtu" for i in range(ranks)]
+            if root.attrib.get("type")!="PUnstructuredGrid" or pieces!=expected:
+                raise ValueError("endpoint PVTU piece identities differ")
+            report["pieces"][path.name]=_hash(path)
+        else:expected=[name+".vtu"]
+        for rank,file in enumerate(expected):
+            path=folder/file;digest=_hash(path)
+            part=_native_partition(partition,rank,ranks)
+            fields,_,_=_checkpoint(gen,part,clock,native)
+            x=fields["physical"]
+            if region==10:
+                displacement=x[:,4:7]
+                want={"velocity":x[:,:3],"pressure":x[:,3:4],"mesh_displacement":displacement}
+                if native["scheme"]=="generalized_alpha":
+                    want.update(mesh_velocity=fields["mesh_velocity"],
+                        fluid_algorithmic_acceleration=fields["fluid_rate"],
+                        mesh_algorithmic_acceleration=fields["mesh_acceleration"])
+            else:
+                displacement=fields["solid_displacement"]
+                want={"velocity":x[:,7:10],"displacement":displacement}
+                if native["scheme"]=="generalized_alpha":want["algorithmic_acceleration"]=fields["solid_acceleration"]
+            m=_read(path);cells=m.get_cells_type("tetra")
+            take=part["regions"]==region
+            if (not np.array_equal(cells,part["cells"][take]) or
+                not np.array_equal(m.get_cell_data("physical_tag","tetra"),part["regions"][take]) or
+                not np.array_equal(m.get_cell_data("mesh_element_id","tetra"),part["cell_ids"][take])):
+                raise ValueError("endpoint VTU native cell identities differ")
+            for k,v in (("mesh_node_id",part["ids"]),("owner",part["owners"]),("algebra_node_id",part["algebra"])):
+                if not np.array_equal(m.point_data[k],v):
+                    raise ValueError("endpoint VTU native node identity differs: "+k)
+            if m.points.shape!=part["points"].shape:raise ValueError("endpoint coordinate shape differs")
+            ids=np.unique(cells)
+            if len(ids):
+                difference=float(np.max(np.abs(m.points[ids]-(part["points"]+displacement)[ids])))
+                if not math.isfinite(difference) or difference>native["coordinate_tolerance_m"]:
+                    raise ValueError("endpoint VTU deformation differs")
+                report["max_coordinate_absolute_error"]=max(report["max_coordinate_absolute_error"],difference)
+            for k,v in want.items():
+                a=np.asarray(m.point_data[k],dtype=float).reshape(v.shape)
+                if not np.isfinite(a[ids]).all() or not np.allclose(a[ids],v[ids],rtol=1e-12,atol=native["state_tolerance"]):
+                    raise ValueError("endpoint VTU checkpoint field differs: "+k)
+                if len(ids):
+                    report["max_field_absolute_error"]=max(report["max_field_absolute_error"],float(np.max(np.abs(a[ids]-v[ids]))))
+            if _hash(path)!=digest:raise ValueError("endpoint VTU changed during audit")
+            report["pieces"][file]=digest
+    return report
 
 
 def _endpoint(folder,mesh,part,initial,case,native,cfg,end):
@@ -282,10 +347,8 @@ def _endpoint(folder,mesh,part,initial,case,native,cfg,end):
             audit["global_state"]["transfer_physics_signature"]!=initial[2]["global_state"]["transfer_physics_signature"]):
         raise ValueError("endpoint checkpoint clock or physics identity differs")
     indicator=_indicator(data,fields,cfg["indicator"]);_safe_state(indicator,cfg["policy"])
-    vt=estimate_fsi(mesh,folder/"solution.vtu",folder/"solution_solid.vtu",cfg["indicator"])
-    if not np.allclose(indicator["eta_squared"],vt["eta_squared"],rtol=1e-7,atol=1e-12):
-        raise ValueError("checkpoint and endpoint VTU indicator differ")
-    return {"cells":len(data[1]),"audit":audit,"indicator":indicator,"history":history}
+    snapshots=_audit_snapshots(folder,"solution",part,folder/"checkpoint",native)
+    return {"cells":len(data[1]),"audit":audit,"indicator":indicator,"history":history,"snapshots":snapshots}
 
 
 def _job(folder,source,partition,checkpoint,initial,case,native,cfg,end,strategy,seen,exe,mpi,identity):

@@ -20,7 +20,7 @@ reference/current mass, momentum, kinetic and strain energy, target
 native partitions are prepared by EONSim, and actual new-mesh state import
 rebuilds reduced unknowns inside the solver. Compare endpoint clocks,
 mass residuals, interface kinematics, positive Jacobians and checkpoint
-versus VTU indicators before applying the strict multiobjective gate.
+versus VTU/PVTU native IDs, cells and active nodal fields before applying the strict multiobjective gate.
 Reject failed or nonimproving candidates; the original-mesh continuation
 becomes the accepted input when none passes. Accepted candidates are
 ranked by total/interface indicator and cell count. This is a numerical
@@ -42,3 +42,10 @@ BE, no RCR, external tables, event reset or reference projection. Native
 rank-file partitions only; candidate prepare is serial. No automatic
 distributed remeshing or packed checkpoint import here. No nonnested
 remap, patient validation or automatic temporal-error estimate.
+
+The archived replay workflow consumes exact prior run 49118446160 artifact
+16678431528 (SHA-256 verified), without a solver build or invocation. It
+checks both generalized-alpha and BDF2 accepted step logs/CSV histories,
+rank-local VTU fields and native checkpoints before recomputing the candidate
+gate. If the archive expires, this replay is unavailable, not a numerical
+pass. The separate new two-window physical campaign qualifies execution.
