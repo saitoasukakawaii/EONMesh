@@ -316,6 +316,22 @@ def reconstruct(comm,directory):
         expected=np.column_stack((d["cell_ids"][g],d["cell_ranks"][g]))
         if not np.array_equal(found,expected):raise ValueError("face ghost set differs from reconstructed adjacency")
     phase(comm,ghost_set)
+    # Cross-interface duplicate records must agree on the global face ID
+    # and tag/owner data, not just the face tuple and local adjacency.
+    all_faces=d["boundary"].copy()
+    xyz=all_faces[:,1:4]
+    if len(xyz):
+        xyz[:]=np.take_along_axis(xyz,(xyz.argmin(axis=1)[:,None]+np.arange(3))%3,axis=1)
+    routed=exchange(comm,all_faces,_route(np.sort(xyz,axis=1),comm.size))
+    def check_duplicate_physical():
+        if not len(routed):return
+        keys=np.sort(routed[:,1:4],axis=1)
+        a,start,count=_groups(np.column_stack((keys,routed)),3)
+        if np.any(count>2):raise ValueError("physical face duplicated on too many ranks")
+        left=start[count==2]
+        if not np.array_equal(a[left,3:],a[left+1,3:]):
+            raise ValueError("cross-rank physical face records differ")
+    phase(comm,check_duplicate_physical)
     boundary=phase(comm,lambda:_physical(d,comm.rank,adj))
     total_faces=_global_ids(comm,boundary[:,0])
     volume={"cell_ids":d["cell_ids"][own],"cells":d["cells"][own],
