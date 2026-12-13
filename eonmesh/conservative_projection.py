@@ -5,7 +5,6 @@ over tetrahedral subdivisions. Operates on one valid nonoverlapping material
 domain at a time. Both meshes must cover the same reference volume. This is
 a floating-point serial reference method, not an ALE momentum/energy remap.
 """
-from itertools import combinations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import numpy as np
@@ -15,22 +14,19 @@ from .config import keys,number
 from .quality import analyze
 from .partition import _load
 from .prolong import _arrays,_domain,_integral
-
-TRIPLES=np.array(list(combinations(range(8),3)),dtype=np.int64)
-
+from .conservative_remap import build_map,intersection_subtetrahedra
 
 def settings(cfg):
-    keys(cfg,(),("degree","geometry_tolerance","coverage_tolerance","integral_tolerance",
+    keys(cfg,(),("degree","coverage_tolerance","integral_tolerance",
                  "max_pair_checks","max_intersections","coordinate_tolerance_m"))
     degree=cfg.get("degree",1);pairs=cfg.get("max_pair_checks",2000000);n=cfg.get("max_intersections",100000)
     if type(degree) is not int or degree not in (0,1) or type(pairs) is not int or not 1<=pairs<=20000000 or type(n) is not int or not 1<=n<=1000000:
         raise ValueError("invalid reference projection degree/work bounds")
-    eps=number(cfg.get("geometry_tolerance",1e-11),"geometry_tolerance")
-    cov=number(cfg.get("coverage_tolerance",1e-8),"coverage_tolerance")
+    cov=number(cfg.get("coverage_tolerance",2e-9),"coverage_tolerance")
     cons=number(cfg.get("integral_tolerance",1e-8),"integral_tolerance")
-    if not 1e-14<=eps<=1e-7 or not eps<=cov<=1e-5 or not eps<=cons<=1e-5:
+    if not 0<cov<=1e-8 or not 0<cons<=1e-8:
         raise ValueError("invalid dimensionless projection tolerances")
-    return {"degree":degree,"geometry_tolerance":eps,"coverage_tolerance":cov,
+    return {"degree":degree,"coverage_tolerance":cov,
             "integral_tolerance":cons,"max_pair_checks":pairs,"max_intersections":n,
             "coordinate_tolerance_m":number(cfg.get("coordinate_tolerance_m",1e-10),"coordinate_tolerance_m")}
 
@@ -41,48 +37,8 @@ def _basis(tet):
     return np.linalg.inv(mat)
 
 
-def _planes(basis):
-    g=basis[1:].T
-    norm=np.linalg.norm(g,axis=1)
-    # inside: gradient dot x >= -constant
-    return g/norm[:,None],-basis[0]/norm
-
-
 def _bary(points,basis):
     return np.column_stack((np.ones(len(points)),points))@basis
-
-
-def _intersection(a,b,ab,bb,tol):
-    """Return convex intersection as center-to-triangulated-hull tetrahedra.
-
-    All original vertices and all independent triples of supporting planes
-    are checked against the full eight half-spaces. Tolerance is relative
-    to a common domain length; small unresolved overlaps fail coverage.
-    """
-    from scipy.spatial import ConvexHull,QhullError
-    A,da=_planes(ab);B,db=_planes(bb)
-    planes=np.vstack((A,B));rhs=np.r_[da,db]
-    mats=planes[TRIPLES];ds=rhs[TRIPLES]
-    ok=np.abs(np.linalg.det(mats))>64*np.finfo(float).eps
-    solved=np.linalg.solve(mats[ok],ds[ok,:,None])[:,:,0] if np.any(ok) else np.empty((0,3))
-    candidates=np.vstack((a,b,solved))
-    candidates=candidates[np.all(candidates@planes.T>=rhs-tol,axis=1)]
-    vertices=[]
-    for q in candidates:
-        if not vertices or np.min(np.max(np.abs(np.asarray(vertices)-q),axis=1))>tol:
-            vertices.append(q)
-    if len(vertices)<4:return np.empty((0,4,3)),np.empty(0)
-    points=np.asarray(vertices);center=points.mean(axis=0)
-    if np.linalg.matrix_rank(points-center,tol=tol)<3:return np.empty((0,4,3)),np.empty(0)
-    try:hull=ConvexHull(points)
-    except QhullError as exc:raise ValueError("unresolved tetrahedral overlap geometry") from exc
-    tetra=np.concatenate((np.broadcast_to(center,(len(hull.simplices),1,3)),
-                         points[hull.simplices]),axis=1)
-    v=np.abs(np.linalg.det(tetra[:,1:]-tetra[:,:1]))/6
-    if not np.isfinite(v).all() or not np.isclose(v.sum(),hull.volume,rtol=1e-10,atol=tol**3):
-        raise ValueError("intersection hull subdivision volume differs")
-    good=v>0.
-    return tetra[good],v[good]
 
 
 def _validate(points,cells):
@@ -95,14 +51,6 @@ def _validate(points,cells):
     return p,t.astype(np.int64),result.volumes
 
 
-def _coverage(accum,expected,tolerance,which):
-    rel=np.abs(accum-expected)/expected
-    if not np.isfinite(rel).all() or np.any(rel>tolerance):
-        i=int(np.argmax(rel))
-        raise ValueError(f"{which} overlap coverage differs at cell {i+1}: {rel[i]:.6g}")
-    return float(rel.max())
-
-
 def project(source_points,source_cells,target_points,target_cells,values,config=None):
     """P0 overlap averaging or P1 consistent-mass L2 projection.
 
@@ -112,49 +60,38 @@ def project(source_points,source_cells,target_points,target_cells,values,config=
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.linalg import spsolve
-    cfg=settings(config or {});degree=cfg["degree"];tol=cfg["geometry_tolerance"]
+    cfg=settings(config or {});degree=cfg["degree"]
     p,t,sv=_validate(source_points,source_cells);q,u,tv=_validate(target_points,target_cells)
     val=np.asarray(values,dtype=float);scalar=val.ndim==1
     if scalar:val=val[:,None]
     if val.ndim!=2 or val.shape[0]!=(len(p) if degree else len(t)) or not val.shape[1] or not np.isfinite(val).all():
         raise ValueError("invalid source projection field")
-    if len(t)*len(u)>cfg["max_pair_checks"]:
-        raise ValueError("reference projection pair-check budget exceeded")
-    origin=np.minimum(p.min(axis=0),q.min(axis=0))
-    length=float(np.max(np.maximum(p.max(axis=0),q.max(axis=0))-origin))
-    if not np.isfinite(length) or length<=0:raise ValueError("invalid projection length scale")
-    a=((p-origin)/length)[t];b=((q-origin)/length)[u]
-    factor=length**3
-    if not np.isfinite(factor) or factor<=0:raise ValueError("invalid projection volume scale")
-    sb=np.array([_basis(v) for v in a]);tb=np.array([_basis(v) for v in b])
-    low=a.min(axis=1);high=a.max(axis=1)
-    sx=np.zeros(len(t));tx=np.zeros(len(u))
-    rhs=np.zeros((len(q) if degree else len(u),val.shape[1]))
-    count=0;subcells=0
-    for j,tet in enumerate(b):
-        candidate=np.flatnonzero(np.all(high>=tet.min(axis=0)-tol,axis=1)&
-                                  np.all(low<=tet.max(axis=0)+tol,axis=1))
-        for i in candidate:
-            pieces,vol=_intersection(a[i],tet,sb[i],tb[j],tol)
-            if not len(vol):continue
-            count+=1;subcells+=len(vol)
-            if count>cfg["max_intersections"]:raise ValueError("reference projection intersection budget exceeded")
-            vol=vol*factor
-            v=vol.sum();sx[i]+=v;tx[j]+=v
-            if degree==0:rhs[j]+=v*val[i];continue
+    # Reuse MOPT-33's existing deterministic BVH, overlap coverage,
+    # material barrier and P0 transfer; do not duplicate geometry search.
+    overlap=build_map(p,t,np.full(len(t),10),q,u,np.full(len(u),10),
+                      tolerance=cfg["coverage_tolerance"],max_pairs=cfg["max_pair_checks"])
+    if len(overlap.volumes)>cfg["max_intersections"]:
+        raise ValueError("reference projection intersection budget exceeded")
+    coverage=overlap.validate()
+    sc=coverage["source_max_relative_coverage_error"];tc=coverage["target_max_relative_coverage_error"]
+    count=len(overlap.volumes);subcells=0
+    if degree==0:
+        out,_=overlap.apply(val);linear_error=0.
+    else:
+        rhs=np.zeros((len(q),val.shape[1]))
+        for i,j,measure in zip(overlap.source,overlap.target,overlap.volumes):
+            pieces,vol,origin,length=intersection_subtetrahedra(p[t[i]],q[u[j]])
+            if not len(vol) or not np.isclose(vol.sum(),measure,rtol=2e-10,atol=0):
+                raise ValueError("common refinement piece volume differs from overlap map")
+            subcells+=len(vol)
+            sb=_basis((p[t[i]]-origin)/length)
+            tb=_basis((q[u[j]]-origin)/length)
             X=pieces.reshape(-1,3)
-            phi=_bary(X,tb[j]).reshape(-1,4,4)
-            src=(_bary(X,sb[i])@val[t[i]]).reshape(-1,4,val.shape[1])
-            # For affine f,g over a tetrahedron, integral f*g =
-            # V/20 * ((sum f)(sum g) + sum(f_a*g_a)).
+            phi=_bary(X,tb).reshape(-1,4,4)
+            src=(_bary(X,sb)@val[t[i]]).reshape(-1,4,val.shape[1])
             contribution=(np.einsum("ni,nj->nij",phi.sum(axis=1),src.sum(axis=1))
                           +np.einsum("nki,nkj->nij",phi,src))
             rhs[u[j]]+=np.einsum("n,nij->ij",vol/20,contribution)
-    sc=_coverage(sx,sv,cfg["coverage_tolerance"],"source")
-    tc=_coverage(tx,tv,cfg["coverage_tolerance"],"target")
-    if degree==0:
-        out=rhs/tv[:,None];linear_error=0.
-    else:
         row=np.repeat(u,4,axis=1).ravel();col=np.tile(u,(1,4)).ravel()
         local=(np.ones((4,4))+np.eye(4))/20
         data=(tv[:,None,None]*local).ravel()
@@ -168,7 +105,7 @@ def project(source_points,source_cells,target_points,target_cells,values,config=
     if not np.isfinite(out).all() or not np.isfinite(error).all() or np.any(error>cfg["integral_tolerance"]*np.maximum(scale,np.finfo(float).tiny)):
         raise ValueError("projected componentwise integral differs")
     receipt={"format":1,"degree":degree,"source_cells":len(t),"target_cells":len(u),
-             "intersection_pairs":count,"intersection_subtetrahedra":subcells,
+             "intersection_pairs":count,"candidate_pairs":coverage["candidate_pairs"],"intersection_subtetrahedra":subcells,
              "max_source_coverage_relative_error":sc,"max_target_coverage_relative_error":tc,
              "linear_relative_residual":linear_error,"integral_before":initial.tolist(),
              "integral_after":final.tolist(),"integral_absolute_error":error.tolist(),

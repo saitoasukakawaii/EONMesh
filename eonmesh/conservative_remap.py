@@ -30,8 +30,8 @@ def _planes(t):
     return a/lengths[:,None], b/lengths
 
 
-def intersection_volume(left, right):
-    """Volume of two positive tetrahedra (zero for disjoint/touching cells)."""
+def _intersection_hull(left, right):
+    """Common normalized convex hull of two tetrahedra, or None."""
     from scipy.spatial import ConvexHull, QhullError
 
     x,y = (np.asarray(v,dtype=float) for v in (left,right))
@@ -39,7 +39,7 @@ def intersection_volume(left, right):
         raise ValueError("expected finite tetrahedra of shape (4,3)")
     if np.any(np.minimum(x.max(axis=0),y.max(axis=0))
               <=np.maximum(x.min(axis=0),y.min(axis=0))):
-        return 0.
+        return None
     lo=np.minimum(x.min(axis=0),y.min(axis=0))
     hi=np.maximum(x.max(axis=0),y.max(axis=0))
     scale=float((hi-lo).max())
@@ -64,11 +64,11 @@ def intersection_volume(left, right):
         if not any(np.max(np.abs(point-v))<=_DEDUP for v in unique):
             unique.append(point)
     if len(unique)<4:
-        return 0.
+        return None
     vertices=np.asarray(unique)
     singular=np.linalg.svd(vertices-vertices[0],compute_uv=False)
     if singular[-1]<=64*np.finfo(float).eps*max(1.,singular[0]):
-        return 0.
+        return None
     try:
         hull=ConvexHull(vertices)
     except QhullError as exc:
@@ -76,7 +76,35 @@ def intersection_volume(left, right):
     volume=float(hull.volume*scale**3)
     if not np.isfinite(volume) or volume<=0:
         raise ValueError("unrepresentable tetrahedron intersection volume")
-    return volume
+    return vertices,hull,lo,scale
+
+
+
+def intersection_volume(left,right):
+    """Volume of two positive tetrahedra (zero for disjoint/touching cells)."""
+    value=_intersection_hull(left,right)
+    if value is None:return 0.
+    _,hull,_,scale=value
+    return float(hull.volume*scale**3)
+
+
+def intersection_subtetrahedra(left,right):
+    """Positive-volume common-refinement pieces in pair-normalized coordinates.
+
+    Return pieces, physical volumes, origin and scale. Keep the same robust
+    halfspace, conditioning and hull calculation as intersection_volume.
+    """
+    value=_intersection_hull(left,right)
+    if value is None:return np.empty((0,4,3)),np.empty(0),None,None
+    vertices,hull,lo,scale=value
+    center=vertices.mean(axis=0)
+    pieces=np.concatenate((np.broadcast_to(center,(len(hull.simplices),1,3)),
+                           vertices[hull.simplices]),axis=1)
+    volumes=np.abs(np.linalg.det(pieces[:,1:]-pieces[:,:1]))/6*scale**3
+    if not np.isfinite(volumes).all() or not np.isclose(volumes.sum(),hull.volume*scale**3,rtol=2e-10,atol=0):
+        raise ValueError("intersection hull subdivision volume differs")
+    good=volumes>0
+    return pieces[good],volumes[good],lo,scale
 
 
 class _AabbTree:

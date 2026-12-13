@@ -2,6 +2,7 @@ import unittest
 from importlib.util import find_spec
 import numpy as np
 from eonmesh.conservative_projection import project
+from eonmesh.conservative_remap import intersection_volume,intersection_subtetrahedra
 from eonmesh.quality import _metrics
 from eonmesh.cavity import oriented
 
@@ -13,6 +14,13 @@ U=oriented(P,np.asarray(T)^4)
 
 @unittest.skipUnless(find_spec("scipy"),"requires SciPy intersection hull and mass solve")
 class ConservativeProjectionTests(unittest.TestCase):
+    def test_shared_hull_volume_and_pieces(self):
+        a=P[T[0]];b=a*.5+a[0]*.5
+        pieces,vol,origin,scale=intersection_subtetrahedra(a,b)
+        self.assertGreater(len(vol),0)
+        self.assertAlmostEqual(vol.sum(),intersection_volume(a,b),places=14)
+        self.assertAlmostEqual(vol.sum(),1/48,places=14)
+
     def test_nonnested_affine_and_vector(self):
         values=np.column_stack((1+P@np.array([1.,2.,3.]),2-P[:,1],-P[:,0]+P[:,2]))
         actual,receipt=project(P,T,P,U,values)
