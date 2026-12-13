@@ -145,6 +145,7 @@ def main(argv=None):
     mixed = commands.add_parser("optimize-mixed", help="relocate a verified Tet4/Wedge6 bundle")
     mixed.add_argument("source", type=Path)
     mixed.add_argument("--settings", type=Path)
+    mixed.add_argument("--native",action="store_true",help="use the native PETSc mixed elliptic solver")
     mixed.add_argument("-o", "--out", type=Path, required=True)
     curved = commands.add_parser("optimize-curved", help="optimize complete Gmsh Q2/Q3 Hex geometry")
     curved.add_argument("source", type=Path)
@@ -161,7 +162,7 @@ def main(argv=None):
             from .mixed_workflow import optimize
             from .config import load_json
 
-            report=optimize(args.source,args.out,load_json(args.settings) if args.settings else {})
+            report=optimize(args.source,args.out,load_json(args.settings) if args.settings else {},native=args.native)
             print(json.dumps(report,indent=2,allow_nan=False))
             return 0
         if args.command == "optimize-curved":
