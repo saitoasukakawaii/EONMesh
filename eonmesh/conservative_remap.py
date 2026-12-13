@@ -30,8 +30,8 @@ def _planes(t):
     return a/lengths[:,None], b/lengths
 
 
-def intersection_volume(left, right):
-    """Volume of two positive tetrahedra (zero for disjoint/touching cells)."""
+def _intersection_geometry(left, right):
+    """Normalized convex overlap geometry and physical volume, or None."""
     from scipy.spatial import ConvexHull, QhullError
 
     x,y = (np.asarray(v,dtype=float) for v in (left,right))
@@ -39,7 +39,7 @@ def intersection_volume(left, right):
         raise ValueError("expected finite tetrahedra of shape (4,3)")
     if np.any(np.minimum(x.max(axis=0),y.max(axis=0))
               <=np.maximum(x.min(axis=0),y.min(axis=0))):
-        return 0.
+        return None
     lo=np.minimum(x.min(axis=0),y.min(axis=0))
     hi=np.maximum(x.max(axis=0),y.max(axis=0))
     scale=float((hi-lo).max())
@@ -64,11 +64,11 @@ def intersection_volume(left, right):
         if not any(np.max(np.abs(point-v))<=_DEDUP for v in unique):
             unique.append(point)
     if len(unique)<4:
-        return 0.
+        return None
     vertices=np.asarray(unique)
     singular=np.linalg.svd(vertices-vertices[0],compute_uv=False)
     if singular[-1]<=64*np.finfo(float).eps*max(1.,singular[0]):
-        return 0.
+        return None
     try:
         hull=ConvexHull(vertices)
     except QhullError as exc:
@@ -76,7 +76,13 @@ def intersection_volume(left, right):
     volume=float(hull.volume*scale**3)
     if not np.isfinite(volume) or volume<=0:
         raise ValueError("unrepresentable tetrahedron intersection volume")
-    return volume
+    return a,b,vertices,hull.simplices,scale,volume
+
+
+def intersection_volume(left, right):
+    """Volume of two positive tetrahedra (zero for disjoint/touching cells)."""
+    overlap=_intersection_geometry(left,right)
+    return 0. if overlap is None else overlap[-1]
 
 
 class _AabbTree:
