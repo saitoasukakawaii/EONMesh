@@ -109,6 +109,10 @@ def _generate(geometry, scale, source):
         from . import dissection
 
         return dissection.generate(geometry, scale)
+    if geometry["type"] == "tet_mesh":
+        from . import tet_mesh
+
+        return tet_mesh.generate(geometry,scale,source)
     if geometry["type"] == "labelled_tet":
         from . import labelled_tet
 
@@ -133,7 +137,7 @@ def _stage(directory, cfg, source, scale, threshold):
     a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg or "repair" in cfg) else threshold)
     tags = label_faces(a, boundary)
     domains = split(points, cells, regions, a, tags)
-    if geom["type"] == "labelled_tet":
+    if geom["type"] in ("labelled_tet","tet_mesh"):
         from .topology import audit_domains
 
         if not audit_domains(domains)["strict_pass"]:
@@ -432,7 +436,7 @@ def check(directory):
         verify(directory, points, cells, regions, a, tags, cfg["geometry"])
     if lines is not None:
         lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
-    if cfg["geometry"]["type"] == "labelled_tet":
+    if cfg["geometry"]["type"] in ("labelled_tet","tet_mesh"):
         from .topology import audit_domains
 
         if not audit_domains(domains)["strict_pass"]:

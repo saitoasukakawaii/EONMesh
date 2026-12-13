@@ -71,8 +71,9 @@ def recipe(path):
         "hybrid",
         "dissection",
         "labelled_tet",
+        "tet_mesh",
     ):
-        raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection or labelled_tet")
+        raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection, labelled_tet or tet_mesh")
     source = None
     if "adapt" in cfg and isinstance(cfg["adapt"], dict) and cfg["adapt"].get("domain") == "fluid":
         if cfg["adapt"].get("preserve_surface", True) is not True or "quality_guard" not in cfg["adapt"]:
@@ -98,7 +99,7 @@ def recipe(path):
         raise ValueError("MMG3D adaptation does not transport dissection anatomy IDs")
     if geometry["type"] == "labelled_tet" and "centerline" in cfg:
         raise ValueError("labelled_tet import does not rebuild anatomical centerlines")
-    if geometry["type"] in ("surface", "cad", "labelled_tet"):
+    if geometry["type"] in ("surface", "cad", "labelled_tet", "tet_mesh"):
         if not isinstance(geometry.get("path"), str) or not geometry["path"]:
             raise ValueError("geometry.path must name a file")
         source = (Path(path).resolve().parent / geometry["path"]).resolve(strict=True)

@@ -164,7 +164,9 @@ def _verify(source, directory, data):
     return report
 
 
-def export_partition(source, destination, parts):
+def export_partition(source, destination, parts, *, workers=1):
+    if type(workers) is not int or not 1 <= workers <= 32:
+        raise ValueError("partition workers must be in [1,32]")
     source, dest = Path(source), Path(destination).absolute()
     if dest.exists() or dest.is_symlink():
         raise FileExistsError(dest)
@@ -175,13 +177,22 @@ def export_partition(source, destination, parts):
     with TemporaryDirectory(dir=dest.parent, prefix=".eonmesh-partition-") as tmp:
         stage = Path(tmp) / "partition"
         stage.mkdir()
-        stats = {}
-        for rank in range(parts):
+        def write_rank(rank):
             volume, boundary, info = _rank(data, layout, rank)
-            stats[str(rank)] = info
             meshio.write(stage / f"rank-{rank:04d}-volume.vtu", volume)
             if boundary is not None:
                 meshio.write(stage / f"rank-{rank:04d}-boundary.vtu", boundary)
+            return str(rank),info
+
+        if workers == 1:
+            stats = dict(map(write_rank,range(parts)))
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            # One independent file set per rank, no concurrent shared writer.
+            # Exceptions cancel publication; the entire temporary stage is removed.
+            with ThreadPoolExecutor(max_workers=min(workers,parts)) as pool:
+                stats = dict(pool.map(write_rank,range(parts)))
         report = {"format": 1, "method": "rcb", "parts": parts, "ghost_layers": 1,
                   "cut_faces": layout[2], "source_manifest_sha256": digest, "ranks": stats,
                   "sha256": {p.name: _hash(p) for p in stage.iterdir()}}

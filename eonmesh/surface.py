@@ -198,7 +198,7 @@ def _validate_fill(expected, expected_volume, xyz, cells, exterior, markers):
 
 def generate(config, scale, path):
     backend = config.get("backend", "tetgen")
-    common = ("ports", "face_data", "face_map", "wall", "backend", "boundary_layer")
+    common = ("ports", "face_data", "face_map", "wall", "backend", "boundary_layer", "surface_size")
     if backend == "tetgen":
         keys(config, ("type", "path", "max_volume"), (*common, "min_ratio"))
     elif backend == "netgen":
@@ -234,6 +234,12 @@ def generate(config, scale, path):
         path, config.get("ports", []), config.get("face_data"), config.get("face_map")
     )
     check_intersections(points, faces, context="input lumen")
+    original = (points,faces,tags)
+    if "surface_size" in config:
+        from .surface_size import refine
+
+        points,faces,tags,_ = refine(points,faces,tags,config["surface_size"])
+        check_intersections(points,faces,context="refined input lumen")
     expected = _areas(points, faces, tags)
     # Compute the independent oriented volume before passing arrays to a backend.
     a, b, c = (points - points[0])[faces.T]
@@ -253,7 +259,7 @@ def generate(config, scale, path):
     if wall is not None:
         xyz, cells, regions, boundary = _extrude(
             xyz, cells, exterior, markers, thickness, layers, smoothing, growth, weighting,
-            (points, faces, tags) if normal_source == "reference" else None
+            original if normal_source == "reference" else None
         )
     else:
         regions = np.full(len(cells), FLUID)
