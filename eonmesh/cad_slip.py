@@ -192,3 +192,135 @@ def relocate(points, cells, regions, patches, project, cfg, *, scale):
                       "attempted_moves": attempted, "accepted_moves": accepted,
                       "projection_rejections": rejected_projection, "passes_executed": passes,
                       "moved_nodes": len(moved), "before": initial.report, "after": after.report}
+
+
+def cad_projection(model, surfaces, scale, cad_tolerance):
+    """Closest point on the assigned trimmed OCC face, not on its extension."""
+    curves = {face: [abs(tag) for dim, tag in model.getBoundary(
+        [(2, face)], combined=False, oriented=False, recursive=False) if dim == 1]
+        for face in surfaces}
+
+    def project(face, point):
+        try:
+            coord = np.asarray(point, dtype=float)/scale
+            closest, _ = model.getClosestPoint(2, face, coord)
+            closest = np.asarray(closest, dtype=float)
+            if closest.shape != (3,) or not np.isfinite(closest).all():
+                raise ValueError("invalid OCC closest point")
+            # Reconstruct parametrization explicitly; the closest point can
+            # belong to the underlying untrimmed surface.
+            uv = np.asarray(model.getParametrization(2, face, closest), dtype=float)
+            if uv.shape != (2,) or not np.isfinite(uv).all() or model.isInside(
+                    2, face, uv, parametric=True) != 1:
+                raise ValueError("projection outside trimmed CAD face")
+            value = np.asarray(model.getValue(2, face, uv), dtype=float)
+            if value.shape != (3,) or not np.isfinite(value).all() or np.linalg.norm(
+                    value-closest) > cad_tolerance:
+                raise ValueError("CAD parameter readback mismatch")
+            # Do not slide across a CAD edge (even when both adjoining
+            # surfaces have the same physical tag). Unsupported queries
+            # fail closed rather than dropping the constraint.
+            for curve in curves[face]:
+                edge, _ = model.getClosestPoint(1, curve, value)
+                edge = np.asarray(edge, dtype=float)
+                if edge.shape != (3,) or not np.isfinite(edge).all() or np.linalg.norm(
+                        edge-value) <= cad_tolerance:
+                    raise ValueError("CAD projection touches a feature curve")
+            return value*scale, model.getNormal(face, uv)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError("OCC face projection failed") from exc
+
+    return project
+
+
+def apply_cad(model, data, exterior, scale, cfg, evidence=None):
+    """Use exact mesh node classifications from the current Gmsh CAD model."""
+    p = settings(cfg)
+    if not set(p["surfaces"]) <= set(exterior):
+        raise ValueError("surface_slip requires selected exterior CAD face IDs")
+    points, cells, regions, boundary = data
+    ids = np.sort(model.mesh.getNodes(returnParametricCoord=False)[0])
+    if len(ids) != len(points) or len(np.unique(ids)) != len(ids):
+        raise ValueError("CAD node identity mismatch")
+    patches = {}
+    for face in p["surfaces"]:
+        interior_ids = model.mesh.getNodes(2, face, includeBoundary=False,
+                                           returnParametricCoord=False)[0]
+        indices = np.searchsorted(ids, interior_ids)
+        if np.any(indices >= len(ids)) or not np.array_equal(ids[indices], interior_ids):
+            raise ValueError("CAD surface references unknown mesh node")
+        for a in indices:
+            if int(a) in patches:
+                raise ValueError("ambiguous CAD surface node identity")
+            patches[int(a)] = face
+    project = cad_projection(model, p["surfaces"], scale, p["cad_tolerance"])
+    result, _, receipt = relocate(points, cells, regions, patches, project, p, scale=scale)
+    if evidence is not None:
+        classification = np.zeros(len(points), dtype=np.int64)
+        for a, face in patches.items():
+            classification[a] = face
+        evidence.update(before=points.copy(), classification=classification, receipt=receipt)
+    return result, cells, regions, boundary
+
+
+BEFORE = "cad_slip_before.vtu"
+REPORT = "cad_slip.json"
+
+
+def write(directory, evidence, cells, regions):
+    import meshio
+
+    from .bundle import _write_json
+    meshio.write_points_cells(directory/BEFORE, evidence["before"], [("tetra", cells)],
+                              cell_data={"RegionID": [regions]},
+                              point_data={"CADSurfaceID": evidence["classification"]})
+    _write_json(directory/REPORT, evidence["receipt"])
+
+
+def verify(directory, points, cells, regions, cfg):
+    """Offline geometry acceptance; CAD trim membership requires original OCC model."""
+    from .bundle import _consistent, _read
+    from .config import load_json
+
+    p = settings(cfg)
+    snapshot = _read(directory/BEFORE)
+    if ([b.type for b in snapshot.cells] != ["tetra"]
+            or not np.array_equal(snapshot.cells[0].data, cells)
+            or not np.array_equal(snapshot.cell_data["RegionID"][0], regions)
+            or snapshot.points.shape != points.shape):
+        raise ValueError("CAD slip changed topology or labels")
+    old = snapshot.points
+    classification = snapshot.point_data["CADSurfaceID"]
+    if classification.shape != (len(points),) or classification.dtype.kind not in "iu" or np.any(
+            classification < 0):
+        raise ValueError("invalid CAD slip source classification")
+    patches = {int(a): int(classification[a]) for a in np.flatnonzero(classification)}
+    a, b = analyze(old, cells, regions), analyze(points, cells, regions)
+    free, _, _ = _eligible(cells, regions, a, patches, len(points), p["surfaces"])
+    moved = np.flatnonzero(np.any(old != points, axis=1))
+    if any(i not in free for i in moved) or np.any(b.volumes < p["min_relative_volume"]*a.volumes):
+        raise ValueError("CAD slip changed a fixed node or violated the relative volume floor")
+    exterior = a.faces[a.neighbors < 0]
+    u, v = old[exterior], points[exterior]
+    nu = np.cross(u[:,1]-u[:,0], u[:,2]-u[:,0])
+    nv = np.cross(v[:,1]-v[:,0], v[:,2]-v[:,0])
+    if np.any(np.einsum("ij,ij->i", nu, nv) <= 1e-8*np.einsum("ij,ij->i", nu, nu)):
+        raise ValueError("CAD slip reversed an exterior face")
+    for r in np.unique(regions):
+        mask = regions == r
+        total = float(a.volumes[mask].sum())
+        if (abs(float(b.volumes[mask].sum())-total) > p["volume_tolerance"]*total
+                or not _dominates(b.mean_ratio[mask], a.mean_ratio[mask])):
+            raise ValueError("CAD slip degraded material quality or volume")
+    receipt = load_json(directory/REPORT)
+    counts = ("attempted_moves", "accepted_moves", "projection_rejections", "passes_executed")
+    if (receipt.get("format") != 1 or receipt.get("settings") != p
+            or receipt.get("eligible_nodes") != len(free) or receipt.get("moved_nodes") != len(moved)
+            or any(type(receipt.get(k)) is not int or receipt[k] < 0 for k in counts)
+            or not len(moved) <= receipt["accepted_moves"] <= receipt["attempted_moves"] <= p["max_moves"]
+            or not receipt["passes_executed"] <= p["passes"]
+            or not _consistent(receipt["before"], a.report)
+            or not _consistent(receipt["after"], b.report)):
+        raise ValueError("CAD slip receipt disagrees with independently reconstructed mesh")
