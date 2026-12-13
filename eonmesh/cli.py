@@ -73,6 +73,29 @@ def main(argv=None):
     fsi_est.add_argument("solid",type=Path)
     fsi_est.add_argument("--settings",type=Path,required=True)
     fsi_est.add_argument("-o","--out",type=Path,required=True)
+    native = commands.add_parser("audit-native-fsi", help="read-only native EONSim v3 elastic FSI state audit")
+    native.add_argument("source",type=Path)
+    native.add_argument("partition",type=Path)
+    native.add_argument("checkpoint",type=Path)
+    native.add_argument("--settings",type=Path,required=True)
+    native.add_argument("-o","--out",type=Path,required=True)
+    ntransfer = commands.add_parser("transfer-native-fsi", help="export neutral nested native FSI state, not restart")
+    ntransfer.add_argument("source",type=Path)
+    ntransfer.add_argument("derived",type=Path)
+    ntransfer.add_argument("partition",type=Path)
+    ntransfer.add_argument("checkpoint",type=Path)
+    ntransfer.add_argument("--settings",type=Path,required=True)
+    ntransfer.add_argument("-o","--out",type=Path,required=True)
+    accept = commands.add_parser("assess-fsi-candidate", help="recompute source-linked FSI candidate acceptance")
+    accept.add_argument("source",type=Path)
+    accept.add_argument("derived",type=Path)
+    accept.add_argument("before_fluid",type=Path)
+    accept.add_argument("before_solid",type=Path)
+    accept.add_argument("after_fluid",type=Path)
+    accept.add_argument("after_solid",type=Path)
+    accept.add_argument("--indicator",type=Path,required=True)
+    accept.add_argument("--policy",type=Path,required=True)
+    accept.add_argument("-o","--out",type=Path,required=True)
     cycle = commands.add_parser("adaptive-poisson", help="resumable manufactured Poisson solve/mark/refine loop")
     cycle.add_argument("source",type=Path)
     cycle.add_argument("--solver",type=Path,required=True)
@@ -168,6 +191,24 @@ def main(argv=None):
                       if args.command == "hotspots" else metric_bundle(args.out))
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
+        if args.command in ("audit-native-fsi","transfer-native-fsi","assess-fsi-candidate"):
+            from .config import load_json
+            if args.command=="transfer-native-fsi":
+                from .native_state import transfer
+                report=transfer(args.source,args.derived,args.partition,args.checkpoint,
+                                load_json(args.settings),args.out)
+            else:
+                if args.command=="audit-native-fsi":
+                    from .native_state import audit
+                    report=audit(args.source,args.partition,args.checkpoint,load_json(args.settings))
+                else:
+                    from .adaptive_accept import assess
+                    report=assess(args.source,args.derived,args.before_fluid,args.before_solid,
+                                  args.after_fluid,args.after_solid,load_json(args.indicator),load_json(args.policy))
+                with args.out.open("x",encoding="utf8") as stream:
+                    json.dump(report,stream,indent=2,allow_nan=False);stream.write("\n")
+            print(json.dumps(report,indent=2,allow_nan=False))
+            return 1 if args.command=="assess-fsi-candidate" and not report["accepted"] else 0
         if args.command=="adaptive-poisson":
             from .cycle import run
             from .config import load_json
