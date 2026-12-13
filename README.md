@@ -1,54 +1,69 @@
 # EONMesh
 
-面向 EONSim 的 CFD / FSI 四面体网格工具。用一份 JSON 指定几何、边界和尺寸，输出米制的 Gmsh 2.2 ASCII 网格、ParaView 可视化文件和质量报告。流体和固体使用同一组界面节点与三角形，导出时拆分为独立文件。
+面向血管 CFD 与流固耦合的网格工具。通过本地网页或命令行生成网格，检查几何、单元质量和界面配对，导出 EONSim 所需的米制 MSH、边界标签和 ParaView 文件。
 
-[配置与边界说明](docs/workflow.md) · [示例输入](examples) · [验证记录](docs/verification.md) · [持续集成](https://github.com/saitoasukakawaii/EONMesh/actions/workflows/test.yml)
+[几何与边界](docs/workflow.md) · [中心线及重网格](docs/adaptation.md) · [示例输入](examples) · [验证记录](docs/verification.md) · [自动测试](https://github.com/saitoasukakawaii/EONMesh/actions/workflows/test.yml)
 
-## 快速开始
+![EONMesh 0.2.0 在浏览器中对双破口夹层做纵向剖切](docs/workbench.png)
 
-需要 Python 3.10 或更高版本。在仓库根目录运行以下命令。仅使用参数化管道可安装 `python -m pip install .`。安装 `.[surface]` 可使用 TetGen，`.[vtp]` 另含 VTK，`.[cad]` 提供 Gmsh。Linux 使用 Gmsh 时可能需要先安装系统库 `libglu1-mesa`。
+## 从本地工作台开始
+
+在 Linux 或 WSL 的仓库根目录安装。完整环境已在 Linux x86-64、Python 3.12 上验证。Gmsh 可能需要先安装系统库 `libglu1-mesa`。
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install ".[all]"
-eonmesh build examples/tube-fsi.json -o out/tube-fsi
-eonmesh check out/tube-fsi
-eonmesh build examples/tube-cfd.json -o out/tube-cfd
-eonmesh inspect examples/lumen.obj
-eonmesh build examples/surface-fsi.json -o out/surface-fsi
-eonmesh inspect examples/two-solids.brep
-eonmesh build examples/cad-fsi.json -o out/cad-fsi
+eonmesh gui
 ```
 
-上例适用于 Linux、macOS 和 WSL。Windows PowerShell 对应的环境激活命令为 `.venv\Scripts\Activate.ps1`。输出路径必须尚不存在。构建先写临时目录，回读核验通过后才发布结果。用 ParaView 打开 `volume.vtu` 按 RegionID 或 MeanRatio 着色，打开 `boundaries.vtu` 按 BoundaryID 查看边界。
+打开 [本地工作台](http://127.0.0.1:8501)。左侧选择模板，修改 JSON 后点击“生成并校验网格”。可切换解剖分区、区域、边界和质量着色，沿 X、Y、Z 轴剖切，旋转缩放并下载结果。网页只监听本机地址。需要换端口时可运行 `eonmesh gui --port 8510`。
 
-## 几何输入
+上传自己的几何时，选表面或 CAD 模板，把 `geometry.path` 改成文件名。先用 `eonmesh inspect` 确认开口或几何面编号。工作台使用临时目录，离开页面前请下载网格包和配方。原始几何文件需另行保留。适合本机使用可信几何和配方，浏览器展示大型网格时内存占用会增加。
 
-| 类型 | 适用场景 | 处理方式 |
+## 根据输入选模板
+
+| 能力 | 可直接运行的配方 | 说明 |
 | --- | --- | --- |
-| `tube` | 直管、渐缩管、局部狭窄、变壁厚管 | 沿 +x 的分段线性半径，近壁加密，分层管壁，共形 Tet4 |
-| `surface` | 三角形 STL、OBJ、PLY、VTK、VTU、VTP | 检查连通性、修正绕向、显式标记平面开口、TetGen 剖分、可选法向挤出管壁 |
-| `cad` | STEP、BREP 实体 | Gmsh/OCC 共同分割，按体和面编号指定标签，可局部球形加密 |
+| 直管、渐缩管和狭窄管 | [单流体](examples/tube-cfd.json)、[变壁厚 FSI](examples/tube-fsi.json) | 轴向半径曲线，近壁加密，流固共形 |
+| 三角表面剖分 | [TetGen](examples/surface-fsi.json)、[Netgen](examples/netgen-fsi.json) | STL、OBJ、PLY、VTK、VTU、VTP，开口封盖与标签映射 |
+| CAD 实体剖分 | [双实体](examples/cad-fsi.json) | Gmsh/OCC 共同分割 STEP、BREP，局部球形加密 |
+| MESH-01 中心线 | [狭窄管自适应](examples/adaptive.json) | [分支路径、半径和目标尺寸](docs/adaptation.md) |
+| MESH-02 分叉管壁 | [Y 型分叉](examples/branch-fsi.json) | [法向平滑与 libigl/CGAL 自交检查](docs/collision.md) |
+| MESH-03 棱柱层 | [Wedge6 + Tet4](examples/hybrid.json) | [变径直管径向分层、最小雅可比与纯四面体配套包](docs/hybrid.md) |
+| MESH-04 MMG3D | [固定流固界面](examples/mmg-fsi.json) | [中心线尺寸、均匀尺寸和优化模式](docs/adaptation.md) |
+| MESH-05 主动脉夹层 | [双破口模型](examples/dissection.json) | [真腔、假腔、内膜片、外壁和破口](docs/dissection.md) |
+| MESH-06 本地工作台 | `eonmesh gui` | Streamlit、Plotly 和 VTK 平面剖切 |
 
-配置文件中的几何路径相对该文件解析。长度单位支持 `m`、`cm`、`mm`、`um`，STEP 输入统一按毫米解释。所有导出的坐标为米。表面挤出适合平滑、薄壁几何，狭窄和分叉附近需人工复核外壁自交。
-
-## 输出约定
-
-| 文件 | 用途 |
-| --- | --- |
-| `fluid.msh` | 流体区域 10。入口 1、出口 2 或 100 及以上，壁面或流体侧界面 3 |
-| `solid.msh` | 固体区域 20。近端 11、远端 12、固体侧界面 13、外壁 14 |
-| `interface.csv` | FSI 两侧一一对应的局部节点号，从 1 起算 |
-| `volume.vtu`、`boundaries.vtu` | 合并体网格和边界。共享界面只存一份，另一侧编号见 OtherSideID |
-| `eonsim.json` | EONSim 网格配置片段，需要合入具备物性、求解器、边界条件和时间参数的算例 |
-| `quality.json` | 分域体积、单元质量、边界面积、界面统计 |
-| `recipe.json`、`manifest.json` | 输入参数快照、依赖版本、几何与输出 SHA-256 摘要 |
-
-仅 FSI 输出固体网格和界面文件。生成器和检查器只处理线性 Tet4 和 Tri3。任务失败时请先处理错误信息，再重新生成。
-
-## 本地测试
+## 命令行
 
 ```bash
-python -m unittest discover -v
+eonmesh inspect examples/branch.obj
+eonmesh build examples/branch-fsi.json -o out/branch
+eonmesh build examples/dissection.json -o out/dissection
+eonmesh build examples/hybrid.json -o out/hybrid
+eonmesh build examples/adaptive.json -o out/adaptive
+eonmesh check out/dissection
 ```
+
+输出目录必须是新路径。构建先写临时目录，文件回读和校验通过后才发布。输入长度支持 m、cm、mm、um，STEP 统一采用 mm，所有导出的坐标为 m。CAD 和三角表面路径相对配方解析。
+
+只用参数化直管和混合层时，Python 3.10 以上可安装 `python -m pip install .`。按需安装的扩展有 `surface`、`netgen`、`cad`、`vtp`、`centerline`、`mmg`、`dissection`、`gui`，例如 `python -m pip install ".[netgen,gui]"`。工作台模板依赖各自的生成后端，VTK 可用时支持精确剖切。MMG3D 在 Linux x86-64 使用 pymmg 提供的程序，其他平台需要自行在 PATH 提供 `mmg3d` 或 `mmg3d_O3`。
+
+## 导出文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `fluid.msh` | 区域 10，入口 1，出口 2 或 100 以上，壁面或流体侧界面 3 |
+| `solid.msh` | 区域 20，近端 11，远端 12，固体侧界面 13，外壁 14 |
+| `interface.csv` | 流固节点的一一对应关系，两侧均从 1 编号 |
+| `volume.vtu`、`boundaries.vtu` | 体网格、质量、区域和边界。界面只存一份，另一侧标签见 OtherSideID |
+| `centerline.vtu`、`adaptation.json` | 启用对应选项后输出的半径、分支、尺寸和重网格前后报告 |
+| `eonsim.json` | 供合入完整算例的配置片段，物性、流量、时间积分和求解设置需由算例提供 |
+| `quality.json`、`recipe.json`、`manifest.json` | 分域统计、输入快照、版本和 SHA-256 摘要 |
+
+**EONSim 的 Tet4 接口请读取混合网格目录下的 `tet4/` 配套包。** 根目录的 `hybrid.msh` 含 Wedge6，需要混合单元求解器。当前夹层模型为直管、平面内膜片和矩形破口的参数化模型。功能验证覆盖网格生成和读取，完整 FSI 求解需要独立验证。
+
+## 测试
+
+在根目录执行 `python -m unittest discover -v`。基础安装会跳过需要额外依赖的测试。持续集成分别验证基础环境、完整环境以及从仓库目录外执行已安装命令。
