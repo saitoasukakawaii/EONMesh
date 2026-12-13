@@ -30,11 +30,18 @@ the reported sample.
 
 benchmark.json retains individual timings, complete optimizer receipts,
 input/backend identity, coordinate hashes, output difference from the first
-one-rank result, work counters, quality, and median timings. A speedup
-is emitted only with at least two samples per rank, resolved mesh motion,
-matching backend identity, matching work counters/status, and coordinate
-agreement within the declared relative tolerance. Different trajectories or
-zero-motion/stalled outputs are diagnostic data, not acceleration evidence.
+one-rank result, the exact maximum pairwise relative coordinate difference,
+work counters, quality, and median timings. The pairwise difference is computed
+from the running componentwise coordinate minima and maxima, normalized by the
+source extent; it uses two coordinate arrays regardless of the number of samples.
+A speedup is emitted only with at least two distinct ranks and two samples per
+rank, resolved mesh motion, matching backend identity, matching work
+counters/status, and pairwise coordinate agreement within the declared relative
+tolerance. Any quality_stalled domain suppresses the speedup even when some
+mesh motion was accepted. A one-rank sweep, different trajectories, zero-motion
+or stalled outputs are diagnostic data, not acceleration evidence. The complete
+normalized settings are checked against the receipt for every sample; missing
+rank samples and non-finite or negative coordinate diagnostics are rejected.
 The timing includes launching, partitioning, temporary MSH I/O, optimization,
 and normal acceptance checks. No isolated assembly or solve timing is inferred.
 
