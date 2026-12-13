@@ -15,8 +15,10 @@
     {"meshopt":{"method":"laplace","iterations":20,"min_relative_volume":1e-6}}
 
 方法：laplace、weighted-laplace、metric-graph、linear-elasticity、
-hyperelastic、winslow、mmpde。后三类是候选目标能量方法，未完成外部
-数值基准验收。metric-graph 接受三个正的对角度量；默认均为 1。
+hyperelastic、winslow、mmpde、tmop-tet4。目标能量方法尚未完成外部
+数值基准验收；tmop-tet4 是仿射 Tet4 目标矩阵模型而非完整高阶 TMOP。
+metric-graph、mmpde、tmop-tet4 接受三个正的对角度量；默认均为 1。
+对于 hyperelastic 或 tmop-tet4，可选 matrix_free: true。
 可设置 weight_power、poisson、timeout。协议 1 仅支持串行 Tet4，
 锁定全部外边界和流固界面，禁止改变拓扑。暂不接受混合单元或夹层
 内部解剖标签的几何更新。单独优化流体与固体后按原始节点 ID 合并。
@@ -31,3 +33,9 @@ meshopt_before.vtu 存储 PDE 前的完整几何，meshopt.json 保存质量前�
 本仓库 mock transport 测试只证明协议和独立验收逻辑；真正的数值
 验证必须使用对应 EONSim-new 构建产物和真实 CLI。当前候选未完成
 双仓库实测，不能视为生产资格。
+
+真实双仓库测试入口（需要安装 Python 依赖和实际构建的 EONSim 二进制）：
+
+    EONSIM_MESHOPT=/absolute/path/to/eonsim-meshopt python -m unittest discover -s tests -p test_pdeopt.py -v
+
+未设置环境变量时，真实后端测试明确跳过，不将 mock 通过视为实算通过。

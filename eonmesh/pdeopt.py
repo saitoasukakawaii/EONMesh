@@ -16,14 +16,14 @@ from .quality import analyze
 
 PROTOCOL = "eonsim-meshopt protocol 1"
 METHODS = ("laplace", "weighted-laplace", "metric-graph", "linear-elasticity",
-           "hyperelastic", "winslow", "mmpde")
+           "hyperelastic", "winslow", "mmpde", "tmop-tet4")
 STATUSES = ("iteration_limit", "all_nodes_fixed", "stationary", "quality_stalled",
             "stationary_solution", "damped_solution")
 
 
 def settings(cfg):
     keys(cfg, ("method",), ("iterations", "weight_power", "metric", "poisson",
-                            "min_relative_volume", "timeout"))
+                            "min_relative_volume", "timeout", "matrix_free"))
     if not isinstance(cfg["method"], str) or cfg["method"] not in METHODS:
         raise ValueError("unsupported meshopt method")
     result = {"method": cfg["method"]}
@@ -45,8 +45,12 @@ def settings(cfg):
     if not isinstance(metric, list) or len(metric) != 3:
         raise ValueError("meshopt metric requires three positive diagonal coefficients")
     result["metric"] = [number(v, "metric") for v in metric]
-    if "metric" in cfg and cfg["method"] != "metric-graph":
-        raise ValueError("diagonal metric is only supported by metric-graph in protocol 1")
+    if "metric" in cfg and cfg["method"] not in ("metric-graph", "mmpde", "tmop-tet4"):
+        raise ValueError("diagonal metric requires metric-graph, mmpde or tmop-tet4")
+    matrix_free = cfg.get("matrix_free", False)
+    if type(matrix_free) is not bool or (matrix_free and cfg["method"] not in ("hyperelastic", "tmop-tet4")):
+        raise ValueError("matrix_free requires hyperelastic or tmop-tet4 and a boolean value")
+    result["matrix_free"] = matrix_free
     return result
 
 
@@ -87,7 +91,7 @@ def _quality(analysis):
 
 
 def _compare_report(record, before, after, method):
-    if record.get("protocol") != 1 or record.get("method") != method or record.get("status") not in STATUSES:
+    if not isinstance(record, dict) or record.get("protocol") != 1 or record.get("method") != method or record.get("status") not in STATUSES:
         raise ValueError("invalid EONSim meshopt receipt")
     for name in ("accepted_steps", "rejected_steps", "linear_iterations", "nonlinear_iterations"):
         if type(record.get(name)) is not int or record[name] < 0:
@@ -139,7 +143,8 @@ def optimize(points, cells, regions, analysis, tags, cfg, threshold):
                    "--report", str(report), "--method", cfg["method"],
                    "--iterations", str(cfg["iterations"]), "--min-ratio", str(threshold),
                    "--min-relative-volume", str(cfg["min_relative_volume"]),
-                   "--weight-power", str(cfg["weight_power"]), "--poisson", str(cfg["poisson"])]
+                   "--weight-power", str(cfg["weight_power"]), "--poisson", str(cfg["poisson"]),
+                   "--matrix-free", str(int(cfg["matrix_free"]))]
             for axis, v in zip("xyz", cfg["metric"]):
                 cmd += ["--metric-" + axis, str(v)]
             _invoke(cmd, cfg["timeout"])
@@ -178,9 +183,11 @@ def verify_bundle(directory, points, cells, regions, cfg, threshold, tags):
         raise ValueError("meshopt before/after connectivity mismatch")
     before, after = verify_geometry(old.points, points, cells, regions, cfg, threshold)
     audit = load_json(directory / "meshopt.json")
+    if not isinstance(audit, dict):
+        raise ValueError("invalid meshopt audit")
     digest = audit.get("backend_sha256", "")
     if (audit.get("protocol") != 1 or audit.get("settings") != cfg
-            or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+            or not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
             or not _consistent(audit["before"], before.report)
             or not _consistent(audit["after"], after.report)):
         raise ValueError("meshopt audit does not match independent geometry")

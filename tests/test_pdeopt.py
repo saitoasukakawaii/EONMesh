@@ -1,5 +1,6 @@
 """Mock transport tests: independent geometry checks, not EONSim numerical validation."""
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -62,6 +63,18 @@ class PDEOptTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "disagrees"):
                 build(self.recipe, self.out)
         self.assertFalse(self.out.exists())
+
+    @unittest.skipUnless(os.environ.get("EONSIM_MESHOPT"), "requires real EONSim meshopt binary")
+    def test_real_backend_bundle(self):
+        report = build(self.recipe, self.out)
+        self.assertEqual(check(self.out), report)
+        self.assertEqual(set(load_json(self.out / "meshopt.json")["domains"]), {"fluid", "solid"})
+
+    def test_target_controls(self):
+        self.assertTrue(settings({"method":"tmop-tet4", "metric":[1,2,3], "matrix_free":True})["matrix_free"])
+        self.assertEqual(settings({"method":"mmpde", "metric":[1,2,3]})["metric"], [1,2,3])
+        with self.assertRaises(ValueError):
+            settings({"method":"winslow", "matrix_free":True})
 
     def test_reject_invalid_controls(self):
         for cfg in ({"method":"bad"}, {"method":"laplace","iterations":True},
