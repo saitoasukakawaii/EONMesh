@@ -1,0 +1,124 @@
+name: Mesh closure evidence
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/**'
+      - 'examples/branch-closure.json'
+      - 'tests/verify_mesh_closure.py'
+      - 'tests/verify_physical_handoff.py'
+      - 'tests/benchmark_large_mesh.py'
+      - '.github/workflows/mesh-closure.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mesh-closure-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  geometry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      MEDIMAGE_REF: 6a8fb018d4f41be32338c4d8ec4a162f2c16bac7
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONMedImage
+          ref: ${{ env.MEDIMAGE_REF }}
+          path: medimage-source
+          persist-credentials: false
+      - name: Install actual meshing and medical dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libglu1-mesa
+          python -m pip install '.[all]' './medimage-source[test]'
+      - name: Run synthetic branch, wall, metric and five-label closure
+        run: |
+          test "$(git -C medimage-source rev-parse HEAD)" = "$MEDIMAGE_REF"
+          mkdir -p evidence
+          python tests/verify_mesh_closure.py evidence/geometry --medical-root medimage-source | tee evidence/geometry.log
+      - name: Measure 100k and million-cell topology and layout in fresh processes
+        run: |
+          set -eo pipefail
+          python tests/benchmark_large_mesh.py --grid 26 --parts 8 | tee evidence/benchmark-100k.json
+          python tests/benchmark_large_mesh.py --grid 56 --parts 8 | tee evidence/benchmark-1m.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: geometry-and-scaling-evidence
+          path: |
+            evidence/geometry/closure.json
+            evidence/geometry/anatomy-*.json
+            evidence/geometry/branch/batch.json
+            evidence/geometry/*/repair.json
+            evidence/geometry/*/adaptation.json
+            evidence/*.json
+            evidence/*.log
+          if-no-files-found: warn
+  physical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      EONSIM_REF: 9b871e446e9a9c592b371c6e89871a089b44dcd4
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OMPI_MCA_pml: ob1
+      OMPI_MCA_btl: self,sm,tcp
+      OMPI_MCA_rmaps_base_oversubscribe: '1'
+      PRTE_MCA_rmaps_default_mapping_policy: ':oversubscribe'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONSim-new
+          ref: ${{ env.EONSIM_REF }}
+          path: eonsim-core
+          persist-credentials: false
+      - name: Install EONMesh and restore pinned PETSc environment
+        run: |
+          python -m pip install .
+          test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
+          bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$RUNNER_TEMP/eonsim-lock"
+      - name: Build actual EONSim solver and run physical handoff checks
+        shell: bash
+        run: |
+          set -eo pipefail
+          state="$RUNNER_TEMP/eonsim-lock"
+          build="$RUNNER_TEMP/eonsim-build"
+          export MAMBA_ROOT_PREFIX="$state/mamba"
+          eval "$("$state/micromamba" shell hook -s bash)"
+          micromamba activate "$state/petsc-3.23.7"
+          export LD_LIBRARY_PATH="$CONDA_PREFIX/lib" LIBRARY_PATH="$CONDA_PREFIX/lib"
+          export PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" PETSC_DIR="$CONDA_PREFIX"
+          export CC="$CONDA_PREFIX/bin/gcc" CXX="$CONDA_PREFIX/bin/g++"
+          unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH PETSC_ARCH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+          mkdir -p evidence
+          git -C eonsim-core rev-parse HEAD > evidence/eonsim-commit.txt
+          cmake -S eonsim-core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DEONSIM_VERIFY_LOCKED_RUNTIME=ON "-DCMAKE_PREFIX_PATH=$CONDA_PREFIX" \
+            "-DMPIEXEC_EXECUTABLE=$CONDA_PREFIX/bin/mpiexec" -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS
+          cmake --build "$build" --target eonsim --parallel 2
+          sha256sum "$build/eonsim" > evidence/eonsim.sha256
+          # Use setup-python rather than any interpreter in the PETSc environment.
+          "$pythonLocation/bin/python" tests/verify_physical_handoff.py "$build/eonsim" "$CONDA_PREFIX/bin/mpiexec" eonsim-core evidence/physical | tee evidence/physical.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-cfd-fsi-evidence
+          path: evidence/
+          if-no-files-found: warn

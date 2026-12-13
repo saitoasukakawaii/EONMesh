@@ -25,8 +25,11 @@ def settings(config):
 
 
 def _locked(points, cells, regions, anatomy):
-    a = analyze(points, cells, anatomy if anatomy is not None else regions)
-    return np.unique(a.faces)
+    labels = anatomy if anatomy is not None else regions
+    a = analyze(points, cells, labels)
+    incidence = np.unique(np.column_stack((cells.ravel(), np.repeat(labels, 4))), axis=0)
+    junction = np.flatnonzero(np.bincount(incidence[:, 0], minlength=len(points)) > 1)
+    return np.union1d(a.faces.ravel(), junction)
 
 
 def _dominates(new, old, tolerance=1e-12):
