@@ -28,6 +28,7 @@ def main(argv=None):
     batch = commands.add_parser("batch", help="run a local batch or surface quality sweep")
     batch.add_argument("spec", type=Path)
     batch.add_argument("-o", "--out", type=Path, required=True)
+    batch.add_argument("--cache", type=Path, help="reuse independently verified local case bundles")
     medcheck = commands.add_parser("medical-check", help="verify EONMedImage v1 geometry bundle")
     medcheck.add_argument("directory", type=Path)
     medbuild = commands.add_parser("medical-build", help="verify and mesh EONMedImage geometry")
@@ -95,7 +96,7 @@ def main(argv=None):
         if args.command == "batch":
             from .batch import run_batch
 
-            report = run_batch(args.spec, args.out)
+            report = run_batch(args.spec, args.out, cache_dir=args.cache)
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0 if report["all_passed"] else 1
         if args.command in ("medical-check", "medical-build"):

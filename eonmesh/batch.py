@@ -60,7 +60,7 @@ def _comparison(report, reference, volume_tol, area_tol):
     return reasons
 
 
-def run_batch(spec_path, destination):
+def run_batch(spec_path, destination, *, cache_dir=None):
     spec_path = Path(spec_path).resolve(strict=True)
     spec = load_json(spec_path)
     keys(spec, ("version", "cases"), ("reference", "max_volume_change", "max_patch_area_change",
@@ -111,6 +111,16 @@ def run_batch(spec_path, destination):
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    cache = runtime = None
+    if cache_dir is not None:
+        from . import cache as cache_module
+
+        cache = Path(cache_dir).resolve()
+        target = destination.resolve()
+        if cache == target or cache in target.parents or target in cache.parents:
+            raise ValueError("cache and batch output must be separate directories")
+        cache.mkdir(parents=True, exist_ok=True)
+        runtime = cache_module.runtime_identity()
     with TemporaryDirectory(dir=destination.parent, prefix=".eonmesh-batch-") as tmp:
         stage = Path(tmp) / "batch"
         stage.mkdir()
@@ -120,10 +130,17 @@ def run_batch(spec_path, destination):
             input_path = stage / "recipes" / (name + ".json")
             _write_json(input_path, cfg)
             out = stage / name
+            cache_key, cache_identity, reused = None, None, False
             try:
                 if source and _hash(source) != digest:
                     raise ValueError("geometry changed after batch planning")
-                report = build(input_path, out)
+                report = None
+                if cache is not None:
+                    cache_key, cache_identity = cache_module.case_identity(cfg, digest, runtime)
+                    report = cache_module.restore(cache, cache_key, cache_identity, out)
+                    reused = report is not None
+                if report is None:
+                    report = build(input_path, out)
                 if source and _hash(source) != digest:
                     raise ValueError("geometry changed during batch")
                 if check(out) != report:
@@ -131,6 +148,8 @@ def run_batch(spec_path, destination):
                 topology = audit_bundle(out / "tet4" if (out / "hybrid.json").exists() else out)
                 if strict and not topology["strict_pass"]:
                     raise ValueError("strict topology audit failed")
+                if cache is not None and not reused:
+                    cache_module.store(cache, cache_key, cache_identity, out)
                 reports[name] = report
                 results[name] = {"status": "passed", "quality": report["mean_ratio"],
                                  "tetrahedra": report["tetrahedra"],
@@ -138,6 +157,8 @@ def run_batch(spec_path, destination):
                                  "source_sha256": digest}
             except (ValueError, RuntimeError, OSError, ImportError, KeyError, OverflowError) as exc:
                 results[name] = {"status": "failed", "error": str(exc), "source_sha256": digest}
+            if cache is not None:
+                results[name]["cache"] = {"key": cache_key, "reused": reused}
         ranking = []
         if reference is not None:
             if reference in reports:
