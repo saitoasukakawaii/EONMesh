@@ -112,14 +112,18 @@ def _guard(data,y,p):
                 companion_min_after=float(b.mean_ratio.min())),outputs
 
 
-def _choose(data,proposal,p):
+def _choose(data,proposal,p,*,native_info=None):
     _,x,_,_,_,_,core,w,wr=data
     if proposal.shape!=x.shape or not np.isfinite(proposal).all():
         raise ValueError("invalid mixed proposal coordinates")
-    mixed=mixed_relocate.verify_geometry(x,proposal,core,w,np.full(len(core),10),wr,
+    # A native proposal already passed its per-family geometry audit. The
+    # final candidate must still pass the stricter mixed and companion
+    # lower-tail guards. The original local smoother keeps its old contract.
+    mixed=(mixed_relocate.verify_geometry(x,proposal,core,w,np.full(len(core),10),wr,
         relative_volume=p["relative_volume"],layer_change=p["layer_change"])
+        if native_info is None else native_info)
     if np.array_equal(proposal,x):
-        status="stationary"
+        status="stationary" if native_info is None or native_info["native_status"]!="quality_stalled" else "native_stalled"
     else:
         status="companion_stalled"
         for f in _FRACTIONS:
@@ -172,19 +176,31 @@ def verify(directory):
     """Independently reconstruct a format-2 mixed bundle from saved inputs."""
     directory=Path(directory)
     manifest=load_json(directory/"hybrid.json")
-    if (manifest.get("format")!=2 or manifest.get("sha256")!={
-            name:_hash(directory/name) for name in _FILES}):
+    native=manifest.get("format")==3
+    if native:
+        from . import mixed_native
+        files=(*_FILES,*mixed_native.FILES)
+    else:
+        files=_FILES
+    if (manifest.get("format") not in (2,3) or manifest.get("sha256")!={
+            name:_hash(directory/name) for name in files}):
         raise ValueError("mixed relocation manifest hash mismatch")
     if manifest.get("source_hybrid_sha256")!=_hash(directory/"source_hybrid.json"):
         raise ValueError("mixed source manifest mismatch")
     data=_source(directory)
     receipt=load_json(directory/"mixed_relocation.json")
-    p=settings(receipt["settings"])
+    proposal=np.load(directory/"proposal.npy",allow_pickle=False)
+    native_info=None
+    if native:
+        raw,p,native_info=mixed_native.verify(directory,data)
+        if not np.array_equal(raw,proposal):
+            raise ValueError("native output differs from retained proposal")
+    else:
+        p=settings(receipt["settings"])
     if p!=receipt["settings"]:
         raise ValueError("noncanonical mixed relocation settings")
-    proposal=np.load(directory/"proposal.npy",allow_pickle=False)
-    y,reconstructed,outputs=_choose(data,proposal,p)
-    if not bundle._consistent(receipt,dict(format=1,settings=p,**reconstructed)):
+    y,reconstructed,outputs=_choose(data,proposal,p,native_info=native_info)
+    if not bundle._consistent(receipt,dict(format=2 if native else 1,settings=p,**reconstructed)):
         raise ValueError("mixed relocation receipt disagrees with independent geometry")
     companion=_check_companion(directory,data,y)
     report,volume,surface,combined=outputs
@@ -199,7 +215,7 @@ def verify(directory):
     return report
 
 
-def optimize(source,destination,cfg=None):
+def optimize(source,destination,cfg=None,*,native=False):
     """Relocate a checked hybrid bundle; publish both native and Tet4 geometry."""
     source=Path(source).resolve(strict=True)
     raw_dest=Path(destination).absolute()
@@ -212,7 +228,15 @@ def optimize(source,destination,cfg=None):
         raise ValueError("mixed relocation requires original format-1 hybrid bundle")
     identity=_hash(source/"hybrid.json")
     hybrid.check(source)
-    p=settings({} if cfg is None else cfg)
+    if type(native) is not bool:
+        raise ValueError("native must be boolean")
+    if native:
+        from . import mixed_native
+        p=mixed_native.settings({} if cfg is None else cfg)
+        files=(*_FILES,*mixed_native.FILES)
+    else:
+        p=settings({} if cfg is None else cfg)
+        files=_FILES
     dest.parent.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(prefix=".mixed-relocation-",dir=dest.parent) as temp:
         stage=Path(temp)/"publish";stage.mkdir()
@@ -222,10 +246,16 @@ def optimize(source,destination,cfg=None):
             raise ValueError("source changed during mixed snapshot")
         data=_source(stage)
         _,x,_,_,_,_,core,w,wr=data
-        proposal,_=mixed_relocate.relocate(x,core,w,np.full(len(core),10),wr,
-            **{k:v for k,v in p.items() if k!="require_motion"})
+        native_info=None
+        if native:
+            proposal,actual,native_info=mixed_native.propose(stage,data,p)
+            if actual!=p:
+                raise ValueError("native mixed settings changed")
+        else:
+            proposal,_=mixed_relocate.relocate(x,core,w,np.full(len(core),10),wr,
+                **{k:v for k,v in p.items() if k!="require_motion"})
         np.save(stage/"proposal.npy",proposal,allow_pickle=False)
-        y,receipt,outputs=_choose(data,proposal,p)
+        y,receipt,outputs=_choose(data,proposal,p,native_info=native_info)
         np.savez_compressed(stage/"tet4_input.npz",**_companion_arrays(data,y))
         with TemporaryDirectory(prefix=".recipe-",dir=stage) as folder:
             recipe=Path(folder)/"recipe.json"
@@ -236,10 +266,10 @@ def optimize(source,destination,cfg=None):
         meshio.write(stage/"volume.vtu",volume)
         meshio.write(stage/"boundaries.vtu",surface)
         meshio.write(stage/"hybrid.msh",combined,file_format="gmsh22",binary=False)
-        bundle._write_json(stage/"mixed_relocation.json",dict(format=1,settings=p,**receipt))
+        bundle._write_json(stage/"mixed_relocation.json",dict(format=2 if native else 1,settings=p,**receipt))
         bundle._write_json(stage/"quality.json",dict(report,mixed_relocation=receipt))
-        bundle._write_json(stage/"hybrid.json",dict(format=2,eonmesh=__version__,
-            source_hybrid_sha256=identity,sha256={name:_hash(stage/name) for name in _FILES}))
+        bundle._write_json(stage/"hybrid.json",dict(format=3 if native else 2,eonmesh=__version__,
+            source_hybrid_sha256=identity,sha256={name:_hash(stage/name) for name in files}))
         report=verify(stage)
         hybrid.check(source)
         if _hash(source/"hybrid.json")!=identity or dest.exists() or dest.is_symlink():
