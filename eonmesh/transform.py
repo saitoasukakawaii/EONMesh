@@ -106,7 +106,7 @@ def _replay(old,p,t,r,method,history,config,marked):
             if (type(label) is not int or label not in set(reg) or u.ndim!=2 or v.ndim!=2
                     or u.shape[1]!=4 or v.shape[1]!=4 or u.dtype.kind not in "iu" or v.dtype.kind not in "iu"):
                 raise ValueError("invalid flip connectivity or region")
-            sizes={"2-3":(2,3),"3-2":(3,2)}
+            sizes={"2-3":(2,3),"3-2":(3,2),"4-4":(4,4)}
             if step["kind"] not in sizes or (len(u),len(v))!=sizes[step["kind"]]:
                 raise ValueError("invalid flip arity")
             if min(u.min(),v.min())<0 or max(u.max(),v.max())>=len(x):
@@ -114,22 +114,32 @@ def _replay(old,p,t,r,method,history,config,marked):
             before=set(_canonical(u,[label]*len(u)));after=set(_canonical(v,[label]*len(v)))
             if not before<=cells or (cells-before)&after or len(before)!=len(u) or len(after)!=len(v):
                 raise ValueError("flip history does not reconstruct cavity")
-            if step["kind"]=="2-3":
-                face=set(u[0])&set(u[1]);apex=set(u.ravel())-face
-            else:
-                face=set(v[0])&set(v[1]);apex=set(v.ravel())-face
-            if len(face)!=3 or len(apex)!=2 or not _pierces(x,sorted(face),*sorted(apex)):
-                raise ValueError("invalid bipyramid geometry")
-            from itertools import combinations
-            apex_pair=tuple(sorted(apex))
-            expected2={frozenset((*face,d)) for d in apex_pair}
-            expected3={frozenset((*apex_pair,*e)) for e in combinations(sorted(face),2)}
-            two,three=(u,v) if step["kind"]=="2-3" else (v,u)
-            if {frozenset(c) for c in two}!=expected2 or {frozenset(c) for c in three}!=expected3:
-                raise ValueError("flip connectivity is not a bistellar bipyramid")
             other=cells-before
-            forbidden=apex if step["kind"]=="2-3" else face
-            if any(forbidden<=set(c[1:]) for c in other):
+            if step["kind"]=="4-4":
+                if not config.get("enable_44",False):
+                    raise ValueError("octahedral flip not enabled")
+                from .cavity44 import verify_swap
+
+                old_edge,new_edge=map(set,verify_swap(x,u,v))
+                if any(old_edge<=set(row[1:]) for row in other):
+                    raise ValueError("octahedral flip does not cover its edge star")
+                forbidden=new_edge
+            else:
+                if step["kind"]=="2-3":
+                    face=set(u[0])&set(u[1]);apex=set(u.ravel())-face
+                else:
+                    face=set(v[0])&set(v[1]);apex=set(v.ravel())-face
+                if len(face)!=3 or len(apex)!=2 or not _pierces(x,sorted(face),*sorted(apex)):
+                    raise ValueError("invalid bipyramid geometry")
+                from itertools import combinations
+                apex_pair=tuple(sorted(apex))
+                expected2={frozenset((*face,d)) for d in apex_pair}
+                expected3={frozenset((*apex_pair,*e)) for e in combinations(sorted(face),2)}
+                two,three=(u,v) if step["kind"]=="2-3" else (v,u)
+                if {frozenset(c) for c in two}!=expected2 or {frozenset(c) for c in three}!=expected3:
+                    raise ValueError("flip connectivity is not a bistellar bipyramid")
+                forbidden=apex if step["kind"]=="2-3" else face
+            if any(forbidden<=set(row[1:]) for row in other):
                 raise ValueError("flip introduces a preexisting simplex outside its cavity")
             gain=admissible(x,u,v,floor)
             if gain is None or not np.isclose(gain,step["min_gain"],rtol=1e-12,atol=0):
