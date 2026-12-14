@@ -1,8 +1,10 @@
 """Independent analytic nonnested overlap, signed conservation and bundle checks."""
+import json
 import tempfile
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -26,6 +28,47 @@ class NonnestedRemap(unittest.TestCase):
         self.assertAlmostEqual(remap.intersection_volume(x,x+[.5,0,0]),.5**3/6,places=14)
         self.assertEqual(remap.intersection_volume(x,x+[1.,0,0]),0.)
         self.assertEqual(remap.intersection_volume(x,x+[2.,0,0]),0.)
+
+    def test_exact_fallback_analytic_and_cross_mass(self):
+        from scipy.spatial import QhullError
+        from eonmesh import p1_projection as p1
+        from eonmesh.exact_overlap import intersection
+        x=np.array([[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]])
+        with patch("scipy.spatial.ConvexHull", side_effect=QhullError("forced precision error")):
+            for y,expected in ((x,1/6),(x*.25,.25**3/6),(x+[.5,0,0],.5**3/6)):
+                with self.subTest(expected=expected):
+                    self.assertAlmostEqual(remap.intersection_volume(x,y)/expected,1.,places=13)
+                    pieces,w,_,_=remap.intersection_subtetrahedra(x,y)
+                    self.assertEqual(pieces.shape,(len(w),4,3))
+                    np.testing.assert_allclose(w.sum(),expected,rtol=1e-13)
+                    np.testing.assert_allclose(p1.cross_mass(x,y).sum(),expected,rtol=1e-13)
+            np.testing.assert_allclose(p1.cross_mass(x,x),(np.ones((4,4))+np.eye(4))/120,rtol=1e-13)
+        # Exact touching face (overlapping AABBs) must not create volume.
+        other=np.vstack((x[1:],np.ones(3)))
+        self.assertIsNone(intersection(x,other,np.zeros(3),1.))
+
+    def test_archived_current_slivers_fallback(self):
+        from scipy.spatial import QhullError
+        from eonmesh import p1_projection as p1
+        fixture=Path(__file__).resolve().parent/"fixtures"/"mesh59-current-pairs.json"
+        cases=json.loads(fixture.read_text(encoding="utf-8"))
+        self.assertEqual(cases["source_artifact"],16716964797)
+        # Force the fallback to make regression coverage independent of
+        # SciPy/Qhull version and floating reduction order.
+        with patch("scipy.spatial.ConvexHull", side_effect=QhullError("forced precision error")):
+            for case in cases["pairs"]:
+                with self.subTest(level=case["level"],source=case["source_fluid_cell"]):
+                    x,y=np.array(case["left"]),np.array(case["right"])
+                    expected=case["volume"]
+                    v=remap.intersection_volume(x,y)
+                    np.testing.assert_allclose(v,expected,rtol=1e-13,atol=0)
+                    _,w,_,_=remap.intersection_subtetrahedra(x,y)
+                    self.assertTrue(np.all(w>0))
+                    np.testing.assert_allclose(w.sum(),v,rtol=1e-13,atol=0)
+                    block=p1.cross_mass(x,y)
+                    np.testing.assert_allclose(block.sum(),v,rtol=1e-13,atol=0)
+                    np.testing.assert_allclose(block,p1.cross_mass(y,x).T,rtol=1e-9,atol=v*1e-13)
+                    self.assertTrue(np.all(block>=-2e-10*v))
 
     def test_nonnested_split_and_signed_components(self):
         old,new=split(.4),split(.6)
