@@ -1,0 +1,192 @@
+{
+  "format": 1,
+  "qualifying_commit": "3ca00307f2e551a1e803d5272d65a620bab9f0cc",
+  "merged_commit": "2e6fb972846f62a0ab8e9f55992d369dadc4050c",
+  "source_run": 49212239065,
+  "audit_run": 49221585464,
+  "audit_job": 151424213700,
+  "source": {
+    "artifact_id": 16716964797,
+    "name": "nonnested-native-import-evidence",
+    "size_bytes": 590985,
+    "sha256": "b568d609d60839b56309a8107aa0558fc15fdab6ae74f2e043996f82497aad94",
+    "expires_at": "2027-03-14T04:25:52Z"
+  },
+  "audit": {
+    "artifact_id": 16720513844,
+    "name": "strict-current-archive-evidence",
+    "size_bytes": 1970,
+    "sha256": "6acbe745cf2c9d43e60eddc1c8b05b9e89d5258eccd61a5cf9fb5488bafd947b",
+    "expires_at": "2027-03-14T05:43:41Z"
+  },
+  "report": {
+    "format": 1,
+    "source_run": 49212239065,
+    "artifact_id": 16716964797,
+    "artifact_sha256": "b568d609d60839b56309a8107aa0558fc15fdab6ae74f2e043996f82497aad94",
+    "solver_commit": "1637f58ff35c7b3f6144c20dfb7bd0d5c556cdd4",
+    "source_checkpoint": {
+      "ranks": 2,
+      "step": 3,
+      "time": 0.006,
+      "next_dt": 0.002,
+      "manifest_sha256": "ea0adb053ecfa2fa4d6047a17ca705cb3a539555be4a9a46900f11888eb0b714",
+      "current_sha256": "cdb429f5bd982934f29dca8170447c574ade40c13658b5101236100e308f994a"
+    },
+    "modes": {
+      "weak_p1": {
+        "preflight": {
+          "endpoint": {
+            "format": 1,
+            "net_outward_flux": 2.5604534579942517e-16,
+            "current_volume": 8.485330988790542,
+            "velocity_scale": 0.010834227082858798,
+            "characteristic_length": 2.03965287801255,
+            "normalized_signed_flux": 5.680759806406685e-15,
+            "roundoff_margin": 3.0732189272706794e-14,
+            "normalized_flux_lower_bound": 0,
+            "constraint_tolerance": 1e-9,
+            "fixed_trace_compatible": true,
+            "scope": "necessary fixed-trace zero-divergence condition only; not sufficient for feasibility"
+          },
+          "previous": {
+            "format": 1,
+            "net_outward_flux": 2.8591918547049097e-18,
+            "current_volume": 8.485304771999658,
+            "velocity_scale": 0.00788618128011011,
+            "characteristic_length": 2.039650777398831,
+            "normalized_signed_flux": 8.714950233572849e-17,
+            "roundoff_margin": 3.829045037762847e-14,
+            "normalized_flux_lower_bound": 0,
+            "constraint_tolerance": 1e-9,
+            "fixed_trace_compatible": true,
+            "scope": "necessary fixed-trace zero-divergence condition only; not sufficient for feasibility"
+          }
+        },
+        "independent": {
+          "endpoint": {
+            "minimax_residual": 0.5463468060298259,
+            "dual_objective": 0.5463468060298139,
+            "dual_stationarity": 0,
+            "dual_l1_norm": 1,
+            "primal_dual_gap": 1.199040866595169e-14,
+            "free_dofs": 54,
+            "constraint_rows": 71,
+            "source_net_flux": 2.558005619390097e-16,
+            "source_normalized_flux": 5.6753288999742185e-15,
+            "source_max_normalized_cell_divergence": 1.6446660390441368,
+            "tolerance": 1e-9,
+            "zero_divergence_and_momentum_feasible": false
+          },
+          "previous": {
+            "minimax_residual": 0.6197618042577001,
+            "dual_objective": 0.6197618042542671,
+            "dual_stationarity": 0,
+            "dual_l1_norm": 1,
+            "primal_dual_gap": 3.433031636745909e-12,
+            "free_dofs": 54,
+            "constraint_rows": 71,
+            "source_net_flux": 2.7800944817866222e-18,
+            "source_normalized_flux": 8.473857748836327e-17,
+            "source_max_normalized_cell_divergence": 2.32818285207976,
+            "tolerance": 1e-9,
+            "zero_divergence_and_momentum_feasible": false
+          }
+        },
+        "production_rejection": "infeasible or violated divergence/momentum constraints",
+        "production_preflight": {
+          "stage": "before_current_overlap",
+          "numerical_dual_objective": 0.30824507302900056,
+          "dual_stationarity": 5.204170427930421e-16,
+          "dual_stationarity_limit": 5.951148542486419e-13,
+          "dual_l1_norm": 1.0000000000000002,
+          "numerical_rank": 54,
+          "constraint_rows": 71,
+          "free_dofs": 54,
+          "constraint_tolerance": 1e-9,
+          "roundoff_margin": 4.8268219014884585e-14,
+          "scope": "floating-point left-nullspace witness; not exact-arithmetic proof"
+        }
+      },
+      "cellwise_p0": {
+        "preflight": {
+          "endpoint": {
+            "format": 1,
+            "net_outward_flux": 2.5604534579942517e-16,
+            "current_volume": 8.485330988790542,
+            "velocity_scale": 0.010834227082858798,
+            "characteristic_length": 2.03965287801255,
+            "normalized_signed_flux": 5.680759806406685e-15,
+            "roundoff_margin": 3.0732189272706794e-14,
+            "normalized_flux_lower_bound": 0,
+            "constraint_tolerance": 1e-9,
+            "fixed_trace_compatible": true,
+            "scope": "necessary fixed-trace zero-divergence condition only; not sufficient for feasibility"
+          },
+          "previous": {
+            "format": 1,
+            "net_outward_flux": 2.8591918547049097e-18,
+            "current_volume": 8.485304771999658,
+            "velocity_scale": 0.00788618128011011,
+            "characteristic_length": 2.039650777398831,
+            "normalized_signed_flux": 8.714950233572849e-17,
+            "roundoff_margin": 3.829045037762847e-14,
+            "normalized_flux_lower_bound": 0,
+            "constraint_tolerance": 1e-9,
+            "fixed_trace_compatible": true,
+            "scope": "necessary fixed-trace zero-divergence condition only; not sufficient for feasibility"
+          }
+        },
+        "independent": {
+          "endpoint": {
+            "minimax_residual": 1.1634224079731026,
+            "dual_objective": 1.1634224079730608,
+            "dual_stationarity": 0,
+            "dual_l1_norm": 1,
+            "primal_dual_gap": 4.1744385725905886e-14,
+            "free_dofs": 54,
+            "constraint_rows": 219,
+            "source_net_flux": 2.558005619390097e-16,
+            "source_normalized_flux": 5.6753288999742185e-15,
+            "source_max_normalized_cell_divergence": 1.6446660390441368,
+            "tolerance": 1e-9,
+            "zero_divergence_and_momentum_feasible": false
+          },
+          "previous": {
+            "minimax_residual": 1.4523025605542914,
+            "dual_objective": 1.4523025605542825,
+            "dual_stationarity": 8.881784197001252e-16,
+            "dual_l1_norm": 1,
+            "primal_dual_gap": 8.881784197001252e-15,
+            "free_dofs": 54,
+            "constraint_rows": 219,
+            "source_net_flux": 2.7800944817866222e-18,
+            "source_normalized_flux": 8.473857748836327e-17,
+            "source_max_normalized_cell_divergence": 2.32818285207976,
+            "tolerance": 1e-9,
+            "zero_divergence_and_momentum_feasible": false
+          }
+        },
+        "production_rejection": "infeasible or violated divergence/momentum constraints",
+        "production_preflight": {
+          "stage": "before_current_overlap",
+          "numerical_dual_objective": 0.8142255349147309,
+          "dual_stationarity": 9.157297664651991e-16,
+          "dual_stationarity_limit": 1.0413326801533023e-11,
+          "dual_l1_norm": 1,
+          "numerical_rank": 54,
+          "constraint_rows": 219,
+          "free_dofs": 54,
+          "constraint_tolerance": 1e-9,
+          "roundoff_margin": 5.78264143132388e-14,
+          "scope": "floating-point left-nullspace witness; not exact-arithmetic proof"
+        }
+      }
+    },
+    "real_checkpoint_audited": true,
+    "strict_current_feasible": false,
+    "physical_continuation_verified": false,
+    "physical_case_rerun": false,
+    "scope": "real stabilized BDF2 fixed-trace incompatibility on the archived nonnested target; no strict solver continuation"
+  }
+}
