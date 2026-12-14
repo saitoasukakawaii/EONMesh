@@ -100,6 +100,21 @@ class NonnestedRestartTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"HDF5 dataset differs"):
                 nr.verify(source,target,sp,ck,tp,dest,cfg)
 
+    def test_source_native_boundary_tags_are_audited(self):
+        import h5py
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);source=mesh(root,"source",False);target=mesh(root,"target",True)
+            old,new=_load(source),_load(target)
+            sp,tp,ck=root/"sp",root/"tp",root/"ck"
+            partition(sp,old);partition(tp,new);synthetic_checkpoint(ck,old,"backward_euler")
+            with h5py.File(sp/"rank_0.h5","r+") as f:
+                f["face_tags"][0]=101
+            cfg={"native":{"scheme":"backward_euler"}}
+            out=root/"result"
+            with self.assertRaisesRegex(ValueError,"exterior faces/tags"):
+                nr.export(source,target,sp,ck,tp,out,cfg)
+            self.assertFalse(out.exists())
+
     def test_settings_reject_implicit_mode_and_rcr(self):
         for cfg in ({"native":{"scheme":"bdf2"},"current":{}},
                     {"native":{"scheme":"generalized_alpha"},"mode":"strict_current"},

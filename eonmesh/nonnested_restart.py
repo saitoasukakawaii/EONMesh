@@ -35,7 +35,7 @@ def settings(config):
             raise ValueError("reference stage must not contain a velocity correction")
     if mode == "reference" and config.get("current") is not None:
         raise ValueError("current settings require strict_current mode")
-    current = kin.settings(config.get("current") or {}) if mode == "strict_current" else None
+    current = kin.settings(config.get("current", {})) if mode == "strict_current" else None
     return dict(native=controls, mode=mode, reference=reference, current=current)
 
 
@@ -189,6 +189,14 @@ def _hash_archive(root):
 
 def _audit(source, target, source_partition, checkpoint, target_partition, root, cfg):
     old, original, source_audit = native.read(source, source_partition, checkpoint, cfg["native"])
+    # Native checkpoint read checks cell/node identity; separately verify
+    # source exterior tags as well, using the actual native partition.
+    _, _, _, source_parts, source_partition_hash = bridge._parts(
+        source, source_partition, cfg["native"]["coordinate_tolerance_m"])
+    if (source_partition_hash != source_audit["partition_manifest_sha256"]
+            or [part["sha256"] for part in source_parts] !=
+            [row["partition_sha256"] for row in source_audit["ranks"]]):
+        raise ValueError("source native partition differs from checkpoint audit")
     source_neutral = root / "source-neutral"
     actual, source_record = _read_state(source_neutral, old, set(original))
     expected = dict(_source_record(source, source_audit),
