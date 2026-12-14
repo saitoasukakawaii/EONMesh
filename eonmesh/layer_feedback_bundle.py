@@ -43,8 +43,9 @@ def inputs(points, faces, tags, config, scale, *, outward=None):
     """Reconstruct requested field, directions and optional ray caps from source."""
     from .layer_thickness import wall_targets
     from .surface import _directions
-    from .surface_layers import port_geometry
+    from .surface_layers import port_geometry, settings as layer_settings
 
+    layer_settings(config)
     p, f, t = _source(points, faces, tags)
     scale = number(scale, "feedback coordinate scale")
     wall = f[t == WALL]
