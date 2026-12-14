@@ -1,0 +1,49 @@
+name: Reversible distributed coarsening evidence
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/distributed_coarsen.py'
+      - 'tests/test_distributed_coarsen.py'
+      - 'tests/verify_distributed_coarsen.py'
+      - '.github/workflows/distributed-coarsen.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: distributed-coarsen-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mpi-hdf5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      H5PY_ALWAYS_USE_MPI: '1'
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install matching system MPI and parallel HDF5 Python bindings
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y openmpi-bin python3-mpi4py python3-h5py-mpi python3-meshio python3-numpy
+          /usr/bin/python3 -c 'import h5py,mpi4py,meshio; assert h5py.get_config().mpi; print(h5py.version.info)'
+      - name: Actual distributed FSI 1/2/4 rank and cube edge-star mutation
+        shell: bash
+        run: |
+          set -eo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE"
+          mkdir -p evidence
+          /usr/bin/python3 tests/verify_distributed_coarsen.py evidence/coarsen | tee evidence/coarsen.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: distributed-coarsening-evidence
+          path: |
+            evidence/coarsen.log
+            evidence/coarsen/summary.json
+            evidence/coarsen/*.log
+            evidence/coarsen/*/coarsening.json
+          if-no-files-found: warn

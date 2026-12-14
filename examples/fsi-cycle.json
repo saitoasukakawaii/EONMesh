@@ -1,0 +1,41 @@
+{
+  "stop_steps": [
+    5,
+    7
+  ],
+  "max_cells": 10000,
+  "indicator": {
+    "viscosity": 1,
+    "young": 100,
+    "poisson": 0.3,
+    "traction_scale_pa": 1,
+    "velocity_scale_m_s": 0.01,
+    "length_scale_m": 1,
+    "theta": 0.5
+  },
+  "policy": {
+    "min_total_reduction": 0.01,
+    "max_interface_increase": 0,
+    "max_region_increase": 0
+  },
+  "strategies": [
+    {
+      "name": "interior-12",
+      "scope": "all",
+      "theta": 0.5,
+      "refine": {
+        "edge_policy": "interior",
+        "max_edges": 12
+      }
+    },
+    {
+      "name": "interface-12",
+      "scope": "interface",
+      "theta": 0.7,
+      "refine": {
+        "edge_policy": "interface",
+        "max_edges": 12
+      }
+    }
+  ]
+}

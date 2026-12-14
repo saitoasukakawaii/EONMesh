@@ -17,7 +17,7 @@ from .quality import analyze
 
 PROTOCOL = "eonsim-meshopt protocol 1"
 METHODS = ("laplace", "weighted-laplace", "metric-graph", "linear-elasticity",
-           "hyperelastic", "winslow", "mmpde", "tmop-tet4")
+           "hyperelastic", "winslow", "mmpde", "tmop-tet4", "elliptic-tensor")
 STATUSES = ("iteration_limit", "all_nodes_fixed", "stationary", "quality_stalled",
             "stationary_solution", "damped_solution")
 
@@ -46,8 +46,8 @@ def settings(cfg):
     if not isinstance(metric, list) or len(metric) != 3:
         raise ValueError("meshopt metric requires three positive diagonal coefficients")
     result["metric"] = [number(v, "metric") for v in metric]
-    if "metric" in cfg and cfg["method"] not in ("metric-graph", "mmpde", "tmop-tet4"):
-        raise ValueError("diagonal metric requires metric-graph, mmpde or tmop-tet4")
+    if "metric" in cfg and cfg["method"] not in ("metric-graph", "mmpde", "tmop-tet4", "elliptic-tensor"):
+        raise ValueError("diagonal metric requires metric-graph, mmpde, tmop-tet4 or elliptic-tensor")
     matrix_free = cfg.get("matrix_free", False)
     if type(matrix_free) is not bool or (matrix_free and cfg["method"] not in ("hyperelastic", "tmop-tet4")):
         raise ValueError("matrix_free requires hyperelastic or tmop-tet4 and a boolean value")
