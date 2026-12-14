@@ -41,3 +41,20 @@ preserving tagged material/exterior faces. It compares the resulting
 one- and two-rank accepted histories. This is reference-mode
 qualification, not strict current-mode physical continuation, nonlinear
 strain-energy conservation, or arbitrary moving-interface remeshing.
+
+## MESH-56B: packed nonnested replay integrity
+
+The independent import replay reconstructs every rank dataset as before.
+A shared packed partition is hashed twice during partition reconstruction
+and once during the final distinct-file check, irrespective of target
+rank count. Every rank still has its own exact array digest and HDF5
+import data check. The final check covers the packed producer receipt
+as well as partition bytes and rejects changes during replay; source
+partition identities and manifest are rechecked before acceptance.
+Legacy rank files are checked individually. No persisted digest cache
+or skipped numerical projection checks are introduced.
+
+A synthetic 1/3-rank packed-target regression measures hash invocations,
+replays the nonnested import, and mutates the producer receipt after
+partition reconstruction to demonstrate rejection. It is a transport
+test, not proof of real packed nonnested solver continuation.

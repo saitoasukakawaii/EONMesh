@@ -157,8 +157,8 @@ def _audit_import(target, target_partition, neutral, directory):
                         or data.shape != v.shape or data.dtype != v.dtype
                         or not np.array_equal(data[:], v)):
                     raise ValueError("import HDF5 dataset differs: " + k)
-        if bundle._hash(file) != digest or bundle._hash(part["path"]) != part["sha256"]:
-            raise ValueError("native import or partition changed during audit")
+        if bundle._hash(file) != digest:
+            raise ValueError("native import changed during audit")
         rows.append(dict(rank=rank, file=file.name, sha256=digest,
                          partition_sha256=part["sha256"], local_nodes=len(ids),
                          owned_nodes=int(m[3])))
@@ -172,6 +172,10 @@ def _audit_import(target, target_partition, neutral, directory):
         requires_solver_import=True)
     if load_json(_regular(directory / "transfer.json")) != report:
         raise ValueError("native import receipt differs from reconstructed datasets")
+    # The verified packed file is shared by all ranks. Recheck each distinct
+    # file once, including the producer receipt, rather than rehashing the
+    # entire HDF5 partition for every reconstructed import rank.
+    bridge._verify_partition_files(target_partition, parts)
     if bundle._hash(target_partition / "manifest.yaml") != partition_hash:
         raise ValueError("target partition manifest changed")
     return report
@@ -189,8 +193,8 @@ def _hash_archive(root):
 
 def _audit(source, target, source_partition, checkpoint, target_partition, root, cfg):
     old, original, source_audit = native.read(source, source_partition, checkpoint, cfg["native"])
-    # Native checkpoint read checks cell/node identity; separately verify
-    # source exterior tags as well, using the actual native partition.
+    # Independently reconstruct the source partition and bind its identities
+    # to the already audited native checkpoint.
     _, _, _, source_parts, source_partition_hash = bridge._parts(
         source, source_partition, cfg["native"]["coordinate_tolerance_m"])
     if (source_partition_hash != source_audit["partition_manifest_sha256"]
@@ -228,6 +232,10 @@ def _audit(source, target, source_partition, checkpoint, target_partition, root,
     elif (root / "corrected").exists():
         raise ValueError("reference mode must not contain a corrected state")
     packed = _audit_import(target, target_partition, final, root / "import")
+    # Reject changes to the source partition during projection/import replay.
+    bridge._verify_partition_files(source_partition, source_parts)
+    if bundle._hash(source_partition / "manifest.yaml") != source_partition_hash:
+        raise ValueError("source partition manifest changed")
     return dict(format=1, schema="eonmesh.nonnested-fsi-import-pipeline",
                 settings=cfg, source_manifest_sha256=bundle._hash(source / "manifest.json"),
                 target_manifest_sha256=bundle._hash(target / "manifest.json"),

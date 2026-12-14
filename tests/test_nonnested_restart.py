@@ -1,5 +1,6 @@
 """Synthetic transport fixture, separate from the real solver qualification."""
 import tempfile
+import hashlib
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
@@ -7,9 +8,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from eonmesh import bundle, nonnested_restart as nr
+from eonmesh import bundle, nonnested_restart as nr, packed_state
 from eonmesh.partition import _load
 from tests.test_fsi_kinematic_transfer import fixture, fields
+from tests.test_multiport_transport import partition as synthetic_legacy_partition
 
 
 def mesh(root, name, moved):
@@ -41,6 +43,46 @@ def partition(path, data):
     with h5py.File(path/"rank_0.h5","w") as f:
         for k,v in items.items():
             f[k]=np.asarray(v).ravel()
+
+
+def synthetic_packed_partition(path,data,ranks):
+    """Build a transport-only packed fixture, not a native MPI solver partition.
+
+    The source arrays are independently constructed by the synthetic legacy
+    fixture. Auxiliary CSR fields are not a solver qualification.
+    """
+    import h5py
+    synthetic_legacy_partition(path,data,ranks)
+    rows=[]
+    for rank in range(ranks):
+        legacy=path/f"rank_{rank}.h5"
+        with h5py.File(legacy,"r") as f:
+            arrays={k:np.asarray(f[k][:],dtype=dtype) if k in f else np.empty(0,dtype=dtype)
+                    for k,dtype in packed_state.TYPES.items()}
+        arrays["cell_offsets"]=np.arange(0,len(arrays["cell_nodes"])+1,4,dtype=packed_state.I32)
+        arrays["topological_dimension"]=np.array([3],dtype=packed_state.I32)
+        arrays["fingerprint"]=np.array([765],dtype=packed_state.U64)
+        rows.append(arrays);legacy.unlink()
+    target=path/"partition.h5"
+    with h5py.File(target,"x") as f:
+        f["schema"]=np.array([1,ranks],dtype=packed_state.I64)
+        group=f.create_group("data");offsets=f.create_group("offsets")
+        for name in packed_state.TYPES:
+            group[name]=np.concatenate([row[name] for row in rows])
+            offsets[name]=np.array([0,*np.cumsum([len(row[name]) for row in rows])],
+                                   dtype=packed_state.I64)
+    digests=[]
+    for row in rows:
+        h=hashlib.sha256()
+        for name,values in sorted(row.items()):
+            if name=="fingerprint":continue
+            h.update(name.encode()+bytes(1)+values.dtype.str.encode()+bytes(1))
+            h.update(np.array([len(values)],dtype="<i8").tobytes())
+            h.update(values.tobytes())
+        digests.append(h.hexdigest())
+    bundle._write_json(path/"packed.json",dict(schema="eonsim.native-packed-tet4-v1",
+        format=1,parts=ranks,manifest_sha256=bundle._hash(path/"manifest.yaml"),
+        partition_sha256=bundle._hash(target),rank_array_sha256=digests,fingerprint="765"))
 
 
 def synthetic_checkpoint(path,data,scheme):
@@ -76,6 +118,38 @@ class NonnestedRestartTests(unittest.TestCase):
                     with patch.object(nr.kin.dp,"project",side_effect=AssertionError("no solve")):
                         self.assertEqual(nr.verify(source,target,sp,ck,tp,dest,cfg),rec)
                 self.assertEqual((dest/"corrected").exists(),mode=="strict_current")
+
+    def test_packed_target_replay_integrity_and_hash_bound(self):
+        for ranks in (1,3):
+            with self.subTest(ranks=ranks), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);source=mesh(root,"source",False);target=mesh(root,"target",True)
+                old,new=_load(source),_load(target)
+                sp,tp,ck=root/"sp",root/"tp",root/"ck"
+                partition(sp,old);synthetic_packed_partition(tp,new,ranks)
+                synthetic_checkpoint(ck,old,"backward_euler")
+                cfg={"native":{"scheme":"backward_euler"}}
+                dest=root/"result"
+                saved=nr.export(source,target,sp,ck,tp,dest,cfg)
+                original=bundle._hash
+                with (patch.object(bundle,"_hash",wraps=original) as archive_hash,
+                      patch.object(nr.bridge,"_hash",wraps=original) as bridge_hash,
+                      patch.object(packed_state,"_hash",wraps=original) as packed_hash):
+                    self.assertEqual(nr.verify(source,target,sp,ck,tp,dest,cfg),saved)
+                count=sum(call.args[0]==tp/"partition.h5"
+                          for mock in (archive_hash,bridge_hash,packed_hash)
+                          for call in mock.call_args_list)
+                self.assertEqual(count,3)
+                # Tamper the producer receipt after _parts finishes, without
+                # changing the HDF5 bytes or the archived rank receipts.
+                reconstruct=nr.bridge._parts
+                def change_after_read(mesh_path,partition_path,tolerance):
+                    result=reconstruct(mesh_path,partition_path,tolerance)
+                    if partition_path==tp:
+                        with (tp/"packed.json").open("a") as f:f.write(" ")
+                    return result
+                with patch.object(nr.bridge,"_parts",side_effect=change_after_read):
+                    with self.assertRaisesRegex(ValueError,"target native partition changed"):
+                        nr.verify(source,target,sp,ck,tp,dest,cfg)
 
     def test_rehashed_rank_field_tamper(self):
         import h5py
