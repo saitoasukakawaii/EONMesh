@@ -38,6 +38,47 @@ def _halfspaces(t):
     return out
 
 
+_EDGES = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+
+
+def _integer_vertices(left, right):
+    """Represent all binary64 coordinates on one exact dyadic lattice."""
+    ratios = [float(v).as_integer_ratio() for t in (left, right) for p in t for v in p]
+    powers = [d.bit_length() - 1 for _, d in ratios]
+    shift = max(powers)
+    values = [n << (shift - k) for (n, _), k in zip(ratios, powers)]
+    # Translate exactly to reduce integer sizes and projection magnitudes.
+    origin = values[:3]
+    vertices = [tuple(values[i+j]-origin[j] for j in range(3)) for i in range(0, 24, 3)]
+    return vertices[:4], vertices[4:]
+
+
+def _separated_integer(left, right):
+    """Certify no positive volume using exact face and edge-cross axes.
+
+    A nonzero axis with disjoint or just-touching projection intervals
+    excludes positive 3D volume, including exact contact. Zero axes are
+    skipped. Never infer separation from a floating-point tolerance.
+    """
+    a, b = _integer_vertices(left, right)
+    pa, pb = _halfspaces(a), _halfspaces(b)
+    if (any(all(_dot(n, p) >= d for p in b) for n, d in pa)
+            or any(all(_dot(n, p) >= d for p in a) for n, d in pb)):
+        return True
+    ea = [_sub(a[j], a[i]) for i, j in _EDGES]
+    eb = [_sub(b[j], b[i]) for i, j in _EDGES]
+    for u in ea:
+        for v in eb:
+            n = _cross(u, v)
+            if not any(n):
+                continue
+            ap = [_dot(n, p) for p in a]
+            bp = [_dot(n, p) for p in b]
+            if max(ap) <= min(bp) or max(bp) <= min(ap):
+                return True
+    return False
+
+
 def _face_hull(vertices, ids, normal):
     # Dropping the dominant normal component is injective on this plane.
     drop = max(range(3), key=lambda k: abs(normal[k]))
@@ -68,17 +109,13 @@ def intersection(left, right, origin, scale):
     At most 56 triple-plane solves and eight planar face hulls; no Qhull,
     random perturbation, tolerance relaxation or unconstrained iteration.
     """
+    if _separated_integer(left, right):
+        return None
+
     def exact(t):
         return [tuple(Fraction(float(v)) for v in row) for row in t]
 
-    a, b = exact(left), exact(right)
-    pa, pb = _halfspaces(a), _halfspaces(b)
-    # A supporting face is an exact zero-volume certificate if all
-    # vertices of the other tetrahedron are on or outside that face.
-    if (any(all(_dot(n, p) >= d for p in b) for n, d in pa)
-            or any(all(_dot(n, p) >= d for p in a) for n, d in pb)):
-        return None
-    planes = pa + pb
+    planes = _halfspaces(exact(left)) + _halfspaces(exact(right))
     points = set()
     for (a, da), (b, db), (c, dc) in combinations(planes, 3):
         bc, ca, ab = _cross(b, c), _cross(c, a), _cross(a, b)
