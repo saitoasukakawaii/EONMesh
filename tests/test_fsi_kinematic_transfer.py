@@ -96,6 +96,9 @@ class FsiKinematicTransferTests(unittest.TestCase):
         changed[4][np.flatnonzero(changed[4]==2)[0]] = 100
         with self.assertRaisesRegex(ValueError,"tagged material trace"):
             fsi.project(old,tuple(changed),src,cand,"backward_euler")
+        wrong={k:v.astype(np.float32) for k,v in cand.items()}
+        with self.assertRaisesRegex(ValueError,"float64"):
+            fsi.project(old,new,src,wrong,"backward_euler")
         cand["physical"][5,7] = .1
         with self.assertRaisesRegex(ValueError,"inactive"):
             fsi.project(old,new,src,cand,"backward_euler")

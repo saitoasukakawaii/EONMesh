@@ -93,9 +93,9 @@ def _fields(mesh, fields, scheme):
     n = len(mesh["X"])
     for k, width in schema.items():
         q = np.asarray(fields[k])
-        if q.shape != (n, width) or q.dtype.kind != "f" or not np.isfinite(q).all():
-            raise ValueError("invalid neutral field " + k)
-        result[k] = q.astype(np.float64, copy=False)
+        if q.shape != (n, width) or q.dtype != np.dtype(np.float64) or not np.isfinite(q).all():
+            raise ValueError("invalid float64 neutral field " + k)
+        result[k] = q
     fluid = mesh["fluid"].global_ids
     solid = mesh["solid"].global_ids
     outside_f = np.setdiff1d(np.arange(n), fluid)
