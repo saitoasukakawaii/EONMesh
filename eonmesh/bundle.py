@@ -455,7 +455,7 @@ def check(directory):
     if "surface_slip" in cfg["geometry"]:
         from .cad_slip import verify
 
-        verify(directory, points, cells, regions, cfg["geometry"]["surface_slip"])
+        verify(directory, points, cells, regions, cfg["geometry"]["surface_slip"], physical_tags=tags)
     if "repair" in cfg:
         from .repair import verify
 
