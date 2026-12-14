@@ -20,7 +20,7 @@ def peak(a):
     return float(np.max(np.abs(a)))
 
 
-def audit(root, *, rank_audit=False):
+def audit(root, *, rank_audit=False, compressed_audit=False):
     hist,base,candidate,operator=joint.audit(root,dual=True)
     if not all(base.get(k) for k in ('three_layer_reference_momentum_verified',
                                      'three_layer_current_momentum_verified','target_pressure_verified')):
@@ -122,18 +122,66 @@ def audit(root, *, rank_audit=False):
                 or b['full']['unresolved_l2']>1e-10):
             raise ValueError('pinned local endpoint-only obstruction differs')
         report['rank_diagnostic']=rank
+    if compressed_audit:
+        cs,cr,cp=solve_history(*args,**controls,compress_history=True)
+        np.testing.assert_array_equal(saved,layers)
+        np.testing.assert_array_equal(cs[:,fixed,:3],layers[:,fixed,:3])
+        np.testing.assert_array_equal(cs[:,:,4:7],layers[:,:,4:7])
+        np.testing.assert_array_equal(cs[1:,:,3],layers[1:,:,3])
+        np.testing.assert_array_equal(cr[fixed,:3],candidate['endpoint_fluid_velocity_rate'][fixed])
+        np.testing.assert_array_equal(cr[:,4:7],candidate['endpoint_mesh_velocity'])
+        if (cp['rows'],cp['variables'],cp['full_variables'],cp['iterations'][-1]['rank'])!=(149,167,212,148):
+            raise ValueError('pinned compressed feasibility dimensions differ')
+        H=cp['history_compression']
+        if H['rank']!=51 or H['invisible_directions']!=45:
+            raise ValueError('pinned compressed historical rank differs')
+        if (cp['row_family_scales']!=report['row_family_scales']
+                or cp['residual_atol']!=report['residual_atol']
+                or cp['integral_ranks']!=report['integral_ranks']
+                or abs(cp['lifted_correction_l2']-report['lifted_correction_l2'])>1e-10):
+            raise ValueError('compressed and original solve contracts differ')
+        np.testing.assert_allclose(cs,solved,rtol=0,atol=1e-12)
+        np.testing.assert_allclose(cr,rate,rtol=0,atol=1e-11)
+        cm,cpp,cor=quadrature_rows(domain.points,domain.cells,cs,
+                              domain.faces,domain.tags,loads,dt[2],dt[1],**controls)
+        independent=[peak(cm[pure]),peak(cpp)]
+        rate_error=peak(cor[:,[0,1,2,4,5,6]]-cr[:,[0,1,2,4,5,6]])
+        if max(independent)>cp['residual_atol'] or rate_error>1e-12:
+            raise ValueError('independent compressed quadrature or rate audit failed')
+        errors=[]
+        for k,layer in enumerate(cs):
+            x=X+layer[:,4:7];V=np.linalg.det(x[t[:,1:]]-x[t[:,:1]])/6
+            values=np.stack((V0,V))@layer[t,:3].mean(1)
+            err=np.abs(values-req[k])
+            limit=5e-10*scale[k]+64*np.finfo(float).eps*scale[k].max(axis=1)[:,None]
+            if np.any(err>limit):raise ValueError('independent compressed integral audit failed')
+            errors.append(err.tolist())
+        try:
+            solve_history(*args,**controls,compress_history=True,radius=1e-10,max_iterations=2)
+        except FluidFeasibilityError as exc:
+            rejected=str(exc)
+        else:raise ValueError('compressed solver accepted insufficient radius')
+        cp.update(independent_quadrature_row_peaks=independent,
+                  independent_rate_difference=rate_error,independent_integral_absolute_errors=errors,
+                  original_candidate_max_abs_difference=peak(cs-solved),
+                  original_rate_max_abs_difference=peak(cr-rate),
+                  insufficient_radius_rejection=rejected)
+        # Retain the original uncompressed candidate as canonical evidence;
+        # the optional compressed path is a separately audited algebraic solve.
+        report['compressed_solver_audit']=cp
     return hist,base,report,out,operator
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('archive',type=Path);p.add_argument('out',type=Path)
-    p.add_argument('--rank-audit',action='store_true');a=p.parse_args()
+    p.add_argument('--rank-audit',action='store_true')
+    p.add_argument('--compressed-audit',action='store_true');a=p.parse_args()
     if history.digest(a.archive)!=ARCHIVE_SHA256:raise ValueError('pinned source archive differs')
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         with zipfile.ZipFile(a.archive) as z:z.extractall(root)
-        hist,base,report,out,operator=audit(root,rank_audit=a.rank_audit)
+        hist,base,report,out,operator=audit(root,rank_audit=a.rank_audit,compressed_audit=a.compressed_audit)
     a.out.mkdir(parents=True,exist_ok=False)
     np.savez_compressed(a.out/'fluid-feasible-history.npz',**out)
     np.savez_compressed(a.out/'older-cross-mass.npz',**operator)
