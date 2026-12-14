@@ -4,6 +4,7 @@ The native solver's signature and reduced algebra are not regenerated here.
 A native restart on the new mesh must be implemented by EONSim itself.
 """
 from pathlib import Path
+from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 import math
 import re
@@ -64,7 +65,7 @@ def settings(config):
 def _array(file,name,kind,size=None):
     import h5py
     obj=file[name]
-    if (not isinstance(obj,h5py.Dataset) or obj.ndim!=1 or obj.dtype.kind!=kind or
+    if (not isinstance(obj,(h5py.Dataset,np.ndarray)) or obj.ndim!=1 or obj.dtype.kind!=kind or
             (size is not None and len(obj)!=size)):
         raise ValueError("invalid native dataset "+name)
     if kind=="f" and obj.dtype.itemsize!=8:raise ValueError("native state requires float64 "+name)
@@ -78,10 +79,22 @@ def _canonical(cells,regions):
     return rows[np.lexsort(rows.T[::-1])]
 
 
-def _native_partition(partition,rank,ranks):
+@contextmanager
+def _partition_input(partition,rank,ranks):
     import h5py
-    path=_file(partition/f"rank_{rank}.h5")
-    with h5py.File(path,"r") as f:
+    packed=partition/"partition.h5"
+    if packed.exists() or packed.is_symlink():
+        from .packed_state import rank_arrays
+        # Same file identity across ranks; currently a serial reference
+        # audit. No temporary rank-file expansion.
+        yield _file(packed),rank_arrays(partition,rank,ranks)
+    else:
+        path=_file(partition/f"rank_{rank}.h5")
+        with h5py.File(path,"r") as f:yield path,f
+
+
+def _native_partition(partition,rank,ranks):
+    with _partition_input(partition,rank,ranks) as (path,f):
         meta=_array(f,"meta","i",7)
         if (meta[0]!=2 or meta[1]!=rank or meta[2]!=ranks or meta[3]<0 or meta[4]<0
                 or meta[5]<1 or meta[6]<1 or "reference_projection" in f or "general3d" in f):
@@ -112,6 +125,17 @@ def _native_partition(partition,rank,ranks):
             "cell_ids":cells,"cells":t,"regions":tags,"faces":face_nodes,"face_tags":face_tags}
 
 
+def _rcr_ports(value,count):
+    """Explicit sorted physical tags and finite accepted reduced pressures."""
+    q=np.asarray(value,dtype=float)
+    if q.shape!=(2*count,) or not np.isfinite(q).all():
+        raise ValueError("invalid RCR transfer port array")
+    tags=q[::2]
+    if np.any(tags<=0) or np.any(tags>np.iinfo(np.int32).max) or np.any(tags!=np.floor(tags)) or np.any(np.diff(tags)<=0):
+        raise ValueError("invalid RCR transfer port tag order")
+    return q
+
+
 def _checkpoint(path,part,clock,config):
     import h5py
     rank=int(part["meta"][1]);n=len(part["ids"]);file=_file(path/f"state_rank{rank}.h5")
@@ -124,6 +148,7 @@ def _checkpoint(path,part,clock,config):
     with h5py.File(file,"r") as f:
         if "transfer_physics_signature" in f:
             global_sizes["transfer_physics_signature"]=2
+            if config["rcr_count"]:global_sizes["transfer_rcr_ports"]=2*config["rcr_count"]
         if set(f.keys())!={"metadata","clock","reduced",*shapes,*global_sizes}:
             raise ValueError("native checkpoint field set differs from requested elastic FSI scheme")
         meta=_array(f,"metadata","u",9)
@@ -136,6 +161,8 @@ def _checkpoint(path,part,clock,config):
         if not len(reduced):raise ValueError("empty reduced state")
         values={key:_array(f,key,"f",n*width).reshape(n,width) for key,width in shapes.items()}
         globals_={key:_array(f,key,"f",count) for key,count in global_sizes.items()}
+    if "transfer_rcr_ports" in globals_:
+        _rcr_ports(globals_["transfer_rcr_ports"],config["rcr_count"])
     if "transfer_physics_signature" in globals_:
         token=globals_["transfer_physics_signature"]
         if np.any(token<0) or np.any(token>2**32-1) or np.any(token!=np.floor(token)):
@@ -199,6 +226,9 @@ def read(source,partition,checkpoint,config):
                 raise ValueError("global checkpoint history differs across ranks")
             if "transfer_physics_signature" in global_values and not np.array_equal(global_values["transfer_physics_signature"],globals_["transfer_physics_signature"]):
                 raise ValueError("transfer physics identities differ across ranks")
+            for key in ("rcr_capacitor","transfer_rcr_ports"):
+                if key in global_values and not np.array_equal(global_values[key],globals_[key]):
+                    raise ValueError("RCR global checkpoint history differs across ranks: "+key)
             if "time_metadata" in global_values and global_values["time_metadata"][0]!=globals_["time_metadata"][0]:
                 raise ValueError("integration readiness/history differs across ranks")
         for k,v in values.items():fields[k][ids]=v[:own]
