@@ -15,6 +15,7 @@ from eonmesh.partition import _load
 from eonmesh.solid_dynamics import history_rows
 from tests.solid_dynamics_oracle import quadrature_rows
 from tests.solid_dynamics_tangent_oracle import audit_endpoint
+from tests.solid_endpoint_repair_audit import audit_repair
 from tests.verify_strict_current_archive import ARCHIVE_SHA256, SOURCE_RUN, ARTIFACT, SOLVER
 
 NATIVE=dict(scheme='bdf2',rcr_count=0)
@@ -98,7 +99,10 @@ def check_run(bundle,part,checkpoint,data,log,material,steps,rank_count,
             raise ValueError('accepted pure solid residual or kinematics failed')
         tangent=audit_endpoint(X,t,d,v,pd,pv,dt,od=od,ov=ov,
                                previous_dt=previous_dt,caps=caps,**material)
+        repair=audit_repair(X,t,d,v,pd,pv,dt,od=od,ov=ov,previous_dt=previous_dt,
+                            pure=pure,material=material)
         reports[str(step)]=dict(time=time,dt=dt,time_order=z['time_order'],
+            manufactured_endpoint_repair=repair,
             endpoint_tangent=tangent,
             checkpoint_manifest_sha256=receipt['checkpoint']['manifest_sha256'],
             pure_free_max_abs=peak(z['residual'][pure]),
@@ -143,6 +147,7 @@ def audit(root):
                 solid_cells=288,solid_nodes=96,fixed_cap_nodes=48,pure_free_nodes=32,
                 free_shared_nodes=16,accepted_pure_solid_rows_verified=True,
                 accepted_endpoint_solid_tangent_verified=True,
+                manufactured_pure_solid_endpoint_repair_verified=True,
                 native_restart_compatible=False,shared_total_residual_verified=False,
                 physical_case_rerun=False,strict_current_continuation_verified=False,
                 scope='accepted source and reference-continued checkpoints; no target candidate correction or shared ALE balance')
