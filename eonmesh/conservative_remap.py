@@ -80,12 +80,14 @@ def _intersection_geometry(left, right, *, with_piece_weights=False):
     for point in inside:
         if not any(np.max(np.abs(point-v))<=_DEDUP for v in unique):
             unique.append(point)
+    # Deduplication can collapse a genuine but tiny 3D intersection.
+    # Only the original binary64 halfspaces can settle this ambiguity.
     if len(unique)<4:
-        return None
+        return rational()
     vertices=np.asarray(unique)
     singular=np.linalg.svd(vertices-vertices[0],compute_uv=False)
     if singular[-1]<=64*np.finfo(float).eps*max(1.,singular[0]):
-        return None
+        return rational()
     try:
         hull=ConvexHull(vertices)
     except QhullError:
