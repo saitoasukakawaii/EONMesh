@@ -302,3 +302,65 @@ at the standalone CORE-06D kernel level; a complex production mesh
 requiring nonzero feedback retries, swept-shell retry and local layer
 termination remain separate qualification tasks. Full repository CI
 is required before merge.
+
+
+## CORE-06F: full discrete shell and source-fill readback
+
+An additional strict opt-in switch inside feedback_guard checks the
+discrete swept shells of an exported layer bundle:
+
+```json
+"boundary_layer": {
+  "thickness": 0.15,
+  "layers": 2,
+  "growth": 1.2,
+  "feedback_guard": {
+    "max_retries": 8,
+    "swept_shell_guard": true
+  }
+}
+```
+
+The boolean switch defaults to false for compatibility with previously
+published CORE-06E receipts. Generation's original shell contact gate
+always remains mandatory. With the switch enabled, publication and
+readback also reconstruct all intermediate and core-side wall
+triangles from the actual Wedge6 column chains. Each wedge must span
+two consecutive column levels, and both of its triangle sets must
+agree with the corresponding source wall incidence. The complete
+combined internal-shell and fluid-boundary triangle complex is
+checked with the existing CGAL gate. Fluid boundary includes the
+fluid-solid interface once, not the exterior solid wall. The
+reference audit bounds the number of checked triangles and groups
+wedges by layer once.
+
+In addition, reconstruct the original lumen volume from its oriented
+surface and compare it with the sum of positive fluid Tet4 volumes.
+Compare original and published areas separately for each physical
+boundary tag using a relative tolerance of 1e-6. These checks are
+independent of the volume mesher and use a common coordinate scale.
+They do not certify global volume injectivity or all swept-volume
+contacts. Reports record swept_shell_audit and original_fill_audit
+only when the new switch is explicitly enabled.
+
+The nonzero feedback integration regression uses the existing
+octagonal tube with a deliberately excessive 2.2 mm requested
+thickness. The manufactured wall orientation calculation gives a
+negative minimum source/candidate normal dot product at that offset.
+A shrink factor of 0.07 and edge ratio of one reduces the connected
+wall to 0.154 mm after a single orientation-feedback operation.
+The test requires the real volume-meshing path to fail atomically
+when retries are disabled, then complete one successful retry,
+pass the complete shell and fill audits, and reject a rehashed
+forged operation witness. This is an orientation-feedback case;
+it is not evidence of a genuine nonzero CGAL collision retry in
+a production bifurcation.
+
+Four geometry-only tests passed in a local isolated NumPy harness
+with exact Git blob matches for layer_shell_audit.py,
+layer_columns.py and test_layer_shell_audit.py. The collision query
+was mocked in the orchestration test; unused helper imports were
+isolated. The real CGAL shell-contact test was skipped locally.
+The real TetGen/CGAL nonzero-retry bundle regression and the full
+repository suite remain CI gates. No new local layer termination,
+swept-shell feedback retry or physical solver is introduced.
