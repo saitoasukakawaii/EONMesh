@@ -57,3 +57,53 @@ Tests include an analytic nonzero planar move, locked material junction,
 trim rejection, corrupted snapshot and invalid configuration; the CAD
 extra adds a real OCC trimmed-plane projection, feature rejection and
 normal bundle build/check. Full CAD CI is required before merge.
+
+
+## CORE-05B: optional discrete feature guard
+
+Add the following object inside surface_slip to protect the discrete
+surface feature graph in addition to the original OCC constraints:
+
+```json
+"feature_guard": {
+  "sharp_angle_deg": 30,
+  "corner_angle_deg": 30
+}
+```
+
+The guard is opt-in; omitting it keeps legacy recipes, snapshots and
+acceptance behavior unchanged. It reconstructs the complete exterior
+triangle surface and its physical tags before relocation. Every vertex
+on an open edge, a physical-tag seam or a sharp normal-change edge is
+locked, including any candidate otherwise classified as an OCC face
+interior node. Discrete corners are reported separately. Material
+interfaces and exact CAD curve/corner classifications remain locked by
+the original rules.
+
+After relocation, recompute the exterior feature graph and require all
+source feature coordinates to be exactly unchanged. Reject the entire
+candidate if a new sharp edge appears outside the original feature
+graph; no partial or unverified mesh is published. Thresholds refer to
+the discrete triangulation, not CAD curvature or a physical contact
+angle. This strict optional policy may reject benign motions on coarse
+curved surfaces.
+
+For a guarded recipe, cad_slip_before.vtu retains the original oriented
+triangles (including material interfaces) and their physical tags
+alongside Tet4 cells and CADSurfaceID. The offline checker compares
+these tags and triangles with the published mesh, reconstructs source
+locks, recomputes the feature receipt and checks the original quality
+and volume constraints. It does not reopen OCC or certify global
+self-intersection freedom or a Hausdorff-distance bound.
+
+The array API requires physical_tags aligned to the complete
+quality.analyze(...).faces array when the guard is enabled. CAD recipe
+generation supplies this automatically from the original mesher
+physical labels. A guarded snapshot writer also requires feature_tags
+in the evidence dictionary.
+
+Five synthetic test methods exercise planar improvement, physical
+seam locks, new-fold rejection, altered source labels and receipts,
+and strict opt-in controls. An additional actual OCC box recipe
+test checks guarded bundle publication and independent readback.
+The normal full CI gates remain unchanged.
