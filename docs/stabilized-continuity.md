@@ -39,3 +39,62 @@ It does not establish a feasible target transfer, a complete solver
 residual audit or a successful strict-current continuation. A later
 transfer must account for pressure, ALE velocity and both older
 velocity histories; it must not simply freeze or discard the PSPG term.
+
+## MESH-58E: pressure-row joint tangent
+
+For fixed density and cellwise tau, write the element pressure row as
+
+    r_a = V * (tr(G)/4 + tau * g_a dot m)
+    G = grad(u), c = mean(u-w)
+    m = rho*mean(udot) + rho*G*c + grad(p).
+
+At fixed geometry, the independent velocity, pressure, velocity-rate
+and ALE mesh-velocity blocks are assembled as CSR matrices with
+node-major vector columns. In particular, the pressure block is
+V*tau times the gradient Gram matrix; it is symmetric positive
+semidefinite and annihilates a constant pressure.
+
+The exact matrix-free directional action also accounts for moving
+geometry. For H=grad(delta x),
+
+    delta V = V*tr(H)
+    delta g_a = -H^T*g_a
+    delta m = rho*mean(delta udot) + rho*(delta G*c + G*delta c)
+              + delta grad(p).
+
+With accepted histories held fixed, BE/BDF2 endpoint perturbations
+use delta udot=delta u/effective_dt and
+delta w=delta x/effective_dt on this conforming fixed-tau case.
+The caller must provide the appropriate chain directions. The
+module does not differentiate stabilization parameters, modify
+accepted histories, or implement the full FSI Newton Jacobian.
+
+Tests compare all five independent directions and their sum to
+centered finite differences on two nonorthogonal tetrahedra,
+including convection disabled. They compare sparse block products
+to the matrix-free action, exercise pressure-gauge and rigid
+translation invariance, and test endpoint derivative chains.
+No previously validated physical solver case is repeated.
+
+### Archived tangent qualification
+
+The archive gate now also tests the five independent directions and
+the coupled endpoint direction on every accepted generation of the
+same SHA-256-pinned source ZIP (216 fluid cells, 68 pressure rows).
+Each direction uses a deterministic seeded perturbation and two centered
+finite-difference step lengths, 1e-4 and 5e-5. The coupled perturbation
+recomputes the perturbed BE/BDF2 rates from the original unchanged
+histories, independently of the analytic rate coefficient
+1/dt (BE) or 1/dt + 1/(dt + previous_dt) (BDF2).
+The four sparse partials are compared against matrix-free actions using
+absolute-row-sum error bounds; the pressure gauge is checked separately.
+The finite-difference bound combines a 2e-6 relative term and a
+roundoff allowance derived from the split residual magnitude.
+
+    python -m tests.verify_stabilized_continuity_archive accepted.zip report.json --jacobian
+
+The report records direction seeds, action magnitudes, both observed
+finite-difference errors and bounds, sparse errors and gauge errors.
+The check is source-only, uncondensed, fixed tau and does not establish
+a target transfer, constrained physical Jacobian, dynamic stabilization
+or strict-current FSI continuation. No physical solve is performed.
