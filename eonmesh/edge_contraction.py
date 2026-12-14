@@ -108,7 +108,9 @@ def _links(t, u, v):
 
 
 def _validate_edge(edge, n):
-    if (not isinstance(edge, (tuple, list, np.ndarray)) or len(edge) != 2
+    if (not isinstance(edge, (tuple, list, np.ndarray))
+            or isinstance(edge, np.ndarray) and edge.ndim != 1
+            or len(edge) != 2
             or any(isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer))
                    or not 0 <= i < n for i in edge) or edge[0] == edge[1]):
         raise ValueError("invalid directed contraction edge")
