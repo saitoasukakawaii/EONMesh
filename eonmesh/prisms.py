@@ -8,7 +8,7 @@ from .quality import _OUTWARD
 FILES = ("fluid_prisms.npz", "layered.vtu", "layered_boundaries.vtu", "prisms.json")
 
 
-def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups):
+def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, scale=None):
     w, g = np.asarray(wedges), np.asarray(groups)
     if (w.ndim != 2 or w.shape[1] != 6 or not len(w) or w.dtype.kind not in "iu"
             or g.shape != (len(w), 3) or g.dtype.kind not in "iu"
@@ -26,11 +26,17 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups):
     if not np.array_equal(np.sort(expected, axis=2), np.sort(cells[g], axis=2)):
         raise ValueError("Wedge6 does not reconstruct original three-tet decomposition")
     from .layer_columns import audit_columns
+    from .layer_thickness import audit as audit_thickness, enabled
 
-    # Coordinates are SI here; verify dimensionless growth independently
-    # of the recipe's length unit. Generation checks absolute thickness.
-    audit_columns(points, w, layers=cfg["boundary_layer"]["layers"],
-                  growth=cfg["boundary_layer"].get("growth", 1))
+    policy = cfg["boundary_layer"]
+    thickness_report = None
+    if enabled(policy):
+        if scale is None:
+            raise ValueError("sampled or ratio-guarded layer audit requires recipe scale")
+        thickness_report = audit_thickness(points, analysis.faces[tags == 3], w, policy, scale)
+    else:
+        # Preserve the legacy scalar bundle report and readback contract.
+        audit_columns(points, w, layers=policy["layers"], growth=policy.get("growth", 1))
     jac, volumes = _wedge_metrics(points, w)
     keep = np.ones(len(cells), dtype=bool)
     keep[g] = False
@@ -82,21 +88,23 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups):
               "min_wedge_jacobian_m3": float(jac.min()), "wedge_volume_m3": volume_sum,
               "split_tet_volume_m3": split_volume,
               "relative_wedge_vs_split_volume": volume_sum / split_volume - 1}
+    if thickness_report is not None:
+        report["prescribed_layer_thickness"] = thickness_report
     return volume, boundary, report
 
 
-def write(directory, points, cells, regions, analysis, tags, cfg, layout):
+def write(directory, points, cells, regions, analysis, tags, cfg, layout, *, scale=None):
     from .bundle import _write_json
 
     v, b, r = reconstruct(points, cells, regions, analysis, tags, cfg,
-                          layout["wedges"], layout["tetra_ids"])
+                          layout["wedges"], layout["tetra_ids"], scale=scale)
     np.savez_compressed(directory / FILES[0], **layout)
     meshio.write(directory / FILES[1], v)
     meshio.write(directory / FILES[2], b)
     _write_json(directory / FILES[3], r)
 
 
-def verify(directory, points, cells, regions, analysis, tags, cfg):
+def verify(directory, points, cells, regions, analysis, tags, cfg, *, scale=None):
     from .bundle import _read, _consistent
     from .config import load_json
     from .partition import _same_mesh
@@ -105,7 +113,7 @@ def verify(directory, points, cells, regions, analysis, tags, cfg):
         if set(data.files) != {"wedges", "tetra_ids"}:
             raise ValueError("invalid fluid prism NPZ")
         v, b, r = reconstruct(points, cells, regions, analysis, tags, cfg,
-                              data["wedges"], data["tetra_ids"])
+                              data["wedges"], data["tetra_ids"], scale=scale)
     if not (_same_mesh(_read(directory / FILES[1]), v) and
             _same_mesh(_read(directory / FILES[2]), b) and
             _consistent(load_json(directory / FILES[3]), r)):

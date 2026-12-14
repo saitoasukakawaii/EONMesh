@@ -44,7 +44,8 @@ def reconstruct_columns(wedges, npoints, layers):
 def audit_columns(points, wedges, *, layers, growth=1., thickness=None, rtol=1e-7):
     """Reconstruct relative layer spacing and straightness; reject violations.
 
-    Thickness is optional (same coordinate units as points). This checks
+    Thickness is optional: a positive scalar or one target per row of
+    reconstruct_columns, in the coordinate units of points. This checks
     column geometry only, not Wedge6 Jacobians or global shell collision.
     """
     p = np.asarray(points)
@@ -58,7 +59,16 @@ def audit_columns(points, wedges, *, layers, growth=1., thickness=None, rtol=1e-
     col = reconstruct_columns(wedges, len(p), layers)
     p = p.astype(float, copy=False)
     min_length, max_length, max_error, max_thickness_error = np.inf, 0., 0., 0.
-    target = None if thickness is None else number(thickness, "layer thickness")
+    target = None
+    if thickness is not None:
+        raw = np.asarray(thickness)
+        if raw.ndim == 0:
+            target = number(thickness, "layer thickness")
+        elif (raw.shape == (len(col),) and raw.dtype.kind in "iuf"
+                and np.isfinite(raw).all() and np.all(raw > 0)):
+            target = raw.astype(float, copy=False)
+        else:
+            raise ValueError("invalid per-column layer thickness targets")
     for begin in range(0, len(col), 16384):
         x = p[col[begin:begin+16384]]
         x = x-x[:, :1]
@@ -82,7 +92,8 @@ def audit_columns(points, wedges, *, layers, growth=1., thickness=None, rtol=1e-
         if np.any(total <= 0) or not np.isfinite(total).all():
             raise ValueError("nonfinite layer thickness")
         if target is not None:
-            err = float(np.max(np.abs(total/target-1.)))
+            expected_total = target[begin:begin+len(x)] if isinstance(target, np.ndarray) else target
+            err = float(np.max(np.abs(total/expected_total-1.)))
             if not np.isfinite(err) or err > tol:
                 raise ValueError("layer column thickness differs")
             max_thickness_error = max(max_thickness_error, err)
