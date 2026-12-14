@@ -119,6 +119,42 @@ class NonnestedRestartTests(unittest.TestCase):
                         self.assertEqual(nr.verify(source,target,sp,ck,tp,dest,cfg),rec)
                 self.assertEqual((dest/"corrected").exists(),mode=="strict_current")
 
+    def test_strict_preflight_rejects_previous_history_atomically(self):
+        import h5py
+        from eonmesh.domains import split
+        from eonmesh.divergence_projection import FixedTraceFluxError
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);source=mesh(root,"source",False);target=mesh(root,"target",True)
+            old,new=_load(source),_load(target)
+            sp,tp,ck=root/"sp",root/"tp",root/"ck"
+            partition(sp,old);partition(tp,new);synthetic_checkpoint(ck,old,"bdf2")
+            cfg={"native":{"scheme":"bdf2"},"mode":"strict_current"}
+            good=nr.preflight(source,sp,ck,cfg)
+            self.assertTrue(good["fixed_trace_compatible"])
+            self.assertFalse(good["physical_continuation_verified"])
+            fluid,solid=split(*old[:5])
+            with h5py.File(ck/"state_rank0.h5","r+") as h:
+                values=h["previous_physical"][:].reshape(-1,10)
+                # Preserve exact interface velocity equality while adding
+                # a nonzero net flux at only the previous accepted level.
+                x=old[0].copy()
+                x[fluid.global_ids]+=values[fluid.global_ids,4:7]
+                delta=.1*x
+                values[fluid.global_ids,:3]+=delta[fluid.global_ids]
+                values[solid.global_ids,7:10]+=delta[solid.global_ids]
+                h["previous_physical"][:]=values.ravel()
+            bad=nr.preflight(source,sp,ck,cfg)
+            self.assertTrue(bad["levels"]["endpoint"]["fixed_trace_compatible"])
+            self.assertFalse(bad["levels"]["previous"]["fixed_trace_compatible"])
+            out=root/"rejected"
+            with patch.object(nr.ref,"export",side_effect=AssertionError("no reference solve")):
+                with self.assertRaises(FixedTraceFluxError) as cm:
+                    nr.export(source,target,sp,ck,tp,out,cfg)
+            self.assertEqual(cm.exception.level,"previous")
+            self.assertEqual(cm.exception.report,bad["levels"]["previous"])
+            self.assertFalse(out.exists())
+            self.assertFalse(list(root.glob(".nonnested-restart-*")))
+
     def test_packed_target_replay_integrity_and_hash_bound(self):
         for ranks in (1,3):
             with self.subTest(ranks=ranks), tempfile.TemporaryDirectory() as tmp:

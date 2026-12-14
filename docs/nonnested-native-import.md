@@ -58,3 +58,30 @@ A synthetic 1/3-rank packed-target regression measures hash invocations,
 replays the nonnested import, and mutates the producer receipt after
 partition reconstruction to demonstrate rejection. It is a transport
 test, not proof of real packed nonnested solver continuation.
+
+## MESH-58A: strict-current fixed-trace feasibility preflight
+
+For a closed current fluid mesh with exactly prescribed exterior nodal
+velocity, the net outward flux is fixed. For either cellwise P0 or
+lumped-normalized weak P1 divergence constraints, the volume-weighted
+mean of the dimensionless divergence rows equals L*Q/(U*V), where L is
+the cube root of current volume, U the maximum source velocity component
+(or one for zero velocity), and Q the outward volume flux. Its absolute
+value lower-bounds the maximum divergence-row residual of any admissible
+interior field. The independent exterior triangle integration uses a
+cancellation-aware roundoff margin before rejection. No constraint
+tolerance is relaxed.
+
+`eonmesh.nonnested_restart.preflight(source, source_partition, checkpoint,
+config)` accepts strict-current settings and returns source-bound JSON
+compatible diagnostics for each accepted BE/BDF2 time level. A positive
+compatibility result is necessary only, not proof of simultaneous
+momentum/divergence feasibility, stabilization balance or native restart.
+The strict export checks the same condition before reference projection;
+the velocity projector also checks the actual target trace before current
+cross-mass assembly. A rejected history raises FixedTraceFluxError with
+the report and level, leaves no published archive, and never falls back
+to reference mode. Successful archive receipt schema is unchanged.
+Synthetic tests cover velocity-scale invariance, both divergence modes,
+and rejection of only the previous BDF2 history before any projection.
+Real stabilized FSI checkpoint qualification is a separate next gate.

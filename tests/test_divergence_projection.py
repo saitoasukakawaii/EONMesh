@@ -75,6 +75,29 @@ class DivergenceProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "infeasible"):
             dp.project(*args, v, {"divergence_mode": "cellwise_p0"})
 
+    def test_fixed_trace_flux_lower_bound_and_early_rejection(self):
+        args=fixture()
+        from eonmesh.quality import analyze
+        vol=analyze(args[1],args[2],np.full(len(args[2]),10)).volumes.sum()
+        for mode in ("weak_p1","cellwise_p0"):
+            cfg={"divergence_mode":mode}
+            for factor in (1e-7,1.,1e7):
+                with self.subTest(mode=mode,factor=factor):
+                    v=factor*args[1]
+                    rec=dp.fixed_trace_flux_report(*args[:3],v,cfg)
+                    self.assertFalse(rec["fixed_trace_compatible"])
+                    self.assertAlmostEqual(rec["net_outward_flux"]/factor,3*vol,places=12)
+                    expected=3*factor*np.cbrt(vol)/np.max(np.abs(v))
+                    self.assertAlmostEqual(rec["normalized_signed_flux"],expected,places=12)
+                    with patch.object(dp.p1,"build_projection",side_effect=AssertionError("no current projection")):
+                        with self.assertRaises(dp.FixedTraceFluxError) as cm:
+                            dp.project(*args,v,cfg)
+                    self.assertAlmostEqual(cm.exception.report["normalized_signed_flux"],expected,places=12)
+                    self.assertGreater(cm.exception.report["normalized_flux_lower_bound"],rec["constraint_tolerance"])
+            good=dp.fixed_trace_flux_report(*args[:3],solenoidal(args[1]),cfg)
+            self.assertTrue(good["fixed_trace_compatible"])
+            self.assertLess(abs(good["normalized_signed_flux"]),1e-12)
+
     def test_tampered_velocity_and_multiplier(self):
         args = fixture()
         v = solenoidal(args[1])

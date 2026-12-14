@@ -192,6 +192,26 @@ def _current(mesh, fields, key, disp, cfg):
     return x, current, J
 
 
+def fixed_trace_preflight(data,fields,scheme,config=None):
+    """Check every accepted history before any nonnested projection.
+
+    For strict current transfer the complete oriented current material
+    trace must stay fixed. Thus a source incompatibility rules out all
+    eligible targets. Passing this test does not establish full KKT
+    feasibility, current momentum compatibility, or native restart.
+    """
+    cfg=settings({} if config is None else config)
+    mesh=_mesh(data);src=_fields(mesh,fields,scheme)
+    fluid=mesh["fluid"];levels={}
+    for level,key,disp in _levels(scheme):
+        x,_,_=_current(mesh,src,key,disp,cfg)
+        levels[level]=dp.fixed_trace_flux_report(fluid.points,x[fluid.global_ids],
+            fluid.cells,src[key][fluid.global_ids,:3],cfg["fluid"])
+    return dict(format=1,scheme=scheme,settings=cfg,levels=levels,
+                fixed_trace_compatible=all(r["fixed_trace_compatible"] for r in levels.values()),
+                native_restart_compatible=False,physical_continuation_verified=False)
+
+
 def _solid_report(a, b, x, y, ac, bc, aj, bj, source, target, cfg):
     left, right = a["solid"], b["solid"]
     controls = cfg["fluid"]
@@ -260,7 +280,10 @@ def _run(old, new, source, candidate, scheme, config, saved=None, evidence=None)
                 g.cells, src[key][f.global_ids, :3])
         name = level + "_multipliers"
         if saved is None:
-            v, lam, fluid = dp.project(*args, cfg["fluid"])
+            try:
+                v, lam, fluid = dp.project(*args, cfg["fluid"])
+            except dp.FixedTraceFluxError as exc:
+                raise dp.FixedTraceFluxError(exc.report,level) from exc
         else:
             v, lam = audited[key][g.global_ids, :3], evidence[name]
             fluid = dp.verify(*args, v, lam, cfg["fluid"])

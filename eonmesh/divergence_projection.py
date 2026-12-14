@@ -4,6 +4,8 @@ Weak P1 pressure moments or cellwise P0 divergence, exact prescribed
 velocity trace and constant-density current momentum. Serial reference
 solver; infeasible constraints are rejected rather than relaxed.
 """
+import math
+
 import numpy as np
 
 from . import ale_velocity as ale
@@ -26,6 +28,72 @@ def settings(config):
     if mode not in ("weak_p1", "cellwise_p0") or not 1e-12 <= tol <= 1e-8:
         raise ValueError("invalid divergence mode or constraint tolerance")
     return dict(base, divergence_mode=mode, constraint_tolerance=tol)
+
+
+class FixedTraceFluxError(ValueError):
+    """A necessary fixed-trace compatibility condition is violated."""
+
+    def __init__(self, report, level=None):
+        self.report=report
+        self.level=level
+        suffix="" if level is None else " at "+level
+        super().__init__("infeasible fixed-trace net flux"+suffix+
+                         ": normalized lower bound %.17g exceeds %.17g" %
+                         (report["normalized_flux_lower_bound"],report["constraint_tolerance"]))
+
+
+def _fixed_trace_flux(geometry, velocity, scale, tolerance):
+    """Independent exterior triangle integral; no pressure-row assembly.
+
+    The volume-weighted average of either normalized divergence operator
+    equals L*net_flux/(U*V). All interior contributions cancel. Hence
+    its absolute value lower-bounds the maximum absolute divergence
+    constraint residual for every velocity with the prescribed trace.
+    """
+    _,points,cells,_,_,analysis,_=geometry
+    faces=analysis.faces[analysis.neighbors<0]
+    owners=analysis.owners[analysis.neighbors<0]
+    q=points[faces]
+    normal=.5*np.cross(q[:,1]-q[:,0],q[:,2]-q[:,0])
+    # Independently orient area vectors away from the adjacent cell.
+    inward=points[cells[owners]].mean(axis=1)-q.mean(axis=1)
+    sign=np.einsum("ij,ij->i",normal,inward)
+    if not np.isfinite(sign).all() or np.any(sign==0):
+        raise ValueError("invalid exterior triangle orientation for flux check")
+    normal[sign>0]*=-1
+    nodal=velocity[faces]/scale
+    mean=nodal.mean(axis=1)
+    terms=np.einsum("ij,ij->i",normal,mean)
+    # Use a cancellation-aware floating-point margin. It is a numerical
+    # diagnostic, not an exact-arithmetic interval certificate.
+    magnitude=np.einsum("ij,ij->i",np.abs(normal),np.abs(nodal).mean(axis=1))
+    volume=math.fsum(map(float,analysis.volumes))
+    length=float(np.cbrt(volume))
+    flux=math.fsum(map(float,terms))
+    absolute_scale=math.fsum(map(float,magnitude))*length/volume
+    normalized=flux*length/volume
+    margin=128*np.finfo(float).eps*(absolute_scale+abs(normalized))
+    lower=max(0.,abs(normalized)-margin)
+    if not np.isfinite([volume,length,scale,flux,normalized,margin,flux*scale]).all():
+        raise ValueError("nonfinite fixed-trace flux diagnostic")
+    return dict(format=1,net_outward_flux=float(flux*scale),
+                current_volume=volume,velocity_scale=float(scale),characteristic_length=length,
+                normalized_signed_flux=float(normalized),roundoff_margin=float(margin),
+                normalized_flux_lower_bound=float(lower),constraint_tolerance=tolerance,
+                fixed_trace_compatible=bool(lower<=tolerance),
+                scope="necessary fixed-trace zero-divergence condition only; not sufficient for feasibility")
+
+
+def fixed_trace_flux_report(reference,current,cells,velocity,config=None):
+    """Evaluate the necessary compatibility condition on one valid ALE mesh."""
+    cfg=settings({} if config is None else config)
+    geometry=ale._geometry(reference,current,cells,cfg)
+    v=np.asarray(velocity)
+    if v.shape!=(len(geometry[0]),3) or v.dtype.kind not in "iuf" or not np.isfinite(v).all():
+        raise ValueError("invalid source velocity for fixed-trace flux check")
+    v=v.astype(float)
+    scale=float(np.max(np.abs(v))) or 1.
+    return _fixed_trace_flux(geometry,v,scale,cfg["constraint_tolerance"])
 
 
 def _divergence(points, cells, volumes, mode):
@@ -85,6 +153,11 @@ def _prepare(args, config):
     scale = float(np.max(np.abs(v)))
     if scale == 0:
         scale = 1.0
+    trace_velocity=np.zeros((n,3))
+    trace_velocity[ids]=v[source_ids]
+    flux=_fixed_trace_flux(new,trace_velocity,scale,cfg["constraint_tolerance"])
+    if not flux["fixed_trace_compatible"]:
+        raise FixedTraceFluxError(flux)
     vn = v / scale
     operands = (*operands[:6], vn)
     fixed = vn[source_ids]

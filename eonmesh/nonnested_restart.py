@@ -252,6 +252,19 @@ def _paths(source, target, source_partition, checkpoint, target_partition):
                  (source, target, source_partition, checkpoint, target_partition))
 
 
+def preflight(source, source_partition, checkpoint, config):
+    """Read a real native checkpoint and report strict fixed-trace compatibility.
+
+    No projection, native import, or solver advancement is attempted.
+    """
+    cfg=settings(config)
+    if cfg["mode"]!="strict_current":
+        raise ValueError("preflight requires strict_current mode")
+    old,fields,audit=native.read(source,source_partition,checkpoint,cfg["native"])
+    return dict(kin.fixed_trace_preflight(old,fields,cfg["native"]["scheme"],cfg["current"]),
+                source=audit)
+
+
 def export(source, target, source_partition, checkpoint, target_partition, destination, config):
     """Audit, project, optionally correct, pack, replay and atomically publish."""
     paths = _paths(source, target, source_partition, checkpoint, target_partition)
@@ -264,6 +277,11 @@ def export(source, target, source_partition, checkpoint, target_partition, desti
         raise ValueError("nonnested archive must be separate from all inputs")
     cfg = settings(config)
     old, original, source_audit = native.read(source, source_partition, checkpoint, cfg["native"])
+    if cfg["mode"]=="strict_current":
+        gate=kin.fixed_trace_preflight(old,original,cfg["native"]["scheme"],cfg["current"])
+        for level,report in gate["levels"].items():
+            if not report["fixed_trace_compatible"]:
+                raise kin.dp.FixedTraceFluxError(report,level)
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent, prefix=".nonnested-restart-") as tmp:
         stage = Path(tmp) / "pipeline"
