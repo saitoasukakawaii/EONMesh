@@ -266,7 +266,22 @@ def _velocity_correction(points,cells,region,mass,B,free,base,*,saved=None,multi
     if saved is None:
         lam=np.zeros(len(h))
         delta=np.zeros(3*n)
-        if n and backend=="dense-svd":
+        # Do not feed roundoff-only inconsistent right hand sides into a
+        # singular Krylov system. Zero is already the minimum correction
+        # when the baseline satisfies every row to this tighter tolerance.
+        base_scale=float(np.max(np.abs(base)))
+        initial=[np.full(3*B.shape[0],base_scale)]
+        if target_momentum is not None:
+            initial.append(np.full(3,max(base_scale,float(np.max(np.abs(target_momentum)))/measure)))
+        if divergence_mode=="cellwise":
+            initial.append(div_bound*base_scale)
+        elif divergence_mode=="pressure-p1":
+            initial.append((W@div_bound)*base_scale)
+        initial_scale=np.concatenate(initial)
+        if not np.isfinite(h).all() or not np.isfinite(initial_scale).all():
+            raise ValueError("nonfinite velocity correction constraints")
+        needs_solve=bool(n and np.any(np.abs(h)>5e-12*initial_scale))
+        if needs_solve and backend=="dense-svd":
             try:
                 L=np.linalg.cholesky(A.toarray())
                 W=np.linalg.solve(L,C.T.toarray()).T
@@ -278,7 +293,7 @@ def _velocity_correction(points,cells,region,mass,B,free,base,*,saved=None,multi
                     lam=-U[:,active]@(z/s[active]**2)
             except np.linalg.LinAlgError as exc:
                 raise ValueError("fluid correction factorization failed") from exc
-        elif n:
+        elif needs_solve:
             delta,lam=fsi_sparse_kkt.solve(A,C,h,backend)
         corrected=base.copy()
         corrected[free]+=delta.reshape(n,3)
