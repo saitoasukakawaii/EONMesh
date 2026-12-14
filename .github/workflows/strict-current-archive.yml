@@ -8,6 +8,7 @@ on:
       - 'eonmesh/nonnested_restart.py'
       - 'eonmesh/fsi_reference_projection.py'
       - 'tests/test_fsi_reference_projection.py'
+      - 'tests/test_divergence_projection.py'
       - '.github/workflows/strict-current-archive.yml'
   workflow_dispatch:
 permissions:
@@ -31,7 +32,7 @@ jobs:
       - name: Install independent audit dependencies
         run: |
           python -m pip install . scipy h5py
-          python -m unittest -v tests.test_fsi_reference_projection
+          python -m unittest -v tests.test_fsi_reference_projection tests.test_divergence_projection
           python -m pip freeze > "$RUNNER_TEMP/audit-python-versions.txt"
       - name: Retrieve pinned accepted physical evidence
         env:

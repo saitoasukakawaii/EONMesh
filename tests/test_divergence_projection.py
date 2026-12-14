@@ -75,6 +75,36 @@ class DivergenceProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "infeasible"):
             dp.project(*args, v, {"divergence_mode": "cellwise_p0"})
 
+    def test_incompatible_momentum_rejects_before_current_overlap(self):
+        args = fixture()
+        v = np.zeros_like(args[1])
+        v[4, 0] = 1.
+        cfg = {"divergence_mode": "cellwise_p0"}
+        self.assertTrue(dp.fixed_trace_flux_report(*args[:3], v, cfg)["fixed_trace_compatible"])
+        with patch.object(dp.p1, "build_projection", side_effect=AssertionError("no current projection")):
+            with self.assertRaises(dp.ConstraintIncompatibilityError) as cm:
+                dp.project(*args, v, cfg)
+        rec = cm.exception.report
+        self.assertEqual(rec["stage"], "before_current_overlap")
+        self.assertGreater(rec["numerical_dual_objective"], rec["constraint_tolerance"])
+        self.assertLessEqual(rec["dual_stationarity"], rec["dual_stationarity_limit"])
+        self.assertAlmostEqual(rec["dual_l1_norm"], 1.)
+
+    def test_numerical_left_null_witness_and_consistent_rows(self):
+        from scipy.sparse import csr_matrix
+        D = csr_matrix([[1., 0.], [2., 0.], [0., 0.]])
+        free = np.array([0, 1])
+        x = np.zeros(2)
+        for b in (np.array([1., 2., 0.]), np.array([1., 2., 1e-12])):
+            dp._constraint_preflight(D, b, free, x, 1e-9)
+        with self.assertRaises(dp.ConstraintIncompatibilityError):
+            dp._constraint_preflight(D, np.array([1., 3., 0.]), free, x, 1e-9)
+        # A full-row-rank system can be satisfied and is not rejected.
+        dp._constraint_preflight(csr_matrix(np.eye(2)), np.ones(2), free, x, 1e-9)
+        # A wholly prescribed, inconsistent system has no free columns.
+        with self.assertRaises(dp.ConstraintIncompatibilityError):
+            dp._constraint_preflight(D, np.ones(3), np.empty(0, dtype=int), x, 1e-9)
+
     def test_fixed_trace_flux_lower_bound_and_early_rejection(self):
         args=fixture()
         from eonmesh.quality import analyze

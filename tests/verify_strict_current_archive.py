@@ -114,6 +114,7 @@ def level_report(old,new,original,candidate,key,mode,preflight):
 
 
 def audit(root):
+    from eonmesh import divergence_projection as dp
     from eonmesh import nonnested_restart as nr
     from eonmesh import fsi_kinematic_transfer as kin
     from eonmesh.native_state import read
@@ -144,11 +145,18 @@ def audit(root):
         # Check the actual correction path rejects for its equality
         # constraints, not for unrelated I/O or an arbitrary exception.
         try:kin.project(old,new,original,candidate,"bdf2",current)
-        except ValueError as exc:
-            if str(exc)!="infeasible or violated divergence/momentum constraints":raise
+        except dp.ConstraintIncompatibilityError as exc:
             rejection=str(exc)
+            witness=exc.report
+            assert witness["stage"]=="before_current_overlap"
+            assert witness["numerical_dual_objective"]>TOL
+            assert witness["dual_stationarity"]<=witness["dual_stationarity_limit"]
+            # The independent primal minimax optimum bounds every
+            # normalized left-nullspace dual witness from above.
+            assert witness["numerical_dual_objective"]<=levels["endpoint"]["minimax_residual"]+1e-7
         else:raise AssertionError("strict current correction accepted incompatible real histories")
-        modes[mode]=dict(preflight=gate["levels"],independent=levels,production_rejection=rejection)
+        modes[mode]=dict(preflight=gate["levels"],independent=levels,
+                         production_rejection=rejection,production_preflight=witness)
     assert read(source,part,checkpoint,native)[2]==receipt
     return dict(format=1,source_run=SOURCE_RUN,artifact_id=ARTIFACT,artifact_sha256=ARCHIVE_SHA256,
                 solver_commit=SOLVER,source_checkpoint=receipt["checkpoint"],modes=modes,

@@ -124,3 +124,21 @@ metadata remains exact. This is not a relaxation of the 1e-9 strict
 divergence/momentum gate or the projection's own tolerances. A mismatch
 reports its exact receipt path. Regression tests reject significant
 changes and nonfinite values. No original checkpoint is modified.
+
+### Reject inconsistent current constraints before intersection
+
+The archived CI exposed a near-degenerate current Tet4 intersection
+(Qhull precision error) before the solver could report incompatible
+fixed-trace divergence and momentum. The strict reference projection
+now assembles its actual normalized equality rows before current
+cross-mass construction and checks a numerical left-nullspace witness
+using SVD, without reusing the independent minimax LP. A separated
+witness with checked stationarity rejects before intersection; an
+inconclusive witness preserves the original cross-mass, coverage, Schur
+and final constraint/KKT gates. The witness is floating-point evidence,
+not an exact-predicate or exact-arithmetic certificate. The archive
+requires the specific early rejection and compares its objective to
+the independent endpoint LP optimum. This does not fix general
+near-degenerate intersection geometry or certify feasible current
+continuation. Neither the 1e-9 constraint tolerance nor the geometric
+coverage tolerance is changed.

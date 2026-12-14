@@ -129,7 +129,67 @@ def _divergence(points, cells, volumes, mode):
     return W @ cell, cell
 
 
-def _prepare(args, config):
+class ConstraintIncompatibilityError(ValueError):
+    """A numerical left-nullspace witness precedes current overlap assembly."""
+
+    def __init__(self, report):
+        self.report = report
+        super().__init__("infeasible or violated divergence/momentum constraints")
+
+
+def _constraint_preflight(D, h, free, x, tolerance):
+    """Test the unscaled equality rows before constructing any cross-mass.
+
+    In exact arithmetic, F.T @ w = 0 and ||w||_1 = 1 imply
+    ||F z - b||_inf >= |w.T @ b| for every free velocity z.
+    Compute an approximate witness with a conservative numerical rank
+    cutoff; reject only a separated, checked witness. This is not an
+    exact-arithmetic infeasibility proof. An inconclusive check leaves the
+    existing cross-mass, Schur solve and all final acceptance gates intact.
+    """
+    F = D[:, free].toarray()
+    b = h - D @ x
+    if not np.isfinite(F).all() or not np.isfinite(b).all():
+        raise ValueError("nonfinite divergence/momentum constraints")
+    eps = np.finfo(float).eps
+    if F.shape[1]:
+        U, singular, _ = np.linalg.svd(F, full_matrices=False)
+        scale = float(singular[0])
+        cutoff = eps * max(F.shape) * scale
+        active = singular > cutoff
+        rank = int(active.sum())
+        if rank == len(b):
+            return
+        V = U[:, active]
+        residual = b - V @ (V.T @ b)
+    else:
+        scale, cutoff, rank = 0., 0., 0
+        residual = b.copy()
+    # Avoid normalizing cancellation noise from a consistent system.
+    margin = 128 * eps * max(1., float(np.max(np.abs(b))))
+    if float(np.max(np.abs(residual))) <= tolerance + margin:
+        return
+    norm = float(np.sum(np.abs(residual)))
+    if not np.isfinite(norm) or norm <= 0:
+        raise ValueError("nonfinite constraint preflight residual")
+    w = residual / norm
+    objective = abs(float(w @ b))
+    stationarity = float(np.max(np.abs(F.T @ w), initial=0.))
+    stationarity_limit = 8 * (cutoff + eps * scale)
+    if not np.isfinite([objective, stationarity, stationarity_limit]).all():
+        raise ValueError("nonfinite constraint preflight witness")
+    if (stationarity <= stationarity_limit
+            and objective > tolerance + margin):
+        raise ConstraintIncompatibilityError(dict(
+            stage="before_current_overlap", numerical_dual_objective=objective,
+            dual_stationarity=stationarity, dual_stationarity_limit=stationarity_limit,
+            dual_l1_norm=float(np.sum(np.abs(w))), numerical_rank=rank,
+            constraint_rows=len(b), free_dofs=len(free),
+            constraint_tolerance=tolerance, roundoff_margin=float(margin),
+            scope="floating-point left-nullspace witness; not exact-arithmetic proof"))
+
+
+def _prepare(args, config, *, check_feasibility=True):
     from scipy.sparse import eye, kron, vstack
 
     cfg = settings({} if config is None else config)
@@ -162,15 +222,18 @@ def _prepare(args, config):
     operands = (*operands[:6], vn)
     fixed = vn[source_ids]
     data = p1._inputs(*operands, ids, fixed)
-    overlap = p1.build_projection(*operands[:6], tolerance=cfg["coverage_tolerance"],
-                                  max_pairs=cfg["max_pairs"])
-    mass, rhs, B, required, _, info = p1._system(data, overlap)
+    # The equality constraints depend only on the two current meshes and
+    # the prescribed trace, not on their cross-mass intersection. Use
+    # exactly the same P1 material moment rows as the projection system.
+    _, t, r, _, u, s, av, bv, labels, values, _, _, _ = data
+    source_constraint, source_measure = p1._constraints(t, r, av, len(old[0]), labels)
+    B, target_measure = p1._constraints(u, s, bv, n, labels)
+    required = (source_constraint @ values) * (source_measure / target_measure)[:, None]
     vol = new[5].volumes
     length = float(np.cbrt(vol.sum()))
     if not np.isfinite(length) or length <= 0:
         raise ValueError("invalid current characteristic length")
     G, cell = _divergence(new[1], new[2], vol, cfg["divergence_mode"])
-    A = kron(mass, eye(3, format="csr"), format="csr")
     # The first three rows are current mean momentum per unit density;
     # the remaining rows are dimensionless divergence moments.
     D = vstack((kron(B, eye(3, format="csr"), format="csr"), length * G),
@@ -180,6 +243,12 @@ def _prepare(args, config):
     prescribed = (3 * ids[:, None] + np.arange(3)).ravel()
     x = np.zeros((n, 3))
     x[ids] = fixed
+    if check_feasibility:
+        _constraint_preflight(D, h, free, x.ravel(), cfg["constraint_tolerance"])
+    overlap = p1.build_projection(*operands[:6], tolerance=cfg["coverage_tolerance"],
+                                  max_pairs=cfg["max_pairs"])
+    mass, rhs, _, _, _, info = p1._system(data, overlap)
+    A = kron(mass, eye(3, format="csr"), format="csr")
     return dict(cfg=cfg, old=old, new=new, v=v, ids=ids, source_ids=source_ids,
                 scale=scale, length=length, A=A, D=D, h=h, rhs=rhs.ravel(),
                 free=free, prescribed=prescribed, x=x.ravel(), G=G, cell=cell,
@@ -334,5 +403,5 @@ def verify(old_reference, old_current, old_cells, new_reference, new_current,
            new_cells, velocity, target, multipliers, config=None):
     """Rebuild both overlaps and check constraints/KKT without a global solve."""
     system = _prepare((old_reference, old_current, old_cells, new_reference,
-                       new_current, new_cells, velocity), config)
+                       new_current, new_cells, velocity), config, check_feasibility=False)
     return _audit(system, target, multipliers)
