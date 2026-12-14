@@ -236,3 +236,69 @@ targeted replay and false witnesses, orientation correction, retry and
 minimum-thickness limits, pre-capped fields and invalid controls, and
 a real CGAL manufactured contact when the backend is available.
 Full CI is required before merging this increment.
+
+
+## CORE-06E: source-bound feedback in the layer recipe
+
+Enable bounded core feedback explicitly inside geometry.boundary_layer:
+
+```json
+"boundary_layer": {
+  "thickness": 0.15,
+  "layers": 2,
+  "growth": 1.2,
+  "max_neighbor_ratio": 1.5,
+  "feedback_guard": {
+    "shrink_factor": 0.7,
+    "min_fraction": 0.25,
+    "max_retries": 8
+  }
+}
+```
+
+The top-level maximum adjacent thickness ratio is shared by the sampled
+field, optional ray clearance guard and feedback guard (default 1.5
+when feedback is enabled). When both guards are enabled, apply the ray
+caps first and use the stricter of their minimum retained fractions.
+The source recipe and source wall coordinates are never changed.
+
+Before constrained TetGen generation, the existing CORE-06D preflight
+uses the original cap-compatible inward normals to repair detected
+core-surface contacts or reversals within the permitted budget.
+Generation must still pass all original inner-surface, swept-shell,
+positive Tet4/Wedge6 Jacobian, fill-volume, connectivity and physical
+boundary gates. A later failure rejects publication rather than
+retrying TetGen or weakening those checks.
+
+Guarded fluid_prisms.npz contains seven additional non-pickle arrays:
+source points in recipe units, original oriented triangles, tags,
+source-to-core and source-to-outer node mappings, effective thickness,
+and the UTF-8 JSON feedback receipt. All are covered by the existing
+manifest hash. The independent checker reconstructs the complete
+source directions, sampled prescription, initial ray caps (if any)
+and reduction policy. It checks the exact published SI coordinates,
+actual unlayered fluid core boundary, original outer wall triangles,
+port labels and each reconstructed column's paired endpoint IDs.
+It replays the retained feedback operations with their contact or
+orientation witnesses, checks the final core and absolute column
+thickness, and recomputes the mixed mesh and report. It does not
+repeat the failed-candidate global search or rerun TetGen.
+
+The guarded check requires CGAL, unlike legacy backend-free geometric
+readback. It retains the original source coordinates and operation
+ordering to avoid lossy unit conversions during replay; cross-platform
+bitwise floating-point replay is not separately qualified. The original
+source-file hash is retained by the normal bundle manifest, but this
+check does not reopen the original source file. The feedback receipt
+does not certify the entire swept shell or volume mesh on its own.
+Legacy recipes retain the previous NPZ and report format.
+
+Three small tests cover policy composition, mandatory evidence and
+column endpoint identities. Two real TetGen/CGAL integration tests
+cover the no-retry feedback path, combination with ray clearance,
+no-search readback and forged source mapping rejection after manifest
+rehashing. The nonzero feedback operation path is already exercised
+at the standalone CORE-06D kernel level; a complex production mesh
+requiring nonzero feedback retries, swept-shell retry and local layer
+termination remain separate qualification tasks. Full repository CI
+is required before merge.
