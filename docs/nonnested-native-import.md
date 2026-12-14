@@ -85,3 +85,27 @@ to reference mode. Successful archive receipt schema is unchanged.
 Synthetic tests cover velocity-scale invariance, both divergence modes,
 and rejection of only the previous BDF2 history before any projection.
 Real stabilized FSI checkpoint qualification is a separate next gate.
+
+## MESH-58B: archived real-state incompatibility audit
+
+The dedicated audit reuses the actual successful BDF2 source checkpoint
+and target reference projection from run 49212239065, artifact
+16716964797 (SHA-256 b568d609d60839b56309a8107aa0558fc15fdab6ae74f2e043996f82497aad94).
+It checks the source/target archives again without repeating their solver
+calculation or reference projection solve. The independent oracle forms
+the spatial Tet4 velocity gradients, pressure moments and current
+momentum rows, eliminates the exact boundary trace, and solves the
+linear-program minimax residual with separate primal/dual checks.
+Passing the net-flux test is not sufficient. Both accepted history
+levels and both divergence modes must be investigated. On this pinned
+stabilized checkpoint the expected result is an incompatible strict
+zero-divergence target; the production correction must reject with its
+specific constraint failure. No fallback, altered tolerance or successful
+strict-current continuation is claimed. This does not invalidate the
+previously qualified reference-mode continuation.
+
+The GitHub artifact currently expires on 2027-03-14; the exact downloaded
+ZIP can also be retained independently and supplied to
+`python -m tests.verify_strict_current_archive accepted.zip report.json`.
+An unavailable or changed artifact is an explicit evidence failure, not
+permission to substitute a new source or rerun a previously accepted case.
