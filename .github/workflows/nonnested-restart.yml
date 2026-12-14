@@ -5,6 +5,8 @@ on:
       - 'eonmesh/nonnested_restart.py'
       - 'eonmesh/fsi_reference_projection.py'
       - 'eonmesh/fsi_kinematic_transfer.py'
+      - 'eonmesh/divergence_projection.py'
+      - 'tests/test_divergence_projection.py'
       - 'eonmesh/restart_bridge.py'
       - 'eonmesh/native_state.py'
       - 'eonmesh/packed_state.py'
