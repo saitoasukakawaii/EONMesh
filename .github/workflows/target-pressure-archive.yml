@@ -1,0 +1,48 @@
+name: Archived target endpoint pressure projection
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/target_pressure_projection.py'
+      - 'eonmesh/stabilized_pressure_projection.py'
+      - 'eonmesh/bdf2_history.py'
+      - 'tests/test_target_pressure_projection.py'
+      - 'tests/verify_target_pressure_archive.py'
+      - 'tests/verify_bdf2_target_history_archive.py'
+      - '.github/workflows/target-pressure-archive.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  target-pressure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install . scipy h5py
+          python -m unittest -v tests.test_target_pressure_projection
+      - name: Retrieve pinned accepted history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/saitoasukakawaii/EONMesh/actions/artifacts/16716964797/zip > "$RUNNER_TEMP/accepted.zip"
+          echo 'b568d609d60839b56309a8107aa0558fc15fdab6ae74f2e043996f82497aad94  '"$RUNNER_TEMP/accepted.zip" | sha256sum -c -
+      - name: Verify authentic endpoint pressure correction and independent KKT
+        run: python -m tests.verify_target_pressure_archive "$RUNNER_TEMP/accepted.zip" evidence/target-pressure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: target-endpoint-pressure-evidence
+          path: evidence/
+          if-no-files-found: warn

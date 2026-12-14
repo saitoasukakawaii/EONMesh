@@ -98,3 +98,53 @@ finite-difference errors and bounds, sparse errors and gauge errors.
 The check is source-only, uncondensed, fixed tau and does not establish
 a target transfer, constrained physical Jacobian, dynamic stabilization
 or strict-current FSI continuation. No physical solve is performed.
+
+## MESH-58F1: fixed-geometry pressure-only projection
+
+With geometry, velocity, velocity rate, ALE mesh velocity, density
+and strictly positive cellwise tau frozen, the pressure equations
+are affine in pressure. The correction solves
+
+    A_p delta_p = -R(p),  q^T delta_p = 0
+    (A_p)_ab = sum_e V_e tau_e grad(N_a) dot grad(N_b)
+    q_a = sum_(e containing a) V_e/(4 sum_e V_e).
+
+The connected positive-tau P1 stiffness block has one constant
+null direction. Check the constant-test compatibility condition
+(sum of the Galerkin rows, i.e. the signed net flux) before solving.
+Its limit is atol + rtol times the L1 norm of the Galerkin rows.
+Anchor the node with largest volume lump, solve the sparse principal
+minor, and shift the correction to zero weighted mean. Do not project
+or alter the RHS to conceal incompatibility. Independently recompute
+all original pressure rows, including the anchor, with residual
+limit atol + rtol times the largest final split term magnitude.
+Defaults are atol=1e-12 in row units and rtol=1e-10. The gauge is
+audited to a binary64 roundoff-scaled bound. No prescribed pressure
+boundary conditions, disconnected domains, zero-tau cells, dynamic
+tau, reduced RCR rows or velocity/geometry correction are supported.
+
+Five isolated tests passed, including affine recovery, nonzero ALE
+advection, dense KKT comparison, gauge and even permutation, and
+explicit incompatible flux rejection. In local independent raw
+HDF5 replay of the three accepted source generations of artifact
+16716964797 (SHA-256 pinned by MESH-58D), the same helper perturbed
+only the pressure in its original volume gauge and recovered:
+
+| Step | Max initial row | Max final row | Max accepted pressure error | Max dense KKT difference |
+| --- | ---: | ---: | ---: | ---: |
+| BE 1 | 1.001376e-1 | 7.492176e-17 | 1.046038e-15 | 7.216450e-16 |
+| BDF2 2 | 4.312916e-1 | 1.626981e-16 | 3.330669e-15 | 3.330669e-15 |
+| BDF2 3 | 4.455505e-2 | 3.784950e-16 | 1.462719e-14 | 2.498002e-15 |
+
+The independent dense oracle assembles element Gram blocks and gauge
+lumps separately. All three deliberately incompatible velocity-flux
+negative controls were rejected. The source-only workflow now requires
+the same checks with the production native reader; full CI is pending.
+
+    python -m tests.verify_stabilized_continuity_archive accepted.zip report.json --jacobian --pressure-projection
+
+No physical solver was rerun. This recovery exercise does not qualify
+target ALE pressure correction: the archived projected target contains
+only two histories, not the older projected field needed for endpoint
+BDF2. Do not invent a third history or treat this pressure-only solve
+as a full momentum balance or strict-current continuation.

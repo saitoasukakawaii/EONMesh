@@ -23,7 +23,7 @@ def maximum(a):
     return float(np.max(np.abs(a)))
 
 
-def audit(root, *, verify_jacobian=False):
+def audit(root, *, verify_jacobian=False, verify_pressure_projection=False):
     if (root/"eonsim-commit.txt").read_text().strip()!=SOLVER:
         raise ValueError("pinned solver commit differs")
     root=root/"nonnested";run=root/"source-run";source=root/"source"
@@ -119,11 +119,17 @@ def audit(root, *, verify_jacobian=False):
             rows[str(step)]["tangent"]=check_tangent(
                 args,controls,dt=dt,previous_dt=previous_dt,order=order,
                 seed=5800+step,endpoint_rate=endpoint_rate)
+        if verify_pressure_projection:
+            from tests.stabilized_archive_projection import check_projection
+            args=(x,local[cells],physical[ids,:3],physical[ids,3],rate[ids,:3],rate[ids,4:7])
+            controls=dict(density=fsi["density"],tau=fsi["stabilization_tau"])
+            rows[str(step)]["pressure_projection"]=check_projection(args,controls,seed=58100+step)
         previous_fields,previous_receipt,previous_dt,previous_time=fields,rec,dt,time
     return dict(format=1,source_run=SOURCE_RUN,artifact_id=ARTIFACT,artifact_sha256=ARCHIVE_SHA256,
                 solver_commit=SOLVER,scheme="bdf2",density=fsi["density"],tau=fsi["stabilization_tau"],
                 rows=rows,stabilized_pressure_rows_verified=True,physical_case_rerun=False,
                 archived_fixed_tau_tangent_verified=verify_jacobian,
+                archived_pressure_only_projection_verified=verify_pressure_projection,
                 strict_current_feasible=False,physical_continuation_verified=False,
                 scope="source uncondensed fixed-tau P1/P1 ALE pressure rows; not a target transfer or full FSI residual audit")
 
@@ -132,13 +138,14 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("archive",type=Path);p.add_argument("out",type=Path)
     p.add_argument("--jacobian",action="store_true",help="also verify the fixed-tau pressure-row tangent")
+    p.add_argument("--pressure-projection",action="store_true",help="also verify pressure-only recovery at accepted histories")
     a=p.parse_args()
     if hashlib.sha256(a.archive.read_bytes()).hexdigest()!=ARCHIVE_SHA256:
         raise ValueError("pinned FSI evidence ZIP digest differs")
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         with zipfile.ZipFile(a.archive) as z:z.extractall(root)
-        report=audit(root,verify_jacobian=a.jacobian)
+        report=audit(root,verify_jacobian=a.jacobian,verify_pressure_projection=a.pressure_projection)
     a.out.parent.mkdir(parents=True,exist_ok=True)
     with a.out.open("x") as stream:json.dump(report,stream,indent=2,sort_keys=True,allow_nan=False)
     print(json.dumps(report,allow_nan=False),flush=True)
