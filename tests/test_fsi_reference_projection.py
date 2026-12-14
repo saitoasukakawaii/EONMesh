@@ -1,5 +1,6 @@
 """Reference FSI neutral projection: exact traces and independent KKT evidence."""
 import tempfile
+import copy
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
@@ -78,6 +79,41 @@ class FsiReferenceProjection(unittest.TestCase):
                 with patch.object(fsi.p1_projection,"project",side_effect=AssertionError("offline must not solve")):
                     _,_,recomputed=fsi.project_fields(old,new,source,scheme,saved=result,evidence=evidence)
                 self.assertTrue(bundle._consistent(recomputed,report))
+
+    def test_diagnostic_receipt_roundoff_and_material_tamper(self):
+        old,new=fixture(),fixture(True)
+        source=fields(old,"bdf2")
+        target,raw,report=fsi.project_fields(old,new,source,"bdf2")
+        scales=fsi._domain_field_scales(old,new,source,target,"bdf2")
+        saved=copy.deepcopy(report)
+        eps=float(np.finfo(float).eps)
+        # Different BLAS/reduction orders change tiny residuals and signed
+        # sums by roundoff, even with identical retained state and evidence.
+        for name,q in saved["domains"].items():
+            q["max_free_row_residual"]+=eps*scales[name]
+            q["source_max_relative_first_moment_error"]+=eps
+            tag="10" if name=="fluid" else "20"
+            q["regional_integral_relative_error"][tag]+=eps
+        p=saved["physical_integrals"]
+        q=p["before"]["endpoint"]["fluid"]
+        q["momentum_per_density"][0]+=eps*q["momentum_absolute_scale"][0]
+        q["velocity_divergence"]["mean"]+=eps*q["velocity_divergence"]["max_abs"]
+        p["errors"]["endpoint"]["fluid"]["current_volume_relative_error"]+=eps
+        self.assertIsNone(fsi._diagnostic_difference(saved,report,scales))
+        # Significant changes, nonfinite diagnostics and structural metadata
+        # cannot pass the scale-aware roundoff test.
+        for path,value in (
+            (("domains","fluid","trace_nodes"),999),
+            (("domains","fluid","regional_integral_relative_error","10"),1e-7),
+            (("domains","fluid","max_free_row_residual"),1e-7),
+            (("physical_integrals","before","endpoint","fluid","current_volume"),1.),
+            (("physical_integrals","before","endpoint","fluid","momentum_per_density",0),.1),
+            (("physical_integrals","before","endpoint","fluid","velocity_divergence","mean"),float("nan"))):
+            bad=copy.deepcopy(report);at=bad
+            for k in path[:-1]:at=at[k]
+            at[path[-1]]=value
+            self.assertEqual(fsi._diagnostic_difference(bad,report,scales),path)
+        self.assertFalse(bundle._consistent(saved,report))
 
     def test_current_geometry_divergence_and_gate(self):
         old,new=fixture(),fixture(True)

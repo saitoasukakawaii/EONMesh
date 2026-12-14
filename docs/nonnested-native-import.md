@@ -85,3 +85,60 @@ to reference mode. Successful archive receipt schema is unchanged.
 Synthetic tests cover velocity-scale invariance, both divergence modes,
 and rejection of only the previous BDF2 history before any projection.
 Real stabilized FSI checkpoint qualification is a separate next gate.
+
+## MESH-58B: archived real-state incompatibility audit
+
+The dedicated audit reuses the actual successful BDF2 source checkpoint
+and target reference projection from run 49212239065, artifact
+16716964797 (SHA-256 b568d609d60839b56309a8107aa0558fc15fdab6ae74f2e043996f82497aad94).
+It checks the source/target archives again without repeating their solver
+calculation or reference projection solve. The independent oracle forms
+the spatial Tet4 velocity gradients, pressure moments and current
+momentum rows, eliminates the exact boundary trace, and solves the
+linear-program minimax residual with separate primal/dual checks.
+Passing the net-flux test is not sufficient. Both accepted history
+levels and both divergence modes must be investigated. On this pinned
+stabilized checkpoint the expected result is an incompatible strict
+zero-divergence target; the production correction must reject with its
+specific constraint failure. No fallback, altered tolerance or successful
+strict-current continuation is claimed. This does not invalidate the
+previously qualified reference-mode continuation.
+
+The GitHub artifact currently expires on 2027-03-14; the exact downloaded
+ZIP can also be retained independently and supplied to
+`python -m tests.verify_strict_current_archive accepted.zip report.json`.
+An unavailable or changed artifact is an explicit evidence failure, not
+permission to substitute a new source or rerun a previously accepted case.
+
+### Cross-runtime reference evidence replay
+
+The replay performs all cross-mass, KKT, prescribed trace, state, hash
+and configured physical acceptance checks before comparing saved
+diagnostics. The comparison now recurses through numeric lists and
+uses a narrowly scoped 256*machine-epsilon roundoff floor in the
+natural units of cancellation-sensitive diagnostics: componentwise
+absolute momentum integrals, divergence magnitude, energy/RMS changes,
+dimensionless integral/volume errors and normalized mass-row residuals.
+All other numeric fields retain the relative comparison, and structural
+metadata remains exact. This is not a relaxation of the 1e-9 strict
+divergence/momentum gate or the projection's own tolerances. A mismatch
+reports its exact receipt path. Regression tests reject significant
+changes and nonfinite values. No original checkpoint is modified.
+
+### Reject inconsistent current constraints before intersection
+
+The archived CI exposed a near-degenerate current Tet4 intersection
+(Qhull precision error) before the solver could report incompatible
+fixed-trace divergence and momentum. The strict reference projection
+now assembles its actual normalized equality rows before current
+cross-mass construction and checks a numerical left-nullspace witness
+using SVD, without reusing the independent minimax LP. A separated
+witness with checked stationarity rejects before intersection; an
+inconclusive witness preserves the original cross-mass, coverage, Schur
+and final constraint/KKT gates. The witness is floating-point evidence,
+not an exact-predicate or exact-arithmetic certificate. The archive
+requires the specific early rejection and compares its objective to
+the independent endpoint LP optimum. This does not fix general
+near-degenerate intersection geometry or certify feasible current
+continuation. Neither the 1e-9 constraint tolerance nor the geometric
+coverage tolerance is changed.

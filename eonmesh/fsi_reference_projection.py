@@ -633,6 +633,83 @@ def export(source,target,neutral,destination,cfg=None):
     return receipt
 
 
+def _diagnostic_difference(saved,rebuilt,field_scales):
+    """Compare a reference projection receipt after independent numerical audit.
+
+    Only identified floating diagnostics admit a dimensional roundoff floor.
+    Geometry, settings, hashes, counts, field identities and the actual
+    KKT/conservation acceptance checks are not changed by this comparison.
+    """
+    eps=256*np.finfo(float).eps
+
+    def physical(side,level,domain):
+        return rebuilt["physical_integrals"][side][level][domain]
+
+    def scale(path):
+        if path[0]=="domains":
+            key=path[-1]
+            if key in ("source_max_relative_first_moment_error",
+                       "target_max_relative_first_moment_error") or (
+                       len(path)==4 and path[2]=="regional_integral_relative_error"):
+                return 1.
+            if key=="max_free_row_residual":
+                return field_scales[path[1]]
+        if path[0]=="physical_integrals" and len(path)>=5:
+            side,level,domain=path[1:4]
+            if side in ("before","after"):
+                q=physical(side,level,domain)
+                if path[4]=="momentum_per_density" and len(path)==6:
+                    # A signed impulse may vanish by cancellation. Its
+                    # componentwise absolute integral supplies the scale.
+                    return q["momentum_absolute_scale"][path[5]]
+                if path[4]=="velocity_divergence" and len(path)>=6:
+                    return q["velocity_divergence"]["max_abs"]
+            if side=="errors":
+                q,z=physical("before",level,domain),physical("after",level,domain)
+                key=path[4]
+                if key in ("current_volume_relative_error","momentum_absolute_scale_relative_error"):
+                    return 1.
+                if key=="kinetic_energy_per_density_change":
+                    return max(q["kinetic_energy_per_density"],z["kinetic_energy_per_density"])
+                if key=="velocity_divergence_rms_change":
+                    return max(q["velocity_divergence"]["rms"],z["velocity_divergence"]["rms"])
+                if key=="pressure_p1_divergence_rms_change":
+                    return max(q["velocity_divergence"]["pressure_p1"]["rms"],
+                               z["velocity_divergence"]["pressure_p1"]["rms"])
+        return 0.
+
+    def visit(a,b,path):
+        if type(a) is not type(b):return path
+        if isinstance(b,dict):
+            if a.keys()!=b.keys():return path
+            for k in b:
+                bad=visit(a[k],b[k],path+(k,))
+                if bad is not None:return bad
+        elif isinstance(b,list):
+            if len(a)!=len(b):return path
+            for i,(u,v) in enumerate(zip(a,b)):
+                bad=visit(u,v,path+(i,))
+                if bad is not None:return bad
+        elif isinstance(b,float):
+            floor=scale(path)
+            if (not np.isfinite([a,b,floor]).all() or floor<0
+                    or abs(a-b)>1e-12*abs(b)+eps*floor):
+                return path
+        elif a!=b:return path
+        return None
+
+    return visit(saved,rebuilt,())
+
+
+def _domain_field_scales(old,new,source,target,scheme):
+    """Magnitude of the data entering the normalized per-domain mass rows."""
+    left,right=_domains(old),_domains(new)
+    return {name:max(float(np.max(np.abs(arrays[k][d.global_ids,slot])))
+                     for arrays,d in ((source,left[name]),(target,right[name]))
+                     for k,slot in _active(scheme,name))
+            for name in left}
+
+
 def verify(source,target,neutral,directory):
     source,target,neutral,directory=map(Path,(source,target,neutral,directory))
     receipt=load_json(directory/"state.json")
@@ -659,8 +736,11 @@ def verify(source,target,neutral,directory):
         raise ValueError("noncanonical FSI projection settings")
     _,_,diagnostics=project_fields(old,new,fields,controls["scheme"],p,
         state_tolerance=controls["state_tolerance"],saved=saved,evidence=evidence)
-    if not bundle._consistent(receipt["integrals"],diagnostics):
-        raise ValueError("FSI projection diagnostic receipt mismatch")
+    scales=_domain_field_scales(old,new,fields,saved,controls["scheme"])
+    mismatch=_diagnostic_difference(receipt["integrals"],diagnostics,scales)
+    if mismatch is not None:
+        raise ValueError("FSI projection diagnostic receipt mismatch at "+
+                         ("/".join(map(str,mismatch)) or "<root>"))
     if _inputs(source,target,neutral)[-1]!=identity:
         raise ValueError("FSI projection inputs changed during audit")
     return receipt
