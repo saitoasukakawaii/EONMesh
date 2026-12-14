@@ -79,11 +79,26 @@ def main():
     try:audit(mesh,native,bad,opts)
     except ValueError as exc:assert "clock" in str(exc),str(exc)
     else:raise AssertionError("corrupt clock was accepted")
+    # Change only a physical exterior tag in a copy of a real native partition.
+    # Node IDs, cell connectivity, clock and checkpoint remain identical.
+    bad_partition=root/"bad-partition-tag";shutil.copytree(native,bad_partition)
+    changed=False
+    for rank_file in sorted(bad_partition.glob("rank_*.h5")):
+        with h5py.File(rank_file,"r+") as file:
+            if len(file["face_tags"]):
+                file["face_tags"][0]=2147483647
+                changed=True
+                break
+    assert changed,"fixture has no native exterior faces"
+    try:audit(mesh,bad_partition,checkpoint,opts)
+    except ValueError as exc:assert "exterior faces/tags" in str(exc),str(exc)
+    else:raise AssertionError("corrupt exterior physical tag was accepted")
     summary={"ranks":2,"accepted_step":receipt["checkpoint"]["step"],"accepted_time":receipt["checkpoint"]["time"],
              "native_same_mesh_restart_max_error":native_restart_error,"max_ghost_absolute_error":receipt["max_ghost_absolute_error"],
              "source_cells":len(t),"target_cells":result["target_cells"],"target_points":result["target_points"],
              "max_reference_integral_error":max(max(v["absolute_error"]) for row in result["integrals"].values() for v in row.values()),
-             "native_restart_compatible":False,"negative_clock_rejected":True}
+             "native_restart_compatible":False,"negative_clock_rejected":True,
+             "negative_exterior_tag_rejected":True}
     _write_json(root/"summary.json",summary)
     print("native_transfer",json.dumps(summary,allow_nan=False),flush=True)
 
