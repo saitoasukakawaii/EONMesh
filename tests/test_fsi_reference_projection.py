@@ -137,6 +137,16 @@ class FsiReferenceProjection(unittest.TestCase):
         bad=corrected.copy();bad[4,0]+=.01
         with self.assertRaises(ValueError):
             fsi._velocity_correction(*args,saved=bad,multipliers=lam)
+        sparse,dual,stats=fsi._velocity_correction(*args,backend="scipy-minres")
+        np.testing.assert_allclose(sparse,corrected,rtol=1e-9,atol=1e-10)
+        self.assertEqual(stats["backend"],"scipy-minres")
+        self.assertLess(stats["max_scaled_constraint_residual"],1e-10)
+        with patch("scipy.sparse.linalg.minres",side_effect=AssertionError("offline must not solve")):
+            _,_,audit=fsi._velocity_correction(*args,backend="scipy-minres",
+                                                saved=sparse,multipliers=dual)
+        self.assertTrue(bundle._consistent(audit,stats))
+        with self.assertRaises(ValueError):
+            fsi._velocity_correction(*args,backend="scipy-minres",saved=bad,multipliers=dual)
 
     def test_cellwise_incompressibility_integration(self):
         old,new=fixture(),fixture(True)
@@ -160,6 +170,15 @@ class FsiReferenceProjection(unittest.TestCase):
         for value in (1,"true",None):
             with self.assertRaises(ValueError):
                 fsi.settings({"enforce_cellwise_incompressibility":value})
+        sparse_config=dict(config,velocity_correction_backend="scipy-minres")
+        sparse,raw,stats=fsi.project_fields(old,new,source,"bdf2",sparse_config)
+        for k in corrected:
+            np.testing.assert_allclose(sparse[k],corrected[k],rtol=1e-9,atol=1e-10)
+        with patch("scipy.sparse.linalg.minres",side_effect=AssertionError("offline must not solve")):
+            _,_,audit=fsi.project_fields(old,new,source,"bdf2",sparse_config,saved=sparse,evidence=raw)
+        self.assertTrue(bundle._consistent(audit,stats))
+        with self.assertRaises(ValueError):
+            fsi.settings({"velocity_correction_backend":"automatic-fallback"})
 
     def test_nonaffine_conservation_and_rejection(self):
         old,new=fixture(),fixture(True)

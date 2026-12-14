@@ -20,13 +20,14 @@ from .partition import _load
 def settings(cfg):
     keys(cfg,(),("coverage_tolerance","max_pairs","current_volume_tolerance",
                 "momentum_relative_tolerance","fluid_divergence_rms_limit",
-                "enforce_cellwise_incompressibility"))
+                "enforce_cellwise_incompressibility","velocity_correction_backend"))
     p={"coverage_tolerance":p1_projection._tolerance(cfg.get("coverage_tolerance",2e-9)),
        "max_pairs":cfg.get("max_pairs",1000000),
        "current_volume_tolerance":number(cfg.get("current_volume_tolerance",1e-8),
                                          "current_volume_tolerance"),
        "momentum_relative_tolerance":None,"fluid_divergence_rms_limit":None,
-       "enforce_cellwise_incompressibility":cfg.get("enforce_cellwise_incompressibility",False)}
+       "enforce_cellwise_incompressibility":cfg.get("enforce_cellwise_incompressibility",False),
+       "velocity_correction_backend":cfg.get("velocity_correction_backend","dense-svd")}
     if cfg.get("momentum_relative_tolerance") is not None:
         p["momentum_relative_tolerance"]=number(cfg["momentum_relative_tolerance"],
                                                 "momentum_relative_tolerance")
@@ -34,6 +35,7 @@ def settings(cfg):
         p["fluid_divergence_rms_limit"]=number(cfg["fluid_divergence_rms_limit"],
                                               "fluid_divergence_rms_limit")
     if (type(p["enforce_cellwise_incompressibility"]) is not bool
+            or p["velocity_correction_backend"] not in ("dense-svd","scipy-minres","petsc-minres")
             or type(p["max_pairs"]) is not int or not 1<=p["max_pairs"]<=100000000
             or p["current_volume_tolerance"]>1e-6
             or (p["momentum_relative_tolerance"] is not None
@@ -159,14 +161,21 @@ def _fluid_divergence(points,cells,velocity,volumes):
     return {"mean":mean,"rms":rms,"max_abs":maximum}
 
 
-def _velocity_correction(points,cells,region,mass,B,free,base,*,saved=None,multipliers=None):
+def _velocity_correction(points,cells,region,mass,B,free,base,*,saved=None,multipliers=None,
+                         backend="dense-svd"):
     """Bounded serial minimum-mass correction, with independently audited KKT.
 
     The correction is zero at every prescribed node, preserves all three
     reference material averages, and enforces exact P1 cellwise divergence
     in the fixed current geometry. These equalities can be incompatible.
     """
-    if len(cells)>512 or len(free)>256:
+    from scipy.sparse import coo_matrix, eye, kron, vstack
+    from . import fsi_sparse_kkt
+
+    if backend not in ("dense-svd","scipy-minres","petsc-minres"):
+        raise ValueError("unknown velocity correction backend")
+    cell_limit,free_limit=(512,256) if backend=="dense-svd" else (100000,50000)
+    if len(cells)>cell_limit or len(free)>free_limit:
         raise ValueError("cellwise incompressibility reference size limit exceeded")
     if base.shape!=(len(points),3) or not np.isfinite(base).all():
         raise ValueError("invalid baseline fluid velocity")
@@ -186,25 +195,26 @@ def _velocity_correction(points,cells,region,mass,B,free,base,*,saved=None,multi
     node_to_free=np.full(len(points),-1,dtype=np.intp)
     node_to_free[free]=np.arange(n)
     local=node_to_free[cells]
-    D=np.zeros((len(cells),3*n))
-    for j in range(4):
-        rows=np.flatnonzero(local[:,j]>=0)
-        for k in range(3):
-            D[rows,3*local[rows,j]+k]=grad[rows,j,k]
+    rows,vertices=np.nonzero(local>=0)
+    cols=(3*local[rows,vertices,None]+np.arange(3)).ravel()
+    D=coo_matrix((grad[rows,vertices,:].ravel(),
+                  (np.repeat(rows,3),cols)),shape=(len(cells),3*n)).tocsr()
+    D.eliminate_zeros()
     # B is the existing normalized reference material average operator.
-    C=np.vstack((np.kron(B[:,free].toarray(),np.eye(3)),D))
+    # Keep both mass and constraints sparse even during independent readback.
+    C=vstack((kron(B[:,free],eye(3),format="csr"),D),format="csr")
     div=np.einsum("eik,eik->e",grad,base[cells])
     h=np.concatenate((np.zeros(3*B.shape[0]),-div))
-    A=np.kron(mass[free][:,free].toarray(),np.eye(3))
+    A=kron(mass[free][:,free],eye(3),format="csr")
     if (saved is None)!=(multipliers is None):
         raise ValueError("incomplete fluid correction evidence")
     if saved is None:
         lam=np.zeros(len(h))
         delta=np.zeros(3*n)
-        if n:
+        if n and backend=="dense-svd":
             try:
-                L=np.linalg.cholesky(A)
-                W=np.linalg.solve(L,C.T).T
+                L=np.linalg.cholesky(A.toarray())
+                W=np.linalg.solve(L,C.T.toarray()).T
                 U,s,Vt=np.linalg.svd(W,full_matrices=False)
                 active=s>max(0.,float(s[0]))*1e-12
                 if active.any():
@@ -213,6 +223,8 @@ def _velocity_correction(points,cells,region,mass,B,free,base,*,saved=None,multi
                     lam=-U[:,active]@(z/s[active]**2)
             except np.linalg.LinAlgError as exc:
                 raise ValueError("fluid correction factorization failed") from exc
+        elif n:
+            delta,lam=fsi_sparse_kkt.solve(A,C,h,backend)
         corrected=base.copy()
         corrected[free]+=delta.reshape(n,3)
     else:
@@ -248,7 +260,8 @@ def _velocity_correction(points,cells,region,mass,B,free,base,*,saved=None,multi
     if (not np.isfinite(stationarity).all() or not np.isfinite(stationarity_scale).all()
             or np.any(np.abs(stationarity)>5e-9*stationarity_scale+1e-13*scale)):
         raise ValueError("fluid correction KKT stationarity residual failed")
-    report={"cells":len(cells),"free_velocity_dofs":3*n,
+    report={"cells":len(cells),"free_velocity_dofs":3*n,"backend":backend,
+            "mass_nonzeros":A.nnz,"constraint_nonzeros":C.nnz,
             "max_scaled_constraint_residual":float(np.max(np.abs(residual))),
             "max_stationarity_residual":float(np.max(np.abs(stationarity))) if n else 0.,
             "max_abs_velocity_correction":float(np.max(np.abs(corrected-base)))}
@@ -391,9 +404,13 @@ def project_fields(old,new,fields,scheme,cfg=None,*,state_tolerance=1e-10,saved=
                 current=b.points+result[:,offset+4:offset+7]
                 corrected,mult,diagnostic=_velocity_correction(current,b.cells,s,mass,B,free,base,
                     saved=None if saved is None else final[:,slot],
-                    multipliers=None if saved is None else evidence[key+"_divergence_multipliers"])
+                    multipliers=None if saved is None else evidence[key+"_divergence_multipliers"],
+                    backend=p["velocity_correction_backend"])
+                # Coupled correction may introduce roundoff-sized cancellation
+                # in a component whose source is identically zero.
+                roundoff=64*np.finfo(float).eps*float(source_scale[slot].max())
                 if np.any(np.abs(B@corrected-required[:,slot])>
-                          (p["coverage_tolerance"]+1e-12)*source_scale[slot]):
+                          (p["coverage_tolerance"]+1e-12)*source_scale[slot]+roundoff):
                     raise ValueError("fluid correction violated source reference integral")
                 result[:,slot]=corrected
                 retained[key+"_baseline_velocity"]=base

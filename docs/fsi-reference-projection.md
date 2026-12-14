@@ -46,7 +46,8 @@ modify the projection or impose a divergence constraint. Default settings:
     {"coverage_tolerance": 2e-9, "max_pairs": 1000000,
      "current_volume_tolerance": 1e-8,
      "momentum_relative_tolerance": null, "fluid_divergence_rms_limit": null,
-     "enforce_cellwise_incompressibility": false}
+     "enforce_cellwise_incompressibility": false,
+     "velocity_correction_backend": "dense-svd"}
 
 Opt-in cellwise correction is a bounded serial reference implementation
 (512 fluid cells, 256 free nodes). After the ordinary P1 projection,
@@ -61,6 +62,23 @@ multipliers are archived; independent readback checks both original
 projection and correction stationarity, feasibility and final divergence
 without another solve. This is not a pressure correction, mixed FE
 incompressibility proof, or a production-scale remapper.
+
+MOPT-33C adds explicit `scipy-minres` and `petsc-minres` choices for
+`velocity_correction_backend`. Both assemble CSR mass and constraint
+operators and solve the symmetric KKT system with a positive block
+diagonal congruence scaling (mass diagonal and scaled constraint row
+norms). No multiplier regularization or automatic dense fallback is
+used. Singular consistent systems are accepted only after the same
+unscaled feasibility and stationarity checks. For sparse correction
+the safety limits are 100,000 cells and 50,000 free nodes, not
+demonstrated production performance. PETSc uses a real double
+petsc4py installation and COMM_SELF, with MINRES and PCNONE on the
+explicitly scaled operator; no MPI implementation or native C++
+EONSim integration yet. The optional PETSc workflow checks actual
+algebraic parity; the standard tests exercise the SciPy path through
+the FSI reference projection. The default dense-SVD path is retained.
+Offline audit uses sparse reconstruction and does not initialize
+a Krylov solver or PETSc.
 
 Output uses the neutral archive/receipt names accepted by the
 solver-mediated restart bridge, plus cross-mass.npz. The bridge
