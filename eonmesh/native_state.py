@@ -89,11 +89,23 @@ def _check_exterior_faces(faces,tags,expected_faces,expected_tags):
         raise ValueError("native source exterior faces/tags differ from EONMesh")
 
 
-@contextmanager
-def _partition_input(partition,rank,ranks):
-    import h5py
+def _packed_audit(partition,ranks):
     packed=partition/"partition.h5"
     if packed.exists() or packed.is_symlink():
+        from .packed_state import PackedAudit
+        return PackedAudit(partition,ranks)
+    return None
+
+
+@contextmanager
+def _partition_input(partition,rank,ranks,*,packed_audit=None):
+    import h5py
+    packed=partition/"partition.h5"
+    if packed_audit is not None:
+        if packed_audit.root!=partition or packed_audit.ranks!=ranks:
+            raise ValueError("packed audit partition/ranks differ")
+        yield _file(packed),packed_audit.read(rank)
+    elif packed.exists() or packed.is_symlink():
         from .packed_state import rank_arrays
         # Same file identity across ranks; currently a serial reference
         # audit. No temporary rank-file expansion.
@@ -103,8 +115,8 @@ def _partition_input(partition,rank,ranks):
         with h5py.File(path,"r") as f:yield path,f
 
 
-def _native_partition(partition,rank,ranks):
-    with _partition_input(partition,rank,ranks) as (path,f):
+def _native_partition(partition,rank,ranks,*,packed_audit=None):
+    with _partition_input(partition,rank,ranks,packed_audit=packed_audit) as (path,f):
         meta=_array(f,"meta","i",7)
         if (meta[0]!=2 or meta[1]!=rank or meta[2]!=ranks or meta[3]<0 or meta[4]<0
                 or meta[5]<1 or meta[6]<1 or "reference_projection" in f or "general3d" in f):
@@ -215,9 +227,10 @@ def read(source,partition,checkpoint,config):
     all_faces=[];all_face_tags=[]
     ownership=np.full(len(p),-1,dtype=np.int64);algebra_by_node=np.full(len(p),-1,dtype=np.int64)
     native_ids=np.empty(len(p),dtype=np.int64);globals_=None;fields=None;prefix=0
+    packed_audit=_packed_audit(partition,ranks)
     for rank in range(ranks):
-        part=_native_partition(partition,rank,ranks)
-        phash=_hash(part["path"])
+        part=_native_partition(partition,rank,ranks,packed_audit=packed_audit)
+        phash=packed_audit.sha256 if packed_audit is not None else _hash(part["path"])
         meta=part["meta"]
         if int(meta[4])!=prefix or int(meta[5])!=len(p) or int(meta[6])!=len(t):
             raise ValueError("native global counts or ownership prefix differ")
@@ -267,8 +280,10 @@ def read(source,partition,checkpoint,config):
             worst=max(worst,difference)
             if not np.allclose(expected,v,rtol=cfg["state_tolerance"],atol=cfg["state_tolerance"]):
                 raise ValueError("native ghost checkpoint field differs from owner: "+k)
-        if _hash(part["path"])!=receipt["partition_sha256"] or _hash(gen/receipt["file"])!=receipt["sha256"]:
+        if ((packed_audit is None and _hash(part["path"])!=receipt["partition_sha256"])
+                or _hash(gen/receipt["file"])!=receipt["sha256"]):
             raise ValueError("native files changed during audit")
+    if packed_audit is not None:packed_audit.verify()
     if identity!=_hash(source/"manifest.json") or partition_manifest_sha!=_hash(manifest) or generation(root)!=(gen,clock):
         raise ValueError("native source, partition or checkpoint changed")
     receipt={"format":1,"schema":"eonmesh.native-fsi-state-audit","source_manifest_sha256":identity,

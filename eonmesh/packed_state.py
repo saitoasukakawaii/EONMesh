@@ -18,21 +18,31 @@ TYPES={
     "fingerprint":U64}
 
 
-def rank_arrays(root,rank,ranks,*,verify_file=True):
-    import h5py
+def _paths(root):
     root=Path(root);path=root/"partition.h5"
-    if not path.is_file() or path.is_symlink() or not 0<=rank<ranks:
+    if not path.is_file() or path.is_symlink():
         raise ValueError("invalid packed native partition path/rank")
     if any(root.glob("rank_*.h5")):raise ValueError("ambiguous packed/legacy native partition")
     receipt_path=root/"packed.json";manifest=root/"manifest.yaml"
     if any(not p.is_file() or p.is_symlink() for p in (receipt_path,manifest)):
         raise ValueError("missing packed producer receipt or manifest")
+    return path,receipt_path,manifest
+
+
+def _receipt(receipt_path,ranks,manifest_sha,file_sha):
     receipt=load_json(receipt_path)
     if (receipt.get("schema")!="eonsim.native-packed-tet4-v1" or receipt.get("format")!=1
             or receipt.get("parts")!=ranks or len(receipt.get("rank_array_sha256",[]))!=ranks
-            or _hash(manifest)!=receipt["manifest_sha256"]
-            or (verify_file and _hash(path)!=receipt["partition_sha256"])):
+            or manifest_sha!=receipt["manifest_sha256"]
+            or (file_sha is not None and file_sha!=receipt["partition_sha256"])):
         raise ValueError("packed native partition identity differs")
+    return receipt
+
+
+def _read_rank(path,rank,ranks,receipt):
+    import h5py
+    if not 0<=rank<ranks:
+        raise ValueError("invalid packed native partition path/rank")
     with h5py.File(path,"r") as f:
         if (set(f)!= {"schema","data","offsets"} or f["schema"].dtype!=I64
             or not np.array_equal(f["schema"][:],[1,ranks])
@@ -61,3 +71,38 @@ def rank_arrays(root,rank,ranks,*,verify_file=True):
     if not np.array_equal(arrays["topological_dimension"],[3]):
         raise ValueError("packed partition requires Tet4")
     return arrays
+
+
+def rank_arrays(root,rank,ranks,*,verify_file=True):
+    """Standalone rank audit; retain the established per-call contract."""
+    path,receipt_path,manifest=_paths(root)
+    receipt=_receipt(receipt_path,ranks,_hash(manifest),_hash(path) if verify_file else None)
+    return _read_rank(path,rank,ranks,receipt)
+
+
+class PackedAudit:
+    """One producer snapshot for a multi-rank audit.
+
+    The complete packed HDF5 digest is checked at construction and verify().
+    Every read independently checks its rank digest, exact layout and
+    fingerprint against the initial receipt. The caller must verify before
+    returning or publishing a successful audit. This is not a global cache.
+    """
+
+    def __init__(self,root,ranks):
+        self.root=Path(root);self.ranks=ranks
+        self.path,self.receipt_path,self.manifest=_paths(self.root)
+        self.sha256=_hash(self.path)
+        self.receipt_sha256=_hash(self.receipt_path)
+        self.manifest_sha256=_hash(self.manifest)
+        self._receipt=_receipt(self.receipt_path,ranks,self.manifest_sha256,self.sha256)
+
+    def read(self,rank):
+        _paths(self.root)
+        return _read_rank(self.path,rank,self.ranks,self._receipt)
+
+    def verify(self):
+        _paths(self.root)
+        if (_hash(self.path)!=self.sha256 or _hash(self.receipt_path)!=self.receipt_sha256
+                or _hash(self.manifest)!=self.manifest_sha256):
+            raise ValueError("packed native partition changed during audit")

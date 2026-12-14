@@ -5,6 +5,8 @@ on:
       - 'eonmesh/native_partition.py'
       - 'eonmesh/native_state.py'
       - 'eonmesh/packed_state.py'
+      - 'eonmesh/restart_bridge.py'
+      - 'tests/test_packed_state.py'
       - 'tests/verify_packed_state.py'
       - '.github/workflows/packed-state.yml'
   workflow_dispatch:
@@ -55,6 +57,7 @@ jobs:
       - name: Install EONMesh and restore pinned PETSc environment
         run: |
           python -m pip install . scipy h5py
+          python -m unittest -v tests.test_packed_state
           test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
           bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$RUNNER_TEMP/eonsim-lock"
       - name: Build packed reader and compare actual native FSI checkpoint results
