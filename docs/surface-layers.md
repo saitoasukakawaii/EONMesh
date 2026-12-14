@@ -109,3 +109,68 @@ installed package. A sixth regression method requires real TetGen and
 CGAL; it checks complete FSI bundle build/readback and rejection after
 changing the retained thickness prescription and recomputing its
 manifest hash. Full CI remains required for acceptance.
+
+
+## CORE-06C: opt-in wall-ray clearance caps
+
+An explicit clearance_guard permits bounded automatic reduction of the
+prescribed fluid-layer thickness (scalar or sampled):
+
+```json
+"boundary_layer": {
+  "thickness": 0.2,
+  "layers": 2,
+  "growth": 1.2,
+  "max_neighbor_ratio": 1.5,
+  "clearance_guard": {"fraction": 0.035, "min_fraction": 0.5}
+}
+```
+
+For each source wall vertex, cast a ray along its existing inward unit
+normal direction. Find the nearest positive transverse intersection
+with a nonincident wall triangle. Cap that node's requested total layer
+thickness by fraction times the hit distance. A no-hit ray does not
+reduce the target directly. The fraction lies in (0, 0.5] (default
+0.45). Coplanar and numerically unresolved near-parallel ray hits are
+not certified; the reference search is limited to twenty million
+wall-vertex/triangle pairs.
+
+Propagate the caps over wall edges using a deterministic multi-source
+minimum-distance search in multiplicative thickness space. The result
+cannot increase the original request or a local ray cap. It satisfies
+the existing maximum adjacent thickness ratio (default 1.5 when enabled).
+Reject generation if any effective thickness is below min_fraction
+times that node's original requested value (default 0.25). The original
+prescription itself must still meet the CORE-06B coverage and ratio
+constraints. No silent fallback, modification of directions, or layer
+termination is permitted.
+
+This wall-ray algorithm is a geometric preflight heuristic, not a
+global swept-volume clearance certificate. It excludes port triangles
+from the ray target set and cannot detect all oblique, tangential or
+cross-column contacts. The unchanged CGAL shell intersection, triangle
+orientation, constrained TetGen core, Tet4 and Wedge6 positive Jacobian,
+fill and mixed topology gates remain mandatory. A failed candidate is
+not published or automatically retried with a more aggressive policy.
+
+The retained recipe continues to represent the original request.
+The prism report records the effective target range, number of
+transverse hits, directly capped and reduced vertices, minimum retained
+fraction and actual ratio. For independent readback, recover the
+retained inward unit directions from the reconstructed wall-to-core
+columns, recompute the ray caps on the final unchanged wall triangles,
+and compare every absolute effective thickness and layer spacing.
+This verifies the retained-direction policy, not the original OCC or
+normal generation history. A changed policy cannot pass merely by
+rehashing its recipe. If automatic reduction actually occurred,
+prescribed_thickness_verified is false and effective_thickness_verified
+is true. Old recipes without clearance_guard preserve their old
+behavior and report format.
+
+Five geometry tests exercise slab ray distances, neighboring reduction
+propagation, no-hit rays, minimum fraction, scale invariance, invalid
+inputs and effective column replay. An extra real TetGen/CGAL test uses
+the existing octagonal-tube FSI example and verifies changed-policy
+rejection. Full CI qualification is required before merge. Local
+termination, collision-driven retries, general adaptive layer count and
+flow-driven thickness remain outside this increment.

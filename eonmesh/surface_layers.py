@@ -12,7 +12,7 @@ from .quality import analyze
 
 
 def settings(config):
-    keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations", "max_neighbor_ratio"))
+    keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations", "max_neighbor_ratio", "clearance_guard"))
     thickness, _ = thickness_settings(config)
     f = fractions(config["layers"], config.get("growth", 1))
     smoothing = config.get("smoothing_iterations", 0)
@@ -53,6 +53,13 @@ def generate(points, faces, tags, config, *, scale=1.):
     if not planes:
         raise ValueError("boundary layer requires explicit planar ports")
     direction = _directions(points, wall, nodes, planes, smoothing)
+    if "clearance_guard" in config["boundary_layer"]:
+        from .layer_clearance import limit
+
+        policy = config["boundary_layer"]
+        _, ratio = thickness_settings(policy)
+        distances, _ = limit(points*scale/scale, wall, nodes, -direction, distances,
+                             policy["clearance_guard"], max_neighbor_ratio=ratio)
     inner = points.copy()
     inner[nodes] -= distances[:, None] * direction
     check_intersections(inner, faces, context="inward layer core")

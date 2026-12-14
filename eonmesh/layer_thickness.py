@@ -9,7 +9,12 @@ def settings(config):
     """Return a scalar/sample specification and an optional edge-ratio cap."""
     raw = config["thickness"]
     spec = thickness_spec(raw) if isinstance(raw, dict) else number(raw, "boundary_layer.thickness")
-    limit = config.get("max_neighbor_ratio", 1.5 if isinstance(raw, dict) else None)
+    guarded = "clearance_guard" in config
+    if guarded:
+        from .layer_clearance import settings as clearance_settings
+
+        clearance_settings(config["clearance_guard"])
+    limit = config.get("max_neighbor_ratio", 1.5 if isinstance(raw, dict) or guarded else None)
     if limit is not None:
         limit = number(limit, "boundary_layer.max_neighbor_ratio")
         if not 1 <= limit <= 10:
@@ -21,7 +26,8 @@ def settings(config):
 
 def enabled(config):
     """Only opt-in recipes extend the retained report contract."""
-    return isinstance(config.get("thickness"), dict) or "max_neighbor_ratio" in config
+    return (isinstance(config.get("thickness"), dict) or "max_neighbor_ratio" in config
+            or "clearance_guard" in config)
 
 
 def wall_targets(points_si, wall, config, scale):
@@ -72,10 +78,29 @@ def audit(points_si, wall, wedges, config, scale):
     wall_ids = columns[:, 0]
     if not np.array_equal(np.sort(wall_ids), nodes):
         raise ValueError("boundary layer column wall identities differ from wall triangles")
+    reduction = None
+    if "clearance_guard" in config:
+        from .layer_clearance import limit
+
+        # Recover the wall-to-core direction in original wall-node order.
+        # This audits the retained direction field, not the original normal
+        # smoothing or the mesher's collision-search history.
+        order = np.argsort(wall_ids)
+        xyz = np.asarray(points_si, dtype=float)
+        vectors = xyz[columns[order, -1]]-xyz[columns[order, 0]]
+        lengths = np.linalg.norm(vectors, axis=1)
+        if not np.isfinite(lengths).all() or np.any(lengths <= 0):
+            raise ValueError("invalid clearance_guard reconstructed column direction")
+        h, reduction = limit(xyz/scale, wall, nodes, vectors/lengths[:, None], h,
+                             config["clearance_guard"],
+                             max_neighbor_ratio=report["neighbor_ratio_limit"])
     targets = h[np.searchsorted(nodes, wall_ids)]*scale
     result = audit_columns(points_si, wedges, layers=config["layers"],
                            growth=config.get("growth", 1), thickness=targets)
+    reduced = reduction is not None and reduction["reduced_nodes"] > 0
     report.update(column_thickness=result, coordinate_scale_to_m=float(scale),
-                  wall_identities_verified=True, prescribed_thickness_verified=True,
-                  automatic_thickness_reduction=False)
+                  wall_identities_verified=True, prescribed_thickness_verified=not reduced,
+                  automatic_thickness_reduction=reduced)
+    if reduction is not None:
+        report.update(clearance_guard=reduction, effective_thickness_verified=True)
     return report
