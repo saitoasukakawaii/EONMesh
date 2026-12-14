@@ -64,6 +64,7 @@ def coarsen(points, cells, regions, *, nodes=None, protected_nodes=(),
     p, t, r = map(np.asarray, (points, cells, regions))
     baseline = analyze(p, t, r)
     p = p.astype(float, copy=False)
+    t = t.astype(np.intp, copy=False)
     floor = number(min_quality, "coarsening minimum quality")
     if floor > 1 or type(max_operations) is not int or not 1 <= max_operations <= 100000:
         raise ValueError("invalid coarsening controls")
