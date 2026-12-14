@@ -174,3 +174,65 @@ the existing octagonal-tube FSI example and verifies changed-policy
 rejection. Full CI qualification is required before merge. Local
 termination, collision-driven retries, general adaptive layer count and
 flow-driven thickness remain outside this increment.
+
+
+## CORE-06D: bounded collision-feedback preflight API
+
+This increment provides a standalone inward-core preflight, not a new
+automatic-retry setting in the production boundary_layer recipe.
+It never calls TetGen or publishes a mesh bundle.
+
+```python
+from eonmesh.layer_feedback import repair_core, verify_feedback
+
+policy = {"shrink_factor": 0.7, "min_fraction": 0.25,
+          "max_retries": 8, "max_neighbor_ratio": 1.5}
+result = repair_core(points, faces, tags, inward, requested, policy,
+                     initial=ray_capped_lengths)
+receipt = verify_feedback(points, faces, tags, inward, requested, policy,
+                          result, initial=ray_capped_lengths)
+```
+
+Use the same coordinate units throughout. The supplied inward unit
+directions and thickness arrays correspond to sorted unique vertices
+of wall triangles (physical tag 3). The optional initial field can
+come from CORE-06C; if omitted it equals the requested field. It must
+already satisfy the ratio bound, original request cap and minimum
+retained fraction. The caller is responsible for supplying directions
+compatible with the original planar ports.
+
+The preflight checks the original triangle complex once. For each
+candidate offset it checks orientation relative to source triangles,
+then calls the existing CGAL contact gate. A structured triangle-contact
+exception preserves the existing ValueError compatibility and diagnostic
+message while exposing the original pair IDs. The directly implicated
+wall vertices are reduced by shrink_factor and the caps are propagated
+over the wall graph to enforce the neighboring thickness ratio. An
+unrelated disconnected wall component remains unchanged. Every new
+field is bounded above by the prior field and below by the original
+requested thickness times min_fraction. Exhaustion of the retry or
+work budget, an unclassified backend error, missing CGAL, invalid
+source geometry, or a contact with no movable wall vertices fails
+closed. No geometry is published on failure.
+
+The returned object retains the effective thickness and inward core
+coordinates, source wall IDs, and every local reduction record. The
+replayer reconstructs those reductions, checks each orientation
+witness or exact pair of contact triangles and rechecks the final core,
+rather than repeating global contact searches on rejected attempts.
+It verifies the supplied record and geometry, not the uniqueness of
+the chosen first contact or the original normal generation history.
+
+The scope is only source and final inward core surface checks. The
+swept layer shells, volume mesh, Wedge6 Jacobians, port compatibility,
+and local layer termination remain separate production gates. To
+integrate feedback with a published recipe, a future increment must
+retain the source face identities and direction field with the
+independent bundle audit. Do not substitute this preflight for the
+existing constrained TetGen/CGAL generation checks.
+
+Seven regression methods cover structured exceptions, local reduction,
+targeted replay and false witnesses, orientation correction, retry and
+minimum-thickness limits, pre-capped fields and invalid controls, and
+a real CGAL manufactured contact when the backend is available.
+Full CI is required before merging this increment.
