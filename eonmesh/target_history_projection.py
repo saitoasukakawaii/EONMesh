@@ -104,7 +104,7 @@ def correct_momentum(points, cells, velocity, required, absolute_scale):
 
 
 def project_three_layers(points,cells,regions,target,older,required,absolute_scale,dt,previous_dt,
-                         *,density,tau,convection=True):
+                         *,density,tau,convection=True,reference_required=None,reference_absolute_scale=None):
     """Correct endpoint/previous/older velocity, then recompute BDF2 and pressure.
 
     The caller authenticates the source history and supplies its exact signed
@@ -126,15 +126,25 @@ def project_three_layers(points,cells,regions,target,older,required,absolute_sca
                 raise ValueError('invalid target history field '+k)
     req,scales = map(lambda a:np.asarray(a,dtype=float),(required,absolute_scale))
     if req.shape!=(3,3) or scales.shape!=(3,3):raise ValueError('three source momentum integrals required')
+    dual = reference_required is not None or reference_absolute_scale is not None
+    if dual:
+        ref_req,ref_scale = map(lambda a:np.asarray(a,dtype=float),(reference_required,reference_absolute_scale))
+        if ref_req.shape!=(3,3) or ref_scale.shape!=(3,3):
+            raise ValueError('three reference momentum integrals and scales required')
+        from .dual_momentum_projection import correct_dual_momentum
     fluid=t[r==10];ids=np.unique(fluid);local=np.searchsorted(ids,fluid)
     state,old=({k:v.copy() for k,v in q.items()} for q in (target,older))
     reports={}
     for k,(label,layer) in enumerate(zip(('endpoint','previous','older'),
                                       (state['physical'],state['previous_physical'],old['physical']))):
-        u,rec=correct_momentum(x[ids]+layer[ids,4:7],local,layer[ids,:3],req[k],scales[k])
+        if dual:
+            u,rec=correct_dual_momentum(x[ids],x[ids]+layer[ids,4:7],local,layer[ids,:3],
+                    np.stack((ref_req[k],req[k])),np.stack((ref_scale[k],scales[k])))
+        else:
+            u,rec=correct_momentum(x[ids]+layer[ids,4:7],local,layer[ids,:3],req[k],scales[k])
         layer[ids,:3]=u
         if not np.array_equal(layer[ids,:3],u):raise ValueError('target cannot represent corrected velocity')
         reports[label]=rec
     result,rate,pressure=project_endpoint(x,t,r,state,old,dt,previous_dt,density=density,tau=tau,convection=convection)
     return result,old,rate,dict(momentum=reports,pressure=pressure,
-                                blockwise_feasibility_only=True,native_restart_compatible=False)
+                                blockwise_feasibility_only=True,native_restart_compatible=False,dual_measure_momentum=dual)
