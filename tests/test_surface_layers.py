@@ -138,3 +138,72 @@ class SurfaceLayerTests(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, "thickness differs"):
                 check(out)
+
+
+    @unittest.skipUnless(find_spec("tetgen") and find_spec("igl"),
+                         "requires TetGen and CGAL")
+    def test_real_feedback_bundle_and_source_bound_replay(self):
+        from unittest.mock import patch
+
+        cfg = load_json(EXAMPLES / "surface-fsi.json")
+        g = cfg["geometry"]
+        g["path"] = str(EXAMPLES / "lumen.obj")
+        g["boundary_layer"] = {
+            "thickness": .15, "layers": 2, "growth": 1.2,
+            "feedback_guard": {"max_retries": 3, "min_fraction": .5},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            recipe = root / "recipe.json"
+            recipe.write_text(json.dumps(cfg))
+            out = root / "mesh"
+            result = build(recipe, out)
+            # An audit may replay accepted feedback, but cannot search again
+            # or call the volume mesher to reconstruct a published bundle.
+            with patch("eonmesh.layer_feedback.repair_core", side_effect=AssertionError("search rerun")), \
+                    patch("eonmesh.surface._tetgen", side_effect=AssertionError("mesher rerun")):
+                self.assertEqual(result, check(out))
+            report = load_json(out / "prisms.json")
+            receipt = report["prescribed_layer_thickness"]
+            self.assertTrue(receipt["effective_thickness_verified"])
+            self.assertTrue(receipt["source_core_boundary_verified"])
+            self.assertTrue(receipt["source_port_tags_verified"])
+            self.assertEqual(receipt["feedback_guard"]["retries"], 0)
+            self.assertFalse(receipt["feedback_replay"]["candidate_search_repeated"])
+            self.assertGreater(report["min_wedge_jacobian_m3"], 0.)
+
+    @unittest.skipUnless(find_spec("tetgen") and find_spec("igl"),
+                         "requires TetGen and CGAL")
+    def test_real_combined_feedback_and_clearance_rejects_forged_mapping(self):
+        from eonmesh.bundle import _hash
+
+        cfg = load_json(EXAMPLES / "surface-fsi.json")
+        g = cfg["geometry"]
+        g["path"] = str(EXAMPLES / "lumen.obj")
+        g["boundary_layer"] = {
+            "thickness": .2, "layers": 2, "growth": 1.2,
+            "clearance_guard": {"fraction": .035, "min_fraction": .5},
+            "feedback_guard": {"max_retries": 3, "min_fraction": .25},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            recipe = root / "recipe.json"
+            recipe.write_text(json.dumps(cfg))
+            out = root / "mesh"
+            self.assertEqual(build(recipe, out), check(out))
+            receipt = load_json(out / "prisms.json")["prescribed_layer_thickness"]
+            self.assertTrue(receipt["automatic_thickness_reduction"])
+            self.assertEqual(receipt["feedback_guard"]["settings"]["min_fraction"], .5)
+            self.assertGreater(receipt["clearance_guard"]["reduced_nodes"], 0)
+            # A fresh manifest hash must not authorize forged source IDs.
+            archive = out / "fluid_prisms.npz"
+            with np.load(archive, allow_pickle=False) as stored:
+                data = {k: stored[k] for k in stored.files}
+            data["feedback_outer_ids"][[0, 1]] = data["feedback_outer_ids"][[1, 0]]
+            np.savez_compressed(archive, **data)
+            manifest_path = out / "manifest.json"
+            manifest = load_json(manifest_path)
+            manifest["sha256"][archive.name] = _hash(archive)
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "feedback original wall or fixed port"):
+                check(out)

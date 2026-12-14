@@ -8,7 +8,7 @@ from .quality import _OUTWARD
 FILES = ("fluid_prisms.npz", "layered.vtu", "layered_boundaries.vtu", "prisms.json")
 
 
-def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, scale=None):
+def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, scale=None, feedback=None):
     w, g = np.asarray(wedges), np.asarray(groups)
     if (w.ndim != 2 or w.shape[1] != 6 or not len(w) or w.dtype.kind not in "iu"
             or g.shape != (len(w), 3) or g.dtype.kind not in "iu"
@@ -30,7 +30,16 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, 
 
     policy = cfg["boundary_layer"]
     thickness_report = None
-    if enabled(policy):
+    if "feedback_guard" in policy:
+        from .layer_feedback_bundle import verify as verify_feedback_bundle
+
+        if feedback is None or scale is None:
+            raise ValueError("feedback_guard requires source-bound feedback evidence and recipe scale")
+        thickness_report = verify_feedback_bundle(points, cells, regions, analysis, tags, w, g,
+                                                   policy, scale, feedback)
+    elif feedback is not None:
+        raise ValueError("unexpected feedback evidence in a legacy layer bundle")
+    elif enabled(policy):
         if scale is None:
             raise ValueError("sampled or ratio-guarded layer audit requires recipe scale")
         thickness_report = audit_thickness(points, analysis.faces[tags == 3], w, policy, scale)
@@ -96,8 +105,10 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, 
 def write(directory, points, cells, regions, analysis, tags, cfg, layout, *, scale=None):
     from .bundle import _write_json
 
+    feedback = {k: v for k, v in layout.items() if k not in ("wedges", "tetra_ids")}
     v, b, r = reconstruct(points, cells, regions, analysis, tags, cfg,
-                          layout["wedges"], layout["tetra_ids"], scale=scale)
+                          layout["wedges"], layout["tetra_ids"], scale=scale,
+                          feedback=feedback or None)
     np.savez_compressed(directory / FILES[0], **layout)
     meshio.write(directory / FILES[1], v)
     meshio.write(directory / FILES[2], b)
@@ -110,10 +121,17 @@ def verify(directory, points, cells, regions, analysis, tags, cfg, *, scale=None
     from .partition import _same_mesh
 
     with np.load(directory / FILES[0], allow_pickle=False) as data:
-        if set(data.files) != {"wedges", "tetra_ids"}:
+        expected = {"wedges", "tetra_ids"}
+        if "feedback_guard" in cfg["boundary_layer"]:
+            from .layer_feedback_bundle import FIELDS
+
+            expected.update(FIELDS)
+        if set(data.files) != expected:
             raise ValueError("invalid fluid prism NPZ")
+        feedback = {k: data[k] for k in expected-{"wedges", "tetra_ids"}}
         v, b, r = reconstruct(points, cells, regions, analysis, tags, cfg,
-                              data["wedges"], data["tetra_ids"], scale=scale)
+                              data["wedges"], data["tetra_ids"], scale=scale,
+                              feedback=feedback or None)
     if not (_same_mesh(_read(directory / FILES[1]), v) and
             _same_mesh(_read(directory / FILES[2]), b) and
             _consistent(load_json(directory / FILES[3]), r)):

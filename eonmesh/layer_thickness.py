@@ -14,20 +14,24 @@ def settings(config):
         from .layer_clearance import settings as clearance_settings
 
         clearance_settings(config["clearance_guard"])
-    limit = config.get("max_neighbor_ratio", 1.5 if isinstance(raw, dict) or guarded else None)
+    limit = config.get("max_neighbor_ratio", 1.5 if isinstance(raw, dict) or guarded or "feedback_guard" in config else None)
     if limit is not None:
         limit = number(limit, "boundary_layer.max_neighbor_ratio")
         if not 1 <= limit <= 10:
             raise ValueError("boundary_layer.max_neighbor_ratio must be in [1,10]")
     elif "max_neighbor_ratio" in config:
         raise ValueError("boundary_layer.max_neighbor_ratio must be numeric")
+    if "feedback_guard" in config:
+        from .layer_feedback_bundle import controls
+
+        controls(config, limit)
     return spec, limit
 
 
 def enabled(config):
     """Only opt-in recipes extend the retained report contract."""
     return (isinstance(config.get("thickness"), dict) or "max_neighbor_ratio" in config
-            or "clearance_guard" in config)
+            or "clearance_guard" in config or "feedback_guard" in config)
 
 
 def wall_targets(points_si, wall, config, scale):
@@ -73,6 +77,8 @@ def audit(points_si, wall, wedges, config, scale):
     """Bind every reconstructed column to its prescribed wall-side target."""
     from .layer_columns import audit_columns, reconstruct_columns
 
+    if "feedback_guard" in config:
+        raise ValueError("feedback_guard requires source-bound feedback evidence")
     nodes, h, report = wall_targets(points_si, wall, config, scale)
     columns = reconstruct_columns(wedges, len(points_si), config["layers"])
     wall_ids = columns[:, 0]
