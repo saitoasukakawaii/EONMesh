@@ -80,7 +80,6 @@ def pack(target,neutral,target_partition,destination):
             or receipt["target_manifest_sha256"]!=target_hash or receipt["state_sha256"]!=_hash(state)):
         raise ValueError("neutral state identity differs from target")
     cfg=settings(source["settings"])
-    if cfg["rcr_count"]:raise ValueError("native bridge v1 does not support RCR")
     glob=source["global_state"]
     token=np.asarray(glob.get("transfer_physics_signature",[]))
     if (token.shape!=(2,) or not np.isfinite(token).all() or np.any(token!=np.floor(token))
@@ -88,6 +87,11 @@ def pack(target,neutral,target_partition,destination):
         raise ValueError("source requires native -fsi_transfer_export physics identity")
     physics=(int(token[0])<<32)|int(token[1])
     fields=dict(POINT_BASE);global_shapes={"rigid":2}
+    if cfg["rcr_count"]:
+        from .native_state import _rcr_ports
+        _rcr_ports(glob.get("transfer_rcr_ports",[]),cfg["rcr_count"])
+        global_shapes["rcr_capacitor"]=3*cfg["rcr_count"]
+        global_shapes["transfer_rcr_ports"]=2*cfg["rcr_count"]
     if cfg["scheme"]=="generalized_alpha":
         fields.update(ALPHA);global_shapes["time_metadata"]=2
     elif cfg["scheme"]=="bdf2":
