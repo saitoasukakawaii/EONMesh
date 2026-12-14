@@ -3,6 +3,19 @@
 import numpy as np
 
 
+class TriangleContactError(ValueError):
+    """Invalid contact identified by the collision backend or identity checks.
+
+    Indices refer to the exact input triangle array. Inheriting ValueError
+    preserves the existing public failure contract and message.
+    """
+    def __init__(self, context, i, j):
+        self.context = context
+        self.triangles = tuple(sorted((int(i), int(j))))
+        a, b = self.triangles
+        super().__init__(f"{context}: intersection or contact between triangles {a} and {b}")
+
+
 def check_intersections(points, faces, context="surface"):
     """Raise ValueError for the first invalid triangle pair, with zero-based indices.
 
@@ -32,8 +45,7 @@ def check_intersections(points, faces, context="surface"):
     triangles = np.ascontiguousarray(triangles, dtype=np.int64)
 
     def contact(i, j):
-        a, b = sorted((int(i), int(j)))
-        raise ValueError(f"{context}: intersection or contact between triangles {a} and {b}")
+        raise TriangleContactError(context, i, j)
 
     a, b, c = vertices[triangles.T]
     area = np.cross(b - a, c - a)
