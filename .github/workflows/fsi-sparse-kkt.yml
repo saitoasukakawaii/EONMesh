@@ -1,0 +1,31 @@
+name: Sparse velocity correction PETSc contract
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/fsi_sparse_kkt.py'
+      - 'eonmesh/fsi_reference_projection.py'
+      - 'tests/test_fsi_sparse_kkt.py'
+      - '.github/workflows/fsi-sparse-kkt.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sparse-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EONMESH_REQUIRE_PETSC: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install real double PETSc Python runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-petsc4py-real python3-scipy
+      - name: Require real PETSc execution
+        run: |
+          /usr/bin/python3 -c 'from petsc4py import PETSc; print(PETSc.Sys.getVersion())'
+          /usr/bin/python3 -m unittest discover -s tests -p test_fsi_sparse_kkt.py -v

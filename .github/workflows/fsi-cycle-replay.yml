@@ -1,0 +1,43 @@
+name: Archived FSI window replay
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/fsi_cycle.py'
+      - 'tests/replay_fsi_cycle.py'
+      - '.github/workflows/fsi-cycle-replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install analysis dependencies only
+        run: python -m pip install . scipy h5py
+      - name: Verify real accepted histories and MPI output from prior artifact
+        shell: bash
+        run: |
+          set -eo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16678431528/zip" > "$RUNNER_TEMP/restart.zip"
+          echo "ffa56c17f60bdea097cbc4195f55533bc270c4b3deac0d552fff94ed40b65e4f  $RUNNER_TEMP/restart.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/archive" evidence
+          unzip -q "$RUNNER_TEMP/restart.zip" -d "$RUNNER_TEMP/archive"
+          python tests/replay_fsi_cycle.py "$RUNNER_TEMP/archive" evidence/summary.json | tee evidence/replay.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: archived-fsi-window-evidence
+          path: evidence/
+          if-no-files-found: warn

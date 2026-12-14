@@ -111,6 +111,16 @@ def main(argv=None):
     accept.add_argument("--indicator",type=Path,required=True)
     accept.add_argument("--policy",type=Path,required=True)
     accept.add_argument("-o","--out",type=Path,required=True)
+    fsi_cycle = commands.add_parser("adaptive-fsi", help="resumable fixed-step FSI checkpoint candidate windows")
+    fsi_cycle.add_argument("source",type=Path)
+    fsi_cycle.add_argument("partition",type=Path)
+    fsi_cycle.add_argument("checkpoint",type=Path)
+    fsi_cycle.add_argument("--case",type=Path,required=True)
+    fsi_cycle.add_argument("--solver",type=Path,required=True)
+    fsi_cycle.add_argument("--mpiexec",type=Path,required=True)
+    fsi_cycle.add_argument("--settings",type=Path,required=True)
+    fsi_cycle.add_argument("--max-windows",type=int)
+    fsi_cycle.add_argument("-o","--out",type=Path,required=True)
     cycle = commands.add_parser("adaptive-poisson", help="resumable manufactured Poisson solve/mark/refine loop")
     cycle.add_argument("source",type=Path)
     cycle.add_argument("--solver",type=Path,required=True)
@@ -124,6 +134,15 @@ def main(argv=None):
     hess.add_argument("--field-name",default="u")
     hess.add_argument("--coordinate-displacement")
     hess.add_argument("-o","--out",type=Path,required=True)
+    remap = commands.add_parser("project-field", help="bounded nonnested Tet4 reference P0/P1 conservative projection")
+    remap.add_argument("source",type=Path)
+    remap.add_argument("target",type=Path)
+    remap.add_argument("field",type=Path)
+    remap.add_argument("--settings",type=Path,required=True)
+    remap.add_argument("--domain",choices=["all","fluid","solid"],default="all")
+    remap.add_argument("--field-name",default="u")
+    remap.add_argument("--coordinate-displacement")
+    remap.add_argument("-o","--out",type=Path,required=True)
     transfer = commands.add_parser("transfer-history", help="verified nested P1/P0 reference history transfer")
     transfer.add_argument("source",type=Path)
     transfer.add_argument("derived",type=Path)
@@ -138,20 +157,35 @@ def main(argv=None):
     trcheck = commands.add_parser("transform-check", help="verify derived mesh against original and replay operations")
     trcheck.add_argument("source",type=Path)
     trcheck.add_argument("out",type=Path)
+    mixed = commands.add_parser("optimize-mixed", help="relocate a verified Tet4/Wedge6 bundle")
+    mixed.add_argument("source", type=Path)
+    mixed.add_argument("--settings", type=Path)
+    mixed.add_argument("--native",action="store_true",help="use the native PETSc mixed elliptic solver")
+    mixed.add_argument("--metric-bundle",type=Path,help="source-bound recovered mixed metric bundle")
+    mixed.add_argument("-o", "--out", type=Path, required=True)
     curved = commands.add_parser("optimize-curved", help="optimize complete Gmsh Q2/Q3 Hex geometry")
     curved.add_argument("source", type=Path)
     curved.add_argument("--degree", type=int, choices=(2,3), required=True)
     curved.add_argument("--iterations", type=int, default=30)
     curved.add_argument("--matrix-free", action="store_true")
+    curved.add_argument("--ranks", type=int, default=1, help="local MPI ranks for curved optimization")
     curved.add_argument("-o", "--out", type=Path, required=True)
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
     try:
+        if args.command == "optimize-mixed":
+            from .mixed_workflow import optimize
+            from .config import load_json
+
+            report=optimize(args.source,args.out,load_json(args.settings) if args.settings else {},
+                            native=args.native,metric_bundle=args.metric_bundle)
+            print(json.dumps(report,indent=2,allow_nan=False))
+            return 0
         if args.command == "optimize-curved":
             from .curved import optimize
             report = optimize(args.source, args.out, degree=args.degree,
-                              iterations=args.iterations, matrix_free=args.matrix_free)
+                              iterations=args.iterations, matrix_free=args.matrix_free, ranks=args.ranks)
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
         if args.command == "gui":
@@ -253,6 +287,13 @@ def main(argv=None):
                     json.dump(report,stream,indent=2,allow_nan=False);stream.write("\n")
             print(json.dumps(report,indent=2,allow_nan=False))
             return 1 if args.command=="assess-fsi-candidate" and not report["accepted"] else 0
+        if args.command=="adaptive-fsi":
+            from .fsi_cycle import run
+            from .config import load_json
+            report=run(args.source,args.partition,args.checkpoint,args.case,args.solver,args.mpiexec,
+                       load_json(args.settings),args.out,max_windows=args.max_windows)
+            print(json.dumps(report,indent=2,allow_nan=False))
+            return 0
         if args.command=="adaptive-poisson":
             from .cycle import run
             from .config import load_json
@@ -263,6 +304,13 @@ def main(argv=None):
             from .hessian import export
             from .config import load_json
             report=export(args.source,args.field,args.out,load_json(args.settings),
+                          domain=args.domain,name=args.field_name,displacement=args.coordinate_displacement)
+            print(json.dumps(report,indent=2,allow_nan=False))
+            return 0
+        if args.command=="project-field":
+            from .conservative_projection import export
+            from .config import load_json
+            report=export(args.source,args.target,args.field,args.out,load_json(args.settings),
                           domain=args.domain,name=args.field_name,displacement=args.coordinate_displacement)
             print(json.dumps(report,indent=2,allow_nan=False))
             return 0
