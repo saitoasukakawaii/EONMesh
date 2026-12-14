@@ -84,6 +84,9 @@ eonmesh check out/dissection
 
 ## 网格质量与工作流（后续开发）
 
+- [EONMesh / EONSim 职责边界](docs/architecture-boundary.md)：网格、几何与守恒传递，不重复开发物理求解器。
+- [四面体 4→4 局部换边](docs/octahedral-flips.md)：可选严格凸八面体质量优化。
+
 - [MMG 分域质量约束及回退](docs/quality-guard.md)
 - [分叉参数扫描、批处理与 EONMedImage v1 导入](docs/batch-medical.md)
 - [Tet4 网格拓扑审查](docs/topology.md) 与 [分区、幽灵单元](docs/partition.md)
