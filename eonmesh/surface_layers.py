@@ -4,15 +4,16 @@ from collections import defaultdict
 import numpy as np
 
 from .collision import check_intersections
-from .config import WALL, keys, number
+from .config import WALL, keys
+from .layer_thickness import enabled, settings as thickness_settings, wall_targets
 from .domains import label_faces
 from .layers import fractions
 from .quality import analyze
 
 
 def settings(config):
-    keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations"))
-    thickness = number(config["thickness"], "boundary_layer.thickness")
+    keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations", "max_neighbor_ratio"))
+    thickness, _ = thickness_settings(config)
     f = fractions(config["layers"], config.get("growth", 1))
     smoothing = config.get("smoothing_iterations", 0)
     if type(smoothing) is not int or not 0 <= smoothing <= 100:
@@ -20,7 +21,7 @@ def settings(config):
     return thickness, f, smoothing
 
 
-def generate(points, faces, tags, config):
+def generate(points, faces, tags, config, *, scale=1.):
     from .surface import _directions, _tetgen, normals
 
     thickness, f, smoothing = settings(config["boundary_layer"])
@@ -28,6 +29,10 @@ def generate(points, faces, tags, config):
     if not len(wall):
         raise ValueError("boundary layer needs wall tag 3")
     nodes = np.unique(wall)
+    if enabled(config["boundary_layer"]):
+        _, distances, _ = wall_targets(points*scale, wall, config["boundary_layer"], scale)
+    else:
+        distances = np.full(len(nodes), thickness)
     planes, edge_tags = [], defaultdict(list)
     for tag in np.unique(tags[tags != WALL]):
         cap = faces[tags == tag]
@@ -49,7 +54,7 @@ def generate(points, faces, tags, config):
         raise ValueError("boundary layer requires explicit planar ports")
     direction = _directions(points, wall, nodes, planes, smoothing)
     inner = points.copy()
-    inner[nodes] -= thickness * direction
+    inner[nodes] -= distances[:, None] * direction
     check_intersections(inner, faces, context="inward layer core")
     if np.any(np.einsum("ij,ij->i", normals(inner, faces), normals(points, faces)) <= 0):
         raise ValueError("inward layer core reversed a surface triangle")
@@ -76,7 +81,7 @@ def generate(points, faces, tags, config):
     original = np.full(len(xyz), -1, dtype=int)
     original[mapping] = np.arange(len(points))
     outer = points[original[nodes_core]]
-    directions = (outer - xyz[nodes_core]) / thickness
+    displacement = outer - xyz[nodes_core]
     rims = {}
     for edge, markers in edge_tags.items():
         if len(markers) == 1:
@@ -94,7 +99,7 @@ def generate(points, faces, tags, config):
     first_cell = len(tets)
     for step, remaining in enumerate(f[-2::-1]):
         shells.append(lower[wall])
-        new = outer.copy() if remaining == 0 else outer - thickness * remaining * directions
+        new = outer.copy() if remaining == 0 else outer - remaining * displacement
         positions.append(new)
         upper = np.full(len(xyz), -1, dtype=int)
         upper[nodes_core] = len(xyz) + step * len(nodes_core) + np.arange(len(nodes_core))
@@ -124,7 +129,12 @@ def generate(points, faces, tags, config):
     from .layer_columns import audit_columns
 
     wedge_cells = np.vstack(wedges)
-    audit_columns(xyz, wedge_cells, layers=config["boundary_layer"]["layers"],
-                  growth=config["boundary_layer"].get("growth", 1), thickness=thickness)
+    if enabled(config["boundary_layer"]):
+        from .layer_thickness import audit
+
+        audit(xyz*scale, result.faces[labels == WALL], wedge_cells, config["boundary_layer"], scale)
+    else:
+        audit_columns(xyz, wedge_cells, layers=config["boundary_layer"]["layers"],
+                      growth=config["boundary_layer"].get("growth", 1), thickness=thickness)
     return xyz, cells, result.faces, labels, {"wedges": wedge_cells,
                                              "tetra_ids": np.vstack(split_ids)}
