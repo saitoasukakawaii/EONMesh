@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      EONSIM_REF: 02f62f62cd47ff31875e953cebd71ffe77725389
+      EONSIM_REF: f9e0c26a2f8860b07740736a34b6d855dd819c6f
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
@@ -63,6 +63,7 @@ jobs:
             "-DMPIEXEC_EXECUTABLE=$CONDA_PREFIX/bin/mpiexec" -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS
           cmake --build "$build" --target eonsim-meshopt-hex --parallel 2
           echo "EONSIM_MESHOPT_HEX=$build/eonsim-meshopt-hex" >> "$GITHUB_ENV"
+          echo "EONSIM_MPIEXEC=$CONDA_PREFIX/bin/mpiexec" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$CONDA_PREFIX/lib" >> "$GITHUB_ENV"
       - name: Actual Gmsh and native curved geometry roundtrip
         shell: bash
@@ -74,6 +75,7 @@ jobs:
           python -m unittest discover -s tests -p test_curved.py -v 2>&1 | tee evidence/gmsh.txt
           if grep -qi 'skipped' evidence/gmsh.txt; then exit 1; fi
           python eonsim-core/tests/verify_meshopt_hex_io.py "$EONSIM_MESHOPT_HEX" | tee evidence/native.txt
+          python eonsim-core/tests/verify_meshopt_hex_cli_mpi.py "$EONSIM_MESHOPT_HEX" "$EONSIM_MPIEXEC" | tee evidence/native-mpi.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

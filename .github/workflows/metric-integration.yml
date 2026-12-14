@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      EONSIM_REF: 6fac337633cd0276b4e19fea02f6ad911c975c35
+      EONSIM_REF: f9e0c26a2f8860b07740736a34b6d855dd819c6f
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
@@ -72,6 +72,7 @@ jobs:
           python -m unittest discover -s tests -p test_pde_metric.py -v 2>&1 | tee evidence/recovery.txt
           if grep -qi 'skipped' evidence/recovery.txt; then exit 1; fi
           python eonsim-core/tests/verify_meshopt_metric.py "$EONSIM_MESHOPT_METRIC" "$EONSIM_MPIEXEC" | tee evidence/core-metric.txt
+          python eonsim-core/tests/verify_meshopt_elliptic.py "$EONSIM_MESHOPT_METRIC" "$EONSIM_MPIEXEC" | tee evidence/core-elliptic.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

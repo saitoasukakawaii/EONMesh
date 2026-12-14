@@ -246,6 +246,10 @@ def check(directory: Path) -> dict:
     """从独立的纯四面体包重建混合拓扑并核对所有输出。"""
     directory = Path(directory)
     manifest = load_json(directory / "hybrid.json")
+    if isinstance(manifest,dict) and manifest.get("format")==2:
+        from .mixed_workflow import verify
+
+        return verify(directory)
     if not isinstance(manifest, dict) or manifest.get("format") != 1:
         raise ValueError("混合网格清单版本无效")
     if manifest.get("sha256") != {name: bundle._hash(directory / name) for name in _FILES}:

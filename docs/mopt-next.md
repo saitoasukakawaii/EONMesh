@@ -10,8 +10,10 @@ Every trial checks the actual Wedge6 minimum determinant over the entire
 reference prism (not just sampled corners), dimensionless wedge quality,
 Tet4 mean ratio, regional volume and every original layer edge length.
 It returns candidate coordinates and a receipt, never edits a verified
-mesh bundle. Mixed PDE assembly, general hybrid topology and regeneration
-of a consistent Tet4 companion are still separate integration tasks.
+mesh bundle. The new optimize-mixed workflow consumes an original verified
+hybrid bundle and publishes a separate candidate with a consistent Tet4
+companion; see [mixed workflow](mixed-workflow.md). Mixed PDE assembly
+and general hybrid topology remain separate tasks.
 
 ## MOPT-33 conservative nested transfer
 
