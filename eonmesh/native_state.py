@@ -158,6 +158,22 @@ def _rcr_ports(value,count):
     return q
 
 
+def _rcr_outlets(value,count,exterior_tags):
+    """Bind explicitly exported circuit histories to existing mesh outlet tags.
+
+    A pressure outlet need not have an RCR circuit; require a subset, not
+    equality. EONMesh's conforming boundary convention reserves all other
+    tags for the inlet, solid boundaries and the fluid/solid interface.
+    """
+    from .config import is_outlet
+    ports=_rcr_ports(value,count)
+    available={int(tag) for tag in exterior_tags if is_outlet(int(tag))}
+    missing=sorted(set(map(int,ports[::2]))-available)
+    if missing:
+        raise ValueError("RCR transfer port absent from physical outlets: "+str(missing))
+    return ports
+
+
 def _checkpoint(path,part,clock,config):
     import h5py
     rank=int(part["meta"][1]);n=len(part["ids"]);file=_file(path/f"state_rank{rank}.h5")
@@ -268,6 +284,9 @@ def read(source,partition,checkpoint,config):
     outside=a.neighbors<0
     _check_exterior_faces(np.vstack(all_faces),np.concatenate(all_face_tags),
                           a.faces[outside],tags[outside])
+    if "transfer_rcr_ports" in globals_:
+        _rcr_outlets(globals_["transfer_rcr_ports"],cfg["rcr_count"],
+                     tags[outside & (r[a.owners]==10)])
     worst=0.
     for part,values,receipt in zip(parts,states,rows):
         match=part["match"]
