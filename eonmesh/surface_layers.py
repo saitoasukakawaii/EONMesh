@@ -121,5 +121,10 @@ def generate(points, faces, tags, config):
     result = analyze(xyz, cells, np.full(len(cells), 10))
     labels = label_faces(result, boundary)
     check_intersections(xyz, np.vstack([*shells, result.faces]), context="fluid prismatic layers")
-    return xyz, cells, result.faces, labels, {"wedges": np.vstack(wedges),
+    from .layer_columns import audit_columns
+
+    wedge_cells = np.vstack(wedges)
+    audit_columns(xyz, wedge_cells, layers=config["boundary_layer"]["layers"],
+                  growth=config["boundary_layer"].get("growth", 1), thickness=thickness)
+    return xyz, cells, result.faces, labels, {"wedges": wedge_cells,
                                              "tetra_ids": np.vstack(split_ids)}
