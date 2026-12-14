@@ -4,6 +4,7 @@ The native solver's signature and reduced algebra are not regenerated here.
 A native restart on the new mesh must be implemented by EONSim itself.
 """
 from pathlib import Path
+from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 import math
 import re
@@ -64,7 +65,7 @@ def settings(config):
 def _array(file,name,kind,size=None):
     import h5py
     obj=file[name]
-    if (not isinstance(obj,h5py.Dataset) or obj.ndim!=1 or obj.dtype.kind!=kind or
+    if (not isinstance(obj,(h5py.Dataset,np.ndarray)) or obj.ndim!=1 or obj.dtype.kind!=kind or
             (size is not None and len(obj)!=size)):
         raise ValueError("invalid native dataset "+name)
     if kind=="f" and obj.dtype.itemsize!=8:raise ValueError("native state requires float64 "+name)
@@ -78,10 +79,22 @@ def _canonical(cells,regions):
     return rows[np.lexsort(rows.T[::-1])]
 
 
-def _native_partition(partition,rank,ranks):
+@contextmanager
+def _partition_input(partition,rank,ranks):
     import h5py
-    path=_file(partition/f"rank_{rank}.h5")
-    with h5py.File(path,"r") as f:
+    packed=partition/"partition.h5"
+    if packed.exists() or packed.is_symlink():
+        from .packed_state import rank_arrays
+        # Same file identity across ranks; currently a serial reference
+        # audit. No temporary rank-file expansion.
+        yield _file(packed),rank_arrays(partition,rank,ranks)
+    else:
+        path=_file(partition/f"rank_{rank}.h5")
+        with h5py.File(path,"r") as f:yield path,f
+
+
+def _native_partition(partition,rank,ranks):
+    with _partition_input(partition,rank,ranks) as (path,f):
         meta=_array(f,"meta","i",7)
         if (meta[0]!=2 or meta[1]!=rank or meta[2]!=ranks or meta[3]<0 or meta[4]<0
                 or meta[5]<1 or meta[6]<1 or "reference_projection" in f or "general3d" in f):
