@@ -217,11 +217,16 @@ def project(old_reference, old_current, old_cells, new_reference, new_current,
         F = D[:, free].tocsr()
         g = rhs[free] - A[free][:, prescribed] @ x[prescribed]
         b = h - D[:, prescribed] @ x[prescribed]
-        # Normalize each constraint row independently on the free DOFs.
-        # Zero rows are retained so the final feasibility gate checks
-        # their prescribed contributions too.
+        # Downscale large rows only. A weak pressure hat function on
+        # interior support can have an identically zero free gradient
+        # coupling by integration by parts. Floating cancellation leaves
+        # O(eps) coefficients: scaling those to unit norm invents a
+        # spurious constraint. Do not amplify any small or zero row.
+        # All original rows remain in the final feasibility gate.
         row = np.sqrt(np.asarray(F.multiply(F).sum(axis=1)).ravel())
-        row = np.where(row > 0, row, 1.)
+        if not np.isfinite(row).all():
+            raise ValueError("nonfinite divergence constraint row norm")
+        row = np.maximum(row, 1.0)
         Q = F.multiply((1 / row)[:, None]).tocsr()
         b = b / row
         try:
