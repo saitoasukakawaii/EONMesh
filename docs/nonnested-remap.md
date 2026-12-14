@@ -186,3 +186,91 @@ SciPy 1.17.0 isolated process, median of three runs was 266.68 to
 timings isolate the exact intersection routine, not AABB search,
 full-domain transfer, or a production performance guarantee. No
 previously validated physical case was rerun.
+
+## MESH-59C2: bounded immutable cell cache and integer feasibility
+
+Cache each tetrahedron's exact dyadic lattice, anchor, oriented
+supporting planes and edges using a 512-entry LRU keyed by the twelve
+original binary64 coordinates in vertex order. Values are immutable
+tuples, not references to mutable mesh arrays or cell IDs. Changes
+to ALE coordinates use a different key; eviction only affects
+performance. Each pair lifts both lattices to the finer common
+lattice and translates to the first cell anchor. Plane offsets are
+transformed exactly; normal and edge directions need only their
+original positive scaling.
+
+Reuse these integer planes for separating-axis checks and Cramer
+triple solves. Normalize a nonzero determinant to positive sign
+and check each halfspace by integer numerator cross-multiplication.
+Only feasible vertices are converted to Fraction in physical
+coordinates. Their exact active-plane masks replace redundant
+rational face membership tests. The previous face triangulation,
+rational volume calculation, and final floating conversion are
+unchanged. No pair result or quadrature output is cached. The
+ordinary Qhull path and all coverage/conservation gates are unchanged.
+
+Three new isolated tests and five inherited tests passed. They
+cover mixed dyadic scales, tiny caps, reversal, cache hits, mutable
+coordinate changes, bounded eviction, exact separation and a
+partial-overlap analytic oracle. In addition to all 192 pinned
+archive sample pairs (seed 5903), 360 ordered nondegenerate
+random/dyadic test pairs (seed 5902, including 258 positive overlaps)
+matched MESH-59C1 classifications, vertices, faces, weights and
+volumes exactly.
+
+With NumPy 2.3.5 / SciPy 1.17.0, three-run median isolated exact
+fallback timings in milliseconds, same 96 AABB candidates per
+history as MESH-59C1:
+
+| History | MESH-59C1 | MESH-59C2 cold | MESH-59C2 warm |
+| --- | ---: | ---: | ---: |
+| Endpoint | 211.227 | 73.449 | 70.049 |
+| Previous | 127.194 | 35.118 | 32.498 |
+
+Cold runs clear the cell cache immediately before each sample pass;
+warm runs prepopulate the cache. Cold within-pass cache hits were
+40/192 and 44/192 respectively. These are local, small-sample
+routine timings, not a full-domain speedup, memory qualification
+or solver validation. No previously accepted physical case was
+rerun. Full repository CI and full-domain benchmarks remain required.
+
+## MESH-59C3/59B: complete archived current fluid geometry
+
+The new archive workflow uses the exact original ZIP from artifact
+16716964797, verifies both neutral and projected snapshot digests,
+and checks the one- and two-rank target snapshots are byte-identical.
+It enumerates every overlapping AABB for each of the two fluid
+histories (216 source and 216 target Tet4, 68 nodes per side).
+The preceding exact algorithm is loaded from the immutable MESH-59C1
+commit and checked against its Git blob digest. Compare all exact
+classifications, vertices, face triangles, piece weights and volumes
+element by element, then audit the actual P0 and P1 pair kernels
+against those measures, including per-cell volume and P1 first-moment
+coverage. Candidate and positive counts are pinned to the source data.
+
+Local isolated kernel replay on Python 3.13.5, NumPy 2.3.5 and
+SciPy 1.17.0 with single-thread BLAS gave:
+
+| History | Candidates | Positive | Previous exact (s) | Cached exact cold (s) | Max P0 coverage | Max P1 first moment |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Endpoint | 9892 | 1959 | 26.433 | 8.082 | 4.462e-12 | 8.925e-12 |
+| Previous | 9912 | 1952 | 25.640 | 8.188 | 3.020e-14 | 6.062e-14 |
+
+All 19804 exact outputs matched element by element. Actual P0/P1
+classification agreed on every candidate. Cold within-pass cache
+hits were 19376/19784 and 19416/19824 respectively. These are
+single-pass timings, not a repeated full-solver performance claim.
+
+The workflow additionally applies the production P0 transfer and
+constrained P1 projection to archived signed velocities, keeping all
+50 boundary trace velocities exactly fixed, and compares the P1
+solution to an independent dense mass/mean KKT solve. The report
+records signed momentum conservation, free-row residual, and fixed
+trace error, as well as timing, cache counts and Linux process peak RSS.
+The full repository-integrated gate is required before acceptance.
+
+This gate is intentionally fluid-only. It does not enforce stabilized
+pressure equations, qualify solid current-domain remap, replace
+the previously documented strict-current divergence infeasibility
+result, or demonstrate physical FSI continuation. No original
+physical solver case is repeated.
