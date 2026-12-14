@@ -15,6 +15,10 @@ from .quality import analyze
 _TRIPLES = np.asarray(list(combinations(range(8), 3)), dtype=np.intp)
 _INSIDE = 2e-12
 _DEDUP = 4e-12
+# Heuristic resolution screen, not a certified floating-point error bound.
+# Compare a 64-ulp normalized roundoff scale with the default per-cell
+# relative coverage tolerance. It is not a relaxation of that tolerance.
+_FAST_MIN_SINGULAR = 64*np.finfo(float).eps/2e-9
 
 
 def _planes(t):
@@ -86,7 +90,10 @@ def _intersection_geometry(left, right, *, with_piece_weights=False):
         return rational()
     vertices=np.asarray(unique)
     singular=np.linalg.svd(vertices-vertices[0],compute_uv=False)
-    if singular[-1]<=64*np.finfo(float).eps*max(1.,singular[0]):
+    # A positive numerical rank and a self-consistent Qhull subdivision
+    # do not establish that a thin candidate hull has resolved volume.
+    # Recheck against original coordinates before trusting such hulls.
+    if singular[-1]<=_FAST_MIN_SINGULAR*max(1.,singular[0]):
         return rational()
     try:
         hull=ConvexHull(vertices)

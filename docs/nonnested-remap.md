@@ -114,3 +114,39 @@ possible false positive or inaccurate successful fast hull. More pairs
 may enter the rational path; large-scale overhead must be measured before
 claiming production performance. No solver or full-domain transfer
 qualification is implied by these pair tests.
+
+## MESH-59A3: underresolved positive-volume hulls
+
+A normal Qhull return can agree with its explicit subdivision while
+both integrate the wrong candidate polytope. The dyadic analytic slab
+regression has thickness d=2^-36 and physical volume
+
+    d/2 - 3*d*d/4 + 7*d**3/24.
+
+On NumPy 2.3.5 / SciPy 1.17.0, the previous path returned one third
+of that volume in both operand orders, with no Qhull exception or
+subdivision failure. The geometry screen now sends candidate sets
+with smallest singular value at most 64*eps/2e-9 times
+max(1, largest singular value) to the original-coordinate rational
+fallback before Qhull. This is a conservative heuristic motivated by
+the normalized roundoff scale and default coverage gate, not a proven
+error estimate or exact certificate for the remaining fast path.
+No existing coverage, conservation, conditioning or moment tolerance
+is changed.
+
+The regression enforces this dispatch independently of Qhull version,
+checks physical volume, P1 transpose symmetry and common-refinement
+weights under dyadic translations and scales, and confirms a resolved
+slab still uses Qhull. The two new isolated tests passed.
+
+A deterministic diagnostic sample (NumPy seed 5903, 96 uniformly
+sampled AABB candidate pairs without replacement from each of the
+two fluid histories in target-1 of original artifact 16716964797)
+found 9892 and 9912 candidates overall. The old and screened paths
+both invoked the rational fallback 95/96 and 94/96 times respectively.
+The selected 18 and 12 positive overlaps agreed with the exact
+reference to at most 3.43e-13 relative error; neither path produced
+a false positive in this sample. This is not full-domain coverage
+qualification or a performance claim. The high existing fallback
+rate motivates an independent separation-filter and performance
+study; no previously verified physical solve was repeated.
