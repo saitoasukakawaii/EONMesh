@@ -134,6 +134,9 @@ def metric_bundle(directory):
     result={"format":1,"sampling":"centroid-frozen; six edge samples per Tet4",
             "decision":load_json(directory/"adaptation.json").get("quality_guard",{}).get("decision","not_guarded"),
             "stages":{}}
+    if "metric_gradation" in config:
+        result["sampling"] = "original recipe field at centroids; not graph-regularized input on new mesh"
+        result["input_metric_gradation"] = load_json(directory/"adaptation.json")["metric_gradation"]
     from .adapt_guard import FILES, read_snapshot
 
     for name,file in zip(("before","candidate"),FILES):
