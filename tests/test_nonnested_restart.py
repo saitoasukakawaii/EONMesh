@@ -76,7 +76,7 @@ def synthetic_packed_partition(path,data,ranks):
         h=hashlib.sha256()
         for name,values in sorted(row.items()):
             if name=="fingerprint":continue
-            h.update(name.encode()+b"\\0"+values.dtype.str.encode()+b"\\0")
+            h.update(name.encode()+bytes(1)+values.dtype.str.encode()+bytes(1))
             h.update(np.array([len(values)],dtype="<i8").tobytes())
             h.update(values.tobytes())
         digests.append(h.hexdigest())
@@ -131,9 +131,9 @@ class NonnestedRestartTests(unittest.TestCase):
                 dest=root/"result"
                 saved=nr.export(source,target,sp,ck,tp,dest,cfg)
                 original=bundle._hash
-                with patch.object(bundle,"_hash",wraps=original) as archive_hash, \\
-                     patch.object(nr.bridge,"_hash",wraps=original) as bridge_hash, \\
-                     patch.object(packed_state,"_hash",wraps=original) as packed_hash:
+                with (patch.object(bundle,"_hash",wraps=original) as archive_hash,
+                      patch.object(nr.bridge,"_hash",wraps=original) as bridge_hash,
+                      patch.object(packed_state,"_hash",wraps=original) as packed_hash):
                     self.assertEqual(nr.verify(source,target,sp,ck,tp,dest,cfg),saved)
                 count=sum(call.args[0]==tp/"partition.h5"
                           for mock in (archive_hash,bridge_hash,packed_hash)
