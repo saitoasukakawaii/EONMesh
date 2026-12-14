@@ -79,6 +79,16 @@ def _canonical(cells,regions):
     return rows[np.lexsort(rows.T[::-1])]
 
 
+def _check_exterior_faces(faces,tags,expected_faces,expected_tags):
+    """Require the same physical exterior triangle/tag multiset.
+
+    Local ordering and orientation may differ; missing, duplicate, internal
+    or relabelled triangles must never enter an accepted source receipt.
+    """
+    if not np.array_equal(_canonical(faces,tags),_canonical(expected_faces,expected_tags)):
+        raise ValueError("native source exterior faces/tags differ from EONMesh")
+
+
 @contextmanager
 def _partition_input(partition,rank,ranks):
     import h5py
@@ -179,7 +189,8 @@ def read(source,partition,checkpoint,config):
     """Audit a conforming native partition and checkpoint against an EONMesh bundle.
 
     This serial reference importer intentionally limits source size. Match native
-    coordinates bijectively and compare all owned cell/region tuples; preserve
+    coordinates bijectively and compare all owned cell/region tuples and physical
+    exterior face/tag tuples; preserve
     ghost consistency and global history. Native signature is recorded, not
     recomputed (physical parameters and reduced algebra belong to EONSim).
     """
@@ -201,6 +212,7 @@ def read(source,partition,checkpoint,config):
     partition_manifest_sha=_hash(manifest)
     identity=_hash(source/"manifest.json")
     tree=cKDTree(p);parts=[];states=[];rows=[];all_cells=[];all_regions=[]
+    all_faces=[];all_face_tags=[]
     ownership=np.full(len(p),-1,dtype=np.int64);algebra_by_node=np.full(len(p),-1,dtype=np.int64)
     native_ids=np.empty(len(p),dtype=np.int64);globals_=None;fields=None;prefix=0
     for rank in range(ranks):
@@ -233,12 +245,16 @@ def read(source,partition,checkpoint,config):
                 raise ValueError("integration readiness/history differs across ranks")
         for k,v in values.items():fields[k][ids]=v[:own]
         all_cells.append(match[part["cells"]]);all_regions.append(part["regions"])
+        all_faces.append(match[part["faces"]]);all_face_tags.append(part["face_tags"])
         rows.append({**receipt,"rank":rank,"partition_sha256":phash})
         parts.append(part);states.append(values)
     if prefix!=len(p) or np.any(ownership<0) or len(np.unique(native_ids))!=len(p):
         raise ValueError("incomplete native global ownership")
     if not np.array_equal(_canonical(np.vstack(all_cells),np.concatenate(all_regions)),_canonical(t,r)):
         raise ValueError("native owned Tet4 topology differs from EONMesh")
+    outside=a.neighbors<0
+    _check_exterior_faces(np.vstack(all_faces),np.concatenate(all_face_tags),
+                          a.faces[outside],tags[outside])
     worst=0.
     for part,values,receipt in zip(parts,states,rows):
         match=part["match"]
