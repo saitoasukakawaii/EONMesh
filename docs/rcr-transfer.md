@@ -35,3 +35,26 @@ and both source and target rejection of a missing physical tag. It uses
 artificial checkpoints, not an EONSim solve. Actual multi-outlet circuit
 continuation, combined packed+RCR solver qualification, and moving ports
 are separate numerical acceptance gates.
+
+## MESH-57B: physical two-port continuation qualification
+
+The new dedicated workflow builds the pinned RCR-enabled EONSim and
+uses an independently generated 960-Tet4 conforming T-junction with
+two disjoint unit-area outlet caps (101, 102), one rectangular inlet,
+and a solid shell. This is a manufactured stationary-port fixture,
+not a physiological geometry. Both BDF2 and generalized-alpha use
+distinct circuit parameters and accepted histories. Tests compare a
+native same-mesh continuation with neutral same-mesh import, then
+refine the interface and import from two ranks to one. A new ordinary
+native restart controls the refined continuation. The target case
+reverses model declaration order to check tag-stable solver identity.
+
+For each port, the oracle independently reconstructs the RCR pressure
+and capacitor balance, the time integration update, and checks the
+pressure-face CSV against the reported circuit flow/load/power.
+It checks exact history bytes in import HDF5 and reference-domain
+conservation before the solver runs. Existing 2e-8 continuation and
+circuit tolerance is retained. Only a successful workflow and archived
+numerical evidence qualify this stage; the code or fixture alone is
+not evidence of successful physical continuation. Packed partition
+integration and moving ports remain separate acceptance gates.
