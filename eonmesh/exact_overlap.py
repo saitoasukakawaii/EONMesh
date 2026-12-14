@@ -71,7 +71,14 @@ def intersection(left, right, origin, scale):
     def exact(t):
         return [tuple(Fraction(float(v)) for v in row) for row in t]
 
-    planes = _halfspaces(exact(left)) + _halfspaces(exact(right))
+    a, b = exact(left), exact(right)
+    pa, pb = _halfspaces(a), _halfspaces(b)
+    # A supporting face is an exact zero-volume certificate if all
+    # vertices of the other tetrahedron are on or outside that face.
+    if (any(all(_dot(n, p) >= d for p in b) for n, d in pa)
+            or any(all(_dot(n, p) >= d for p in a) for n, d in pb)):
+        return None
+    planes = pa + pb
     points = set()
     for (a, da), (b, db), (c, dc) in combinations(planes, 3):
         bc, ca, ab = _cross(b, c), _cross(c, a), _cross(a, b)
