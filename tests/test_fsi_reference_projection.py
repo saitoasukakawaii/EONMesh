@@ -180,6 +180,73 @@ class FsiReferenceProjection(unittest.TestCase):
         with self.assertRaises(ValueError):
             fsi.settings({"velocity_correction_backend":"automatic-fallback"})
 
+    def test_pressure_p1_weak_projection_and_momentum(self):
+        old,new=fixture(),fixture(True)
+        source=fields(old,"bdf2")
+        for key in ("physical","previous_physical"):
+            source[key][:,2]=0.;source[key][:,1]*=-2./3.
+            source[key][:,9]=0.;source[key][:,8]*=-2./3.
+        cfg={"enforce_pressure_space_incompressibility":True,
+             "enforce_current_momentum":True,"velocity_correction_backend":"scipy-minres"}
+        corrected,raw,report=fsi.project_fields(old,new,source,"bdf2",cfg)
+        for label in ("endpoint","previous"):
+            stats=report["domains"]["fluid"]["pressure_space_incompressibility"][label]
+            self.assertTrue(stats["current_momentum_enforced"])
+            self.assertLess(stats["max_current_momentum_absolute_error"],1e-10)
+            weak=report["physical_integrals"]["after"][label]["fluid"]["velocity_divergence"]["pressure_p1"]
+            self.assertLess(weak["max_abs"],1e-10)
+        with patch("scipy.sparse.linalg.minres",side_effect=AssertionError("offline must not solve")):
+            _,_,audit=fsi.project_fields(old,new,source,"bdf2",cfg,saved=corrected,evidence=raw)
+        self.assertTrue(bundle._consistent(audit,report))
+        with self.assertRaises(ValueError):
+            fsi.settings({"enforce_pressure_space_incompressibility":True,
+                          "enforce_cellwise_incompressibility":True})
+        with self.assertRaisesRegex(ValueError,"pressure test divergence"):
+            fsi.project_fields(old,new,fields(old,"backward_euler"),"backward_euler",
+                               {"pressure_space_divergence_rms_limit":.08})
+
+    def test_nontrivial_current_momentum_correction(self):
+        # Two interior nodes and a non-affine current mesh: reference and
+        # current nodal mass weights need not coincide.
+        points=np.array([[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],
+                         [.2,.2,.2],[.3,.3,.3]])
+        cells=[]
+        for i in range(4):
+            tet=[j for j in range(4) if j!=i]+[4]
+            if i==0:
+                cells.extend([[tet[j] for j in range(4) if j!=k]+[5] for k in range(4)])
+            else:
+                cells.append(tet)
+        cells=np.array(cells)
+        for tet in cells:
+            if np.linalg.det(points[tet[1:]]-points[tet[0]])<0:
+                tet[0],tet[1]=tet[1],tet[0]
+        region=np.full(len(cells),10)
+        volume=quality.analyze(points,cells,region).volumes
+        mass=fsi.p1_projection._assemble_mass(cells,volume/volume.sum(),len(points))
+        B,_=fsi.p1_projection._constraints(cells,region,volume,len(points),np.array([10]))
+        base=np.zeros_like(points);base[4]=[.1,-.2,.3]
+        current=points.copy();current[4]=[.22,.18,.21]
+        current_volume=quality.analyze(current,cells,region).volumes
+        expected=base.copy()
+        expected[4]+=[.03,.02,-.04]
+        expected[5]-=B[0,4]/B[0,5]*np.array([.03,.02,-.04])
+        momentum=(current_volume[:,None]*expected[cells].mean(axis=1)).sum(axis=0)
+        args=(current,cells,region,mass,B,np.array([4,5]),base)
+        for backend in ("dense-svd","scipy-minres"):
+            with self.subTest(backend=backend):
+                corrected,lam,report=fsi._velocity_correction(*args,backend=backend,
+                    divergence_mode="none",target_momentum=momentum)
+                np.testing.assert_allclose(corrected,expected,rtol=0,atol=1e-9)
+                np.testing.assert_allclose(B@corrected,B@base,rtol=0,atol=1e-12)
+                self.assertGreater(report["max_abs_velocity_correction"],.01)
+                _,_,audit=fsi._velocity_correction(*args,backend=backend,divergence_mode="none",
+                    target_momentum=momentum,saved=corrected,multipliers=lam)
+                self.assertTrue(bundle._consistent(audit,report))
+        with self.assertRaisesRegex(ValueError,"infeasible"):
+            fsi._velocity_correction(current,cells,region,mass,B,np.array([],dtype=int),base,
+                                     divergence_mode="none",target_momentum=momentum)
+
     def test_nonaffine_conservation_and_rejection(self):
         old,new=fixture(),fixture(True)
         source=fields(old,"backward_euler")

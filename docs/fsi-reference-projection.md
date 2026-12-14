@@ -47,7 +47,10 @@ modify the projection or impose a divergence constraint. Default settings:
      "current_volume_tolerance": 1e-8,
      "momentum_relative_tolerance": null, "fluid_divergence_rms_limit": null,
      "enforce_cellwise_incompressibility": false,
-     "velocity_correction_backend": "dense-svd"}
+     "velocity_correction_backend": "dense-svd",
+     "enforce_pressure_space_incompressibility": false,
+     "enforce_current_momentum": false,
+     "pressure_space_divergence_rms_limit": null}
 
 Opt-in cellwise correction is a bounded serial reference implementation
 (512 fluid cells, 256 free nodes). After the ordinary P1 projection,
@@ -79,6 +82,24 @@ algebraic parity; the standard tests exercise the SciPy path through
 the FSI reference projection. The default dense-SVD path is retained.
 Offline audit uses sparse reconstruction and does not initialize
 a Krylov solver or PETSc.
+
+MOPT-33D/E add the full continuous P1 pressure-test moment
+\(\int_{\Omega_t} N_i\,\nabla_x\cdot u\,dx\), including boundary
+nodes, normalized by the current lumped pressure mass. Every report
+contains weighted RMS and maximum absolute normalized moments.
+The optional pressure-space RMS gate is independent of cellwise
+divergence. Select either cellwise or pressure-P1 correction, not
+both; the latter is a weaker condition and does not establish native
+stabilized mixed-FE continuity or adjust the pressure field itself.
+The current-momentum option adds three equality rows targeting the
+actual source current fluid integral per unit density, evaluated in
+the source deformed geometry, while retaining the reference velocity
+integral and fixed boundary values. It can be combined with either
+divergence mode or used on its own. Endpoint and BDF2 history are
+handled separately. Final source/target momentum is independently
+integrated again. An incompatible constraint system is rejected.
+No density variation, pressure gauge adjustment, generalized-alpha
+rate correction, or physical restart claim is made.
 
 Output uses the neutral archive/receipt names accepted by the
 solver-mediated restart bridge, plus cross-mass.npz. The bridge
