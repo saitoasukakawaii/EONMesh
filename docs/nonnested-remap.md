@@ -92,3 +92,25 @@ a normal hull return with an inconsistent volume and checks that all
 three consumers retry. Isolated offline whole-domain reconstruction
 motivated this repair; complete cross-mesh projection and solver
 qualification still require their own acceptance evidence.
+
+## MESH-59A2: exact classification of ambiguous early exits
+
+Candidate deduplication and the numerical rank test are not proofs of
+zero intersection volume. For overlapping AABBs, both early exits now
+retry the original binary64 halfspaces through the bounded rational
+fallback. The fallback first checks for exact supporting-face separation:
+if every vertex of the opposing tetrahedron is on or outside a face,
+there is no positive volume and no triple-plane enumeration is needed.
+Other configurations continue to the existing bounded enumeration.
+
+The P0 overlap, P1 cross mass and common-refinement pieces share this
+classification. Analytic tests cover a tiny cap and an almost planar
+slab, reversal symmetry, exact contact, separation with overlapping
+AABBs and the unchanged identical-cell fast path. Existing coverage,
+conditioning, conservation and moment tolerances are not relaxed.
+
+This closes only the deduplication and rank early exits, not every
+possible false positive or inaccurate successful fast hull. More pairs
+may enter the rational path; large-scale overhead must be measured before
+claiming production performance. No solver or full-domain transfer
+qualification is implied by these pair tests.
