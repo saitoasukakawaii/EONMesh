@@ -10,7 +10,7 @@ import numpy as np
 from .bundle import _hash,_write_json
 from .config import load_json
 from .partition import _load
-from .native_state import _native_partition,_canonical,settings,POINT_BASE,ALPHA,BDF
+from .native_state import _native_partition,_packed_audit,_canonical,settings,POINT_BASE,ALPHA,BDF
 
 SCHEMA="EONMesh_fsi_transfer_v1"
 
@@ -34,9 +34,12 @@ def _parts(target,partition,tolerance):
     tree=cKDTree(p);parts=[];cells=[];regions=[];faces=[];face_tags=[];prefix=0
     owner=np.full(len(p),-1,dtype=np.int64)
     ids=np.empty(len(p),dtype=np.int64);algebra=np.empty(len(p),dtype=np.int64)
+    packed_audit=_packed_audit(partition,ranks)
     for rank in range(ranks):
-        part=_native_partition(partition,rank,ranks)
-        part["sha256"]=_hash(part["path"])
+        part=_native_partition(partition,rank,ranks,packed_audit=packed_audit)
+        part["sha256"]=packed_audit.sha256 if packed_audit is not None else _hash(part["path"])
+        if packed_audit is not None:
+            part["packed_receipt_sha256"]=packed_audit.receipt_sha256
         m=part["meta"];n=int(m[3])
         if int(m[4])!=prefix or int(m[5])!=len(p) or int(m[6])!=len(t):
             raise ValueError("target native ownership prefix/count differs")
@@ -64,7 +67,25 @@ def _parts(target,partition,tolerance):
         if (not np.array_equal(owner[m],part["owners"]) or not np.array_equal(ids[m],part["ids"])
                 or not np.array_equal(algebra[m],part["algebra"])):
             raise ValueError("target native ghost identities differ")
+    if packed_audit is not None:packed_audit.verify()
     return p,t,r,parts,digest
+
+
+def _verify_partition_files(partition,parts):
+    """Recheck every distinct native input file once before publication."""
+    expected={}
+    for part in parts:
+        candidates=[(part["path"],part["sha256"])]
+        if "packed_receipt_sha256" in part:
+            candidates.append((partition/"packed.json",part["packed_receipt_sha256"]))
+        for path,digest in candidates:
+            if expected.setdefault(path,digest)!=digest:
+                raise ValueError("inconsistent native partition identity")
+    for path,digest in expected.items():
+        if path.is_symlink() or not path.is_file() or _hash(path)!=digest:
+            raise ValueError("target native partition changed")
+    if partition/"partition.h5" in expected and any(partition.glob("rank_*.h5")):
+        raise ValueError("ambiguous packed/legacy native partition")
 
 
 def pack(target,neutral,target_partition,destination):
@@ -136,7 +157,6 @@ def pack(target,neutral,target_partition,destination):
             with h5py.File(file,"r") as f:
                 if set(f.keys())!=set(arrays) or any(not np.array_equal(f[k][:],np.asarray(v).ravel()) for k,v in arrays.items()):
                     raise ValueError("transfer HDF5 readback differs")
-            if _hash(part["path"])!=part["sha256"]:raise ValueError("target native partition changed")
             rows.append({"rank":rank,"file":name,"sha256":_hash(file),"partition_sha256":part["sha256"],
                          "local_nodes":len(indices),"owned_nodes":int(m[3])})
         (stage/"manifest").write_text(f"{SCHEMA} {ranks} {step} {time:.17g} {dt:.17g} {physics}\n")
@@ -147,6 +167,7 @@ def pack(target,neutral,target_partition,destination):
                 "ranks":rows,"manifest_sha256":_hash(stage/"manifest"),
                 "native_restart_compatible":False,"requires_solver_import":True}
         _write_json(stage/"transfer.json",report)
+        _verify_partition_files(partition,parts)
         if (_hash(target/"manifest.json")!=target_hash or _hash(neutral/"state.json")!=receipt_hash
                 or _hash(state)!=receipt["state_sha256"] or _hash(partition/"manifest.yaml")!=partition_hash):
             raise ValueError("transfer inputs changed")

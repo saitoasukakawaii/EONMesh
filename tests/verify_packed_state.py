@@ -4,10 +4,12 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 import numpy as np
 from eonmesh.bundle import build,_write_json,_hash
 from eonmesh.partition import export_partition,_load
 from eonmesh.native_state import read,transfer
+from eonmesh import native_state,packed_state,restart_bridge
 from eonmesh.restart_bridge import pack
 from eonmesh.state_conservation import integrals,compare
 from eonmesh.transform import transform,verify
@@ -50,6 +52,10 @@ def prepare(root,launcher):
         native(mesh,folder,ranks,launcher)
 
 
+def packed_hash_calls(mock,root):
+    return sum(Path(call.args[0])==root/"partition.h5" for call in mock.call_args_list)
+
+
 def solve(root,exe,launcher):
     mesh=root/"mesh";derived=root/"derived";target=derived/"mesh"
     old=root/"old"/"packed";new=root/"new"/"packed"
@@ -61,14 +67,21 @@ def solve(root,exe,launcher):
     log=invoke(exe,launcher,root,"partial",["-case",old_case,"-partition",old,
           "-output",root/"partial.vtu","-checkpoint",initial,"-fsi_transfer_export","-stop_after",3],2)
     check_steps(log,[1,2,3])
-    data,fields,audit=read(mesh,old,initial,native_cfg)
+    with patch.object(packed_state,"_hash",wraps=_hash) as shared, patch.object(native_state,"_hash",wraps=_hash) as native_hash:
+        data,fields,audit=read(mesh,old,initial,native_cfg)
+    source_hashes=packed_hash_calls(shared,old)+packed_hash_calls(native_hash,old)
+    assert source_hashes==2,source_hashes
     assert audit["checkpoint"]["step"]==3 and audit["checkpoint"]["ranks"]==2
     neutral=root/"neutral";transfer(mesh,derived,old,initial,native_cfg,neutral)
     before=integrals(*data[:3],fields["physical"],fields["solid_displacement"],**PHYSICS)
     with np.load(neutral/"reference-state.npz",allow_pickle=False) as q:
         after=integrals(q["points"],q["cells"],q["regions"],q["physical"],q["solid_displacement"],**PHYSICS)
     conservation=compare(before,after)
-    package=root/"import";pack(target,neutral,new,package)
+    package=root/"import"
+    with patch.object(packed_state,"_hash",wraps=_hash) as shared, patch.object(restart_bridge,"_hash",wraps=_hash) as bridge_hash:
+        pack(target,neutral,new,package)
+    target_hashes=packed_hash_calls(shared,new)+packed_hash_calls(bridge_hash,new)
+    assert target_hashes==3,target_hashes
     direct=root/"direct";step4=root/"step4";resumed=root/"resumed"
     log=invoke(exe,launcher,root,"continue",["-case",new_case,"-partition",new,"-output",root/"continue.vtu",
           "-checkpoint",direct,"-fsi_transfer_export","-fsi_import_state",package],4)
@@ -86,7 +99,8 @@ def solve(root,exe,launcher):
     assert not list(old.glob("rank_*.h5")) and not list(new.glob("rank_*.h5"))
     result={"source_ranks":2,"target_ranks":4,"source_cells":len(data[1]),"target_cells":ra["source_cells"],
         "start_step":3,"final_step":6,"native_restart_max_error":error,
-        "conservation":conservation,"packed_source_and_target":True}
+        "conservation":conservation,"packed_source_and_target":True,
+        "source_full_partition_hash_reads":source_hashes,"target_full_partition_hash_reads":target_hashes}
     _write_json(root/"summary.json",result)
     print("packed_state",json.dumps(result,allow_nan=False),flush=True)
 
