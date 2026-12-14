@@ -45,7 +45,22 @@ modify the projection or impose a divergence constraint. Default settings:
 
     {"coverage_tolerance": 2e-9, "max_pairs": 1000000,
      "current_volume_tolerance": 1e-8,
-     "momentum_relative_tolerance": null, "fluid_divergence_rms_limit": null}
+     "momentum_relative_tolerance": null, "fluid_divergence_rms_limit": null,
+     "enforce_cellwise_incompressibility": false}
+
+Opt-in cellwise correction is a bounded serial reference implementation
+(512 fluid cells, 256 free nodes). After the ordinary P1 projection,
+minimize the correction in the reference consistent mass norm, with
+zero correction on every tagged trace, all three reference material
+velocity averages unchanged, and zero divergence on every current
+Tet4. Solve the rank-deficient equality system using an SVD of the
+mass-whitened constraints; incompatible fixed traces or conservation
+constraints are rejected, not relaxed. Endpoint and BDF2 previous
+velocities are treated separately. The baseline velocities and correction
+multipliers are archived; independent readback checks both original
+projection and correction stationarity, feasibility and final divergence
+without another solve. This is not a pressure correction, mixed FE
+incompressibility proof, or a production-scale remapper.
 
 Output uses the neutral archive/receipt names accepted by the
 solver-mediated restart bridge, plus cross-mass.npz. The bridge
@@ -56,7 +71,7 @@ native restart signature or reduced algebra in this result.
 An actual continuation across a remeshed reference state is a
 further independent acceptance gate.
 
-Reference integral conservation does not imply discrete
+Reference integral conservation alone does not imply discrete
 incompressibility, conservation of current fluid momentum,
 solid strain energy, physical equilibrium, or time-integrator
 compatibility after projection. The method is serial and bounded,

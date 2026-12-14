@@ -19,19 +19,22 @@ from .partition import _load
 
 def settings(cfg):
     keys(cfg,(),("coverage_tolerance","max_pairs","current_volume_tolerance",
-                "momentum_relative_tolerance","fluid_divergence_rms_limit"))
+                "momentum_relative_tolerance","fluid_divergence_rms_limit",
+                "enforce_cellwise_incompressibility"))
     p={"coverage_tolerance":p1_projection._tolerance(cfg.get("coverage_tolerance",2e-9)),
        "max_pairs":cfg.get("max_pairs",1000000),
        "current_volume_tolerance":number(cfg.get("current_volume_tolerance",1e-8),
                                          "current_volume_tolerance"),
-       "momentum_relative_tolerance":None,"fluid_divergence_rms_limit":None}
+       "momentum_relative_tolerance":None,"fluid_divergence_rms_limit":None,
+       "enforce_cellwise_incompressibility":cfg.get("enforce_cellwise_incompressibility",False)}
     if cfg.get("momentum_relative_tolerance") is not None:
         p["momentum_relative_tolerance"]=number(cfg["momentum_relative_tolerance"],
                                                 "momentum_relative_tolerance")
     if cfg.get("fluid_divergence_rms_limit") is not None:
         p["fluid_divergence_rms_limit"]=number(cfg["fluid_divergence_rms_limit"],
                                               "fluid_divergence_rms_limit")
-    if (type(p["max_pairs"]) is not int or not 1<=p["max_pairs"]<=100000000
+    if (type(p["enforce_cellwise_incompressibility"]) is not bool
+            or type(p["max_pairs"]) is not int or not 1<=p["max_pairs"]<=100000000
             or p["current_volume_tolerance"]>1e-6
             or (p["momentum_relative_tolerance"] is not None
                 and p["momentum_relative_tolerance"]>1e-2)):
@@ -156,6 +159,102 @@ def _fluid_divergence(points,cells,velocity,volumes):
     return {"mean":mean,"rms":rms,"max_abs":maximum}
 
 
+def _velocity_correction(points,cells,region,mass,B,free,base,*,saved=None,multipliers=None):
+    """Bounded serial minimum-mass correction, with independently audited KKT.
+
+    The correction is zero at every prescribed node, preserves all three
+    reference material averages, and enforces exact P1 cellwise divergence
+    in the fixed current geometry. These equalities can be incompatible.
+    """
+    if len(cells)>512 or len(free)>256:
+        raise ValueError("cellwise incompressibility reference size limit exceeded")
+    if base.shape!=(len(points),3) or not np.isfinite(base).all():
+        raise ValueError("invalid baseline fluid velocity")
+    volumes=quality.analyze(points,cells,region).volumes
+    length=float(np.cbrt(volumes.sum()))
+    x=points[cells]
+    edges=x[:,1:]-x[:,:1]
+    try:
+        grad=np.linalg.inv(edges).transpose(0,2,1)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("singular current fluid correction geometry") from exc
+    grad=length*np.concatenate((-grad.sum(axis=1,keepdims=True),grad),axis=1)
+    if not np.isfinite(grad).all():
+        raise ValueError("nonfinite current fluid constraint")
+    # Build scaled divergence rows for free node-major vector DOFs only.
+    n=len(free)
+    node_to_free=np.full(len(points),-1,dtype=np.intp)
+    node_to_free[free]=np.arange(n)
+    local=node_to_free[cells]
+    D=np.zeros((len(cells),3*n))
+    for j in range(4):
+        rows=np.flatnonzero(local[:,j]>=0)
+        for k in range(3):
+            D[rows,3*local[rows,j]+k]=grad[rows,j,k]
+    # B is the existing normalized reference material average operator.
+    C=np.vstack((np.kron(B[:,free].toarray(),np.eye(3)),D))
+    div=np.einsum("eik,eik->e",grad,base[cells])
+    h=np.concatenate((np.zeros(3*B.shape[0]),-div))
+    A=np.kron(mass[free][:,free].toarray(),np.eye(3))
+    if (saved is None)!=(multipliers is None):
+        raise ValueError("incomplete fluid correction evidence")
+    if saved is None:
+        lam=np.zeros(len(h))
+        delta=np.zeros(3*n)
+        if n:
+            try:
+                L=np.linalg.cholesky(A)
+                W=np.linalg.solve(L,C.T).T
+                U,s,Vt=np.linalg.svd(W,full_matrices=False)
+                active=s>max(0.,float(s[0]))*1e-12
+                if active.any():
+                    z=U[:,active].T@h
+                    delta=np.linalg.solve(L.T,Vt[active].T@(z/s[active]))
+                    lam=-U[:,active]@(z/s[active]**2)
+            except np.linalg.LinAlgError as exc:
+                raise ValueError("fluid correction factorization failed") from exc
+        corrected=base.copy()
+        corrected[free]+=delta.reshape(n,3)
+    else:
+        corrected=np.asarray(saved)
+        lam=np.asarray(multipliers)
+        if corrected.shape!=base.shape or corrected.dtype.kind!="f":
+            raise ValueError("invalid saved corrected velocity")
+    fixed=np.setdiff1d(np.arange(len(points)),free)
+    if (lam.shape!=h.shape or lam.dtype.kind!="f" or not np.isfinite(lam).all()
+            or not np.isfinite(corrected).all()
+            or not np.array_equal(corrected[fixed],base[fixed])):
+        raise ValueError("invalid fluid correction or fixed trace evidence")
+    # Reconstruct the correction from the stored velocities, not the solver
+    # intermediates. Audit equality feasibility and free-row stationarity.
+    delta=(corrected[free]-base[free]).ravel()
+    scale=max(float(np.max(np.abs(base))),float(np.max(np.abs(corrected))))
+    residual=C@delta-h
+    row_scale=np.concatenate((np.full(3*B.shape[0],scale),
+        np.sum(np.abs(grad),axis=(1,2))*scale))
+    if (not np.isfinite(residual).all() or not np.isfinite(row_scale).all()
+            or np.any(np.abs(residual)>5e-10*row_scale)):
+        raise ValueError("infeasible cellwise incompressibility with fixed trace and reference integrals")
+    # A separate reconstruction in the final velocity catches errors in
+    # the correction assembly, including fixed-only cell constraints.
+    final_div=np.einsum("eik,eik->e",grad,corrected[cells])
+    if (not np.isfinite(final_div).all()
+            or np.any(np.abs(final_div)>5e-10*row_scale[-len(cells):])):
+        raise ValueError("fluid correction final divergence residual failed")
+    force=A@delta
+    reaction=C.T@lam
+    stationarity=force+reaction
+    stationarity_scale=np.abs(force)+np.abs(reaction)
+    if (not np.isfinite(stationarity).all() or not np.isfinite(stationarity_scale).all()
+            or np.any(np.abs(stationarity)>5e-9*stationarity_scale+1e-13*scale)):
+        raise ValueError("fluid correction KKT stationarity residual failed")
+    report={"cells":len(cells),"free_velocity_dofs":3*n,
+            "max_scaled_constraint_residual":float(np.max(np.abs(residual))),
+            "max_stationarity_residual":float(np.max(np.abs(stationarity))) if n else 0.,
+            "max_abs_velocity_correction":float(np.max(np.abs(corrected-base)))}
+    return corrected,lam,report
+
+
 def _physical(data,fields,scheme):
     domains=_domains(data);result={}
     pairs=[("endpoint","physical","solid_displacement")]
@@ -252,6 +351,10 @@ def project_fields(old,new,fields,scheme,cfg=None,*,state_tolerance=1e-10,saved=
                     max_pairs=p["max_pairs"])
         data=p1_projection._inputs(*operands,ids,fixed)
         names=("source_cell","target_cell","blocks","source_coverage","target_coverage")
+        enforce=name=="fluid" and p["enforce_cellwise_incompressibility"]
+        velocity_slots=[("endpoint",0)]
+        if scheme=="bdf2":
+            velocity_slots.append(("previous",7))
         if saved is None:
             overlap=p1_projection.build_projection(*operands[:6],tolerance=p["coverage_tolerance"],
                                                    max_pairs=p["max_pairs"])
@@ -265,8 +368,38 @@ def project_fields(old,new,fields,scheme,cfg=None,*,state_tolerance=1e-10,saved=
             p1_projection._verify_blocks(data,overlap)
             result=np.column_stack([saved[k][b.global_ids,slot] for k,slot in slots])
             lam=evidence[name+"_multipliers"]
+            if enforce:
+                final=result.copy()
+                for label,offset in velocity_slots:
+                    raw=evidence["fluid_"+label+"_baseline_velocity"]
+                    if raw.shape!=(len(b.points),3) or raw.dtype.kind!="f":
+                        raise ValueError("invalid baseline velocity evidence")
+                    result[:,offset:offset+3]=raw
             info=p1_projection._audit_solution(data,p1_projection._system(data,overlap),
                                                result,lam,overlap.tolerance)
+        if enforce:
+            mass,_,B,required,free,_=p1_projection._system(data,overlap)
+            # Reference material integral scale from the original source
+            # (not the corrected field, which could inflate its own tolerance).
+            source_vol,target_vol=data[6],data[7]
+            source_scale=(np.abs(v[a.cells]).mean(axis=1)*source_vol[:,None]).sum(axis=0)/target_vol.sum()
+            corrections={}
+            for label,offset in velocity_slots:
+                slot=slice(offset,offset+3)
+                base=result[:,slot].copy()
+                key="fluid_"+label
+                current=b.points+result[:,offset+4:offset+7]
+                corrected,mult,diagnostic=_velocity_correction(current,b.cells,s,mass,B,free,base,
+                    saved=None if saved is None else final[:,slot],
+                    multipliers=None if saved is None else evidence[key+"_divergence_multipliers"])
+                if np.any(np.abs(B@corrected-required[:,slot])>
+                          (p["coverage_tolerance"]+1e-12)*source_scale[slot]):
+                    raise ValueError("fluid correction violated source reference integral")
+                result[:,slot]=corrected
+                retained[key+"_baseline_velocity"]=base
+                retained[key+"_divergence_multipliers"]=mult
+                corrections[label]=diagnostic
+            info=dict(info,cellwise_incompressibility=corrections)
         for k in names:
             retained[name+"_"+k]=getattr(overlap,k)
         retained[name+"_candidate_pairs"]=np.array(overlap.candidate_pairs,dtype=np.int64)

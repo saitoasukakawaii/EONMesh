@@ -102,6 +102,65 @@ class FsiReferenceProjection(unittest.TestCase):
             with self.subTest(value=value),self.assertRaises(ValueError):
                 fsi.settings({"fluid_divergence_rms_limit":value})
 
+    def test_cellwise_incompressibility_nontrivial_correction(self):
+        # Two interior nodes, nonzero perturbation with zero reference
+        # integral and fixed zero exterior trace. Zero is feasible.
+        points=np.array([[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],
+                         [.2,.2,.2],[.3,.3,.3]])
+        cells=[]
+        for i in range(4):
+            face=[j for j in range(4) if j!=i]
+            tet=face+[4]
+            if i==0:
+                cells.extend([[tet[j] for j in range(4) if j!=k]+[5] for k in range(4)])
+            else:
+                cells.append(tet)
+        cells=np.array(cells)
+        for tet in cells:
+            if np.linalg.det(points[tet[1:]]-points[tet[0]])<0:
+                tet[0],tet[1]=tet[1],tet[0]
+        region=np.full(len(cells),10)
+        volume=quality.analyze(points,cells,region).volumes
+        mass=fsi.p1_projection._assemble_mass(cells,volume/volume.sum(),len(points))
+        B,_=fsi.p1_projection._constraints(cells,region,volume,len(points),np.array([10]))
+        base=np.zeros_like(points)
+        base[4]=[.1,-.2,.3]
+        base[5]=-B[0,4]/B[0,5]*base[4]
+        current=points@np.array([[1.1,.2,0.],[0.,1.,.1],[0.,0.,.9]])
+        args=(current,cells,region,mass,B,np.array([4,5]),base)
+        corrected,lam,info=fsi._velocity_correction(*args)
+        self.assertGreater(info["max_abs_velocity_correction"],.01)
+        np.testing.assert_allclose(corrected,0.,atol=1e-10)
+        with patch("numpy.linalg.svd",side_effect=AssertionError("offline must not solve")):
+            _,_,audit=fsi._velocity_correction(*args,saved=corrected,multipliers=lam)
+        self.assertTrue(bundle._consistent(audit,info))
+        bad=corrected.copy();bad[4,0]+=.01
+        with self.assertRaises(ValueError):
+            fsi._velocity_correction(*args,saved=bad,multipliers=lam)
+
+    def test_cellwise_incompressibility_integration(self):
+        old,new=fixture(),fixture(True)
+        source=fields(old,"bdf2")
+        config={"enforce_cellwise_incompressibility":True}
+        with self.assertRaisesRegex(ValueError,"infeasible cellwise"):
+            fsi.project_fields(old,new,source,"bdf2",config)
+        # Nonzero trace-free affine velocity in both domains and histories.
+        for key in ("physical","previous_physical"):
+            source[key][:,2]=0.
+            source[key][:,1]*=-2./3.
+            source[key][:,9]=0.
+            source[key][:,8]*=-2./3.
+        corrected,evidence,report=fsi.project_fields(old,new,source,"bdf2",config)
+        self.assertIn("previous",report["domains"]["fluid"]["cellwise_incompressibility"])
+        self.assertLess(report["physical_integrals"]["after"]["endpoint"]["fluid"]
+                        ["velocity_divergence"]["max_abs"],1e-10)
+        with patch.object(fsi.p1_projection,"project",side_effect=AssertionError("offline must not solve")):
+            _,_,audit=fsi.project_fields(old,new,source,"bdf2",config,saved=corrected,evidence=evidence)
+        self.assertTrue(bundle._consistent(audit,report))
+        for value in (1,"true",None):
+            with self.assertRaises(ValueError):
+                fsi.settings({"enforce_cellwise_incompressibility":value})
+
     def test_nonaffine_conservation_and_rejection(self):
         old,new=fixture(),fixture(True)
         source=fields(old,"backward_euler")
