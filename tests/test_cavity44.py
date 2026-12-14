@@ -59,7 +59,7 @@ class OctahedralFlipTests(unittest.TestCase):
 
     def test_concave_ring_and_invalid_ring_rejected(self):
         p = self.p.copy()
-        p[4] = [.15, .3, 0.]
+        p[4] = [.15, .05, 0.]
         p[5] = [2., 2., 0.]
         t = oriented(p, self.t)
         analyze(p, t, self.r)
