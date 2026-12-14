@@ -142,3 +142,29 @@ the independent endpoint LP optimum. This does not fix general
 near-degenerate intersection geometry or certify feasible current
 continuation. Neither the 1e-9 constraint tolerance nor the geometric
 coverage tolerance is changed.
+
+## MESH-58C: durable receipt and offline byte verification
+
+The accepted MESH-58B CI (run 49221585464, job 151424213700) recorded
+both independent LP and production SVD witnesses. The complete accepted
+JSON report and both artifact identities are retained in
+[`evidence/mesh-58b.json`](evidence/mesh-58b.json), linked to the
+qualifying commit and its merge. The exact source and audit ZIPs remain
+separate binary evidence and must be downloaded before their expiration.
+Do not repack the ZIPs: their SHA-256 digests identify the downloaded
+bytes, not simply the decompressed files.
+
+```bash
+gh api repos/saitoasukakawaii/EONMesh/actions/artifacts/16716964797/zip > mesh-58a-accepted-source.zip
+gh api repos/saitoasukakawaii/EONMesh/actions/artifacts/16720513844/zip > mesh-58b-verified-audit.zip
+python -m tests.verify_mesh58_evidence mesh-58a-accepted-source.zip mesh-58b-verified-audit.zip
+```
+
+Copy both byte-verified ZIPs to independent durable storage. The offline
+checker needs only the Python standard library and the Git-tracked
+receipt; it works after the original Actions artifacts expire, provided
+the exact ZIPs were retained. The checker verifies identity, not a new
+physical or numerical result. The separate original
+`tests.verify_strict_current_archive` command still performs the
+numerical audit on the source ZIP if an independent replay is needed.
+No new physical solve or change in acceptance tolerance is required.
