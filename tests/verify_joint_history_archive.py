@@ -52,7 +52,42 @@ def velocity_oracle(domain,base,out,required,fixed,scale):
                 signed_reference_integral_change=(vr@(v-u)[t].mean(axis=1)).tolist())
 
 
-def audit(root):
+def dual_velocity_oracle(domain,base,out,required,fixed,scale):
+    """Independent dense KKT using Gram-Schmidt instead of production SVD."""
+    x,V1,_,_=integrals(domain,base)
+    t=domain.cells;X=domain.points
+    V0=np.linalg.det(X[t[:,1:]]-X[t[:,:1]])/6
+    u,v=base[domain.global_ids,:3],out[domain.global_ids,:3]
+    M=np.zeros((len(x),len(x)));R=np.zeros_like(M)
+    for c,w,z in zip(t,V1,V0):
+        M[np.ix_(c,c)]+=w*(np.ones((4,4))+np.eye(4))/20
+        R[np.ix_(c,c)]+=z*(np.ones((4,4))+np.eye(4))/20
+    C=np.stack((R.sum(1),M.sum(1)))
+    free=np.setdiff1d(np.arange(len(x)),fixed)
+    if len(free)!=18:raise ValueError('unexpected archived free fluid nodes')
+    B=C[:,free];rhs=required-C@u
+    n0=float(np.linalg.norm(B[0]));a0=B[0]/n0
+    alpha=float(B[1]@a0);b1=B[1]-alpha*a0;n1=float(np.linalg.norm(b1))
+    if not np.isfinite(n1) or n1<=64*np.finfo(float).eps*n0:
+        raise ValueError('pinned dual rows unexpectedly rank deficient')
+    B2=np.stack((a0,b1/n1))
+    h2=np.stack((rhs[0]/n0,(rhs[1]-alpha*rhs[0]/n0)/n1))
+    K=np.block([[M[np.ix_(free,free)],B2.T],[B2,np.zeros((2,2))]])
+    sol=np.linalg.solve(K,np.vstack((np.zeros((len(free),3)),h2)))
+    np.testing.assert_array_equal(u[fixed],v[fixed])
+    # Independent subtraction/assembly of the near-dependent RHS has
+    # amplified roundoff. This is a comparison gate, not a conservation
+    # relaxation: check both original physical integrals separately.
+    np.testing.assert_allclose(v[free]-u[free],sol[:-2],rtol=0,
+                               atol=2e-10*max(peak(u),1e-12))
+    err=np.abs(np.stack((V0,V1))@v[t].mean(1)-required)
+    limit=5e-10*scale+64*np.finfo(float).eps*scale.max(axis=1)[:,None]
+    if np.any(err>limit):raise ValueError('independent dual momentum constraint failed')
+    return dict(dense_difference=peak(v[free]-u[free]-sol[:-2]),
+                signed_integral_errors=err.tolist(),gram_schmidt_second_row_norm=n1)
+
+
+def audit(root, *, dual=False):
     hist,sidecar,operator=history.audit(root)
     if not hist['reference_third_history_verified'] or not hist['accepted_target_layers_unchanged']:
         raise ValueError('three-layer authenticated history required')
@@ -78,16 +113,21 @@ def audit(root):
     older=dict(physical=sidecar['older_physical'],solid_displacement=sidecar['older_displacement'])
     source_layers=(source['physical'],source['previous_physical'],old_source['physical'])
     base_layers=(state['physical'],state['previous_physical'],older['physical'])
-    req=[];scales=[]
+    req=[];scales=[];ref_req=[];ref_scales=[]
+    vr=np.linalg.det(a.points[a.cells[:,1:]]-a.points[a.cells[:,:1]])/6
     for q,v in zip(source_layers,base_layers):
         np.testing.assert_array_equal(q[a.global_ids[match],:7],v[b.global_ids[fixed],:7])
         _,_,m,s=integrals(a,q);req.append(m);scales.append(s)
+        if dual:
+            u=q[a.global_ids,:3]
+            ref_req.append(vr@u[a.cells].mean(1));ref_scales.append(vr@np.abs(u[a.cells]).mean(1))
     fsi=json.loads((run/'case.json').read_text())['fsi']
     if (fsi['body']!='elastic' or fsi.get('stabilization_model','volume')!='volume'
             or 'stabilization_tau' not in fsi or fsi.get('stabilization_time_scale') is not None
             or any(k in fsi['domains'] for k in ('rcr_outlet','rcr_outlets'))):
         raise ValueError('requires pinned fixed-tau conforming FSI')
     controls=dict(density=fsi['density'],tau=fsi['stabilization_tau'])
+    if dual:controls.update(reference_required=ref_req,reference_absolute_scale=ref_scales)
     saved_state={k:v.copy() for k,v in state.items()}
     saved_older={k:v.copy() for k,v in older.items()}
     dt=hist['accepted_dts']
@@ -102,13 +142,19 @@ def audit(root):
         mask=np.ones(base.shape,dtype=bool);mask[b.global_ids,:3]=False
         if k==0:mask[b.global_ids,3]=False
         np.testing.assert_array_equal(out[mask],base[mask])
-        report['momentum'][label]['independent']=velocity_oracle(b,base,out,required,fixed,scale)
+        if dual:
+            if report['momentum'][label]['rank']!=2:raise ValueError('pinned dual rank differs')
+            report['momentum'][label]['independent']=dual_velocity_oracle(
+                b,base,out,np.stack((ref_req[k],required)),fixed,np.stack((ref_scales[k],scale)))
+        else:
+            report['momentum'][label]['independent']=velocity_oracle(b,base,out,required,fixed,scale)
     sr=endpoint_rate({k:source[k] for k in history.KEYS},old_source,dt[2],dt[1])
     np.testing.assert_array_equal(rate[b.global_ids[fixed],:3],sr[a.global_ids[match],:3])
     np.testing.assert_array_equal(rate[b.global_ids[fixed],4:7],sr[a.global_ids[match],4:7])
     x,_,_,_=integrals(b,corrected['physical'])
     q=corrected['physical'][b.global_ids];p0=state['physical'][b.global_ids,3]
-    p,A,f,w=dense_oracle(x,b.cells,q[:,:3],p0,rate[b.global_ids,:3],rate[b.global_ids,4:7],**controls)
+    pressure_controls=dict(density=fsi['density'],tau=fsi['stabilization_tau'])
+    p,A,f,w=dense_oracle(x,b.cells,q[:,:3],p0,rate[b.global_ids,:3],rate[b.global_ids,4:7],**pressure_controls)
     np.testing.assert_allclose(q[:,3],p,rtol=0,atol=2e-10*max(peak(p),peak(p0)))
     full=peak(A@q[:,3]+f)
     if full>report['pressure']['residual_limit']:raise ValueError('independent pressure residual failed')
@@ -117,6 +163,17 @@ def audit(root):
                   boundary_rate_error=0.,native_restart_compatible=False,physical_case_rerun=False,
                   strict_current_continuation_verified=False,prescribed_pressure_trace_enforced=False,
                   scope='blockwise feasibility with current momentum, not a global joint minimizer or full FSI')
+    if dual:
+        # MESH-58F2D: record the actual unresolved pure-fluid momentum
+        # rows; never infer full balance from two integral equalities.
+        from tests.verify_reduced_pressure_archive import layout,case_controls,residual
+        domain,rows,_,_=layout(new_data)
+        c,loads=case_controls(run/'case.json')
+        report['pure_fluid_momentum_diagnostic']=residual(
+            domain,rows,corrected['physical'],rate,c,loads)
+        report.update(three_layer_reference_momentum_verified=True,
+                      target_complete_momentum_verified=False,
+                      scope='blockwise dual-measure momentum and pressure feasibility, not full FSI residual')
     candidate=dict(format=np.array(1),points=target['points'],cells=target['cells'],regions=target['regions'],
                    physical=corrected['physical'],previous_physical=corrected['previous_physical'],
                    older_physical=corrected_old['physical'],solid_displacement=corrected['solid_displacement'],
@@ -128,12 +185,14 @@ def audit(root):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('archive',type=Path);p.add_argument('out',type=Path);a=p.parse_args()
+    p.add_argument('archive',type=Path);p.add_argument('out',type=Path)
+    p.add_argument('--dual',action='store_true',help='also enforce reference momentum at every history layer')
+    a=p.parse_args()
     if history.digest(a.archive)!=ARCHIVE_SHA256:raise ValueError('pinned source archive differs')
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         with zipfile.ZipFile(a.archive) as z:z.extractall(root)
-        hist,report,candidate,operator=audit(root)
+        hist,report,candidate,operator=audit(root,dual=a.dual)
     a.out.mkdir(parents=True,exist_ok=False)
     np.savez_compressed(a.out/'joint-history.npz',**candidate)
     np.savez_compressed(a.out/'older-cross-mass.npz',**operator)
