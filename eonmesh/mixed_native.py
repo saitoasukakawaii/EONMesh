@@ -76,13 +76,16 @@ def _mesh_text(x,records):
     return "\n".join([*rows,"$EndElements",""])
 
 
-def _metric_text(x,records,p):
+def _metric_text(x,records,p,*,tensors=None):
     cells=[(eid,tag,ids) for eid,(kind,tag,ids) in records.items() if kind in (4,6)]
     rows=["EONMETRIC 2",f"nodes {len(x)}"]
     rows += [" ".join((str(i+1),*(format(v,".17g") for v in q))) for i,q in enumerate(x)]
     rows += [f"cells {len(cells)}"]
-    metric=tuple(format(v,".17g") for v in p["metric"])
+    if tensors is not None and set(tensors)!={eid for eid,_,_ in cells}:
+        raise ValueError("native mixed metric cell IDs differ")
     for eid,tag,ids in cells:
+        tensor=p["metric"] if tensors is None else tensors[eid].ravel()
+        metric=tuple(format(v,".17g") for v in tensor)
         rows.append(" ".join(map(str,(eid,tag,len(ids),*ids,*metric))))
     return "\n".join([*rows,"end",""])
 
@@ -215,14 +218,21 @@ def _backend():
     return path,bundle._hash(path)
 
 
-def propose(stage,data,cfg):
+def _spatial(stage,data,records):
+    from . import mixed_metric
+    arrays,receipt=mixed_metric.load(stage,data,stage/"source_hybrid.json",stage/"source_tet4_manifest.json")
+    return mixed_metric.cell_tensors(data,records,arrays),receipt
+
+
+def propose(stage,data,cfg,*,spatial=False):
     """Invoke once; keep original native input, output and receipts in stage."""
     p=settings(cfg);x=data[1];records=_records(data)
     if p["ranks"]>len(data[6])+len(data[7]):
         raise ValueError("native mixed rank count exceeds cell count")
     exe,digest=_backend()
     (stage/FILES[0]).write_text(_mesh_text(x,records),encoding="ascii")
-    (stage/FILES[1]).write_text(_metric_text(x,records,p),encoding="ascii")
+    tensors,_=_spatial(stage,data,records) if spatial else (None,None)
+    (stage/FILES[1]).write_text(_metric_text(x,records,p,tensors=tensors),encoding="ascii")
     out=stage/"native-run"
     cmd=[str(exe),"--input",str(stage/FILES[0]),"--output",str(out),
          "--metric-file",str(stage/FILES[1]),"--weight-power",str(p["weight_power"]),
@@ -237,24 +247,30 @@ def propose(stage,data,cfg):
     shutil.rmtree(out)
     if (stage/"native-parts").exists():
         shutil.rmtree(stage/"native-parts")
-    bundle._write_json(stage/FILES[4],{"format":1,"settings":p,"backend_sha256":digest})
-    return verify(stage,data)
+    bundle._write_json(stage/FILES[4],{"format":2 if spatial else 1,"settings":p,"backend_sha256":digest})
+    return verify(stage,data,spatial=spatial)
 
 
-def verify(stage,data):
+def verify(stage,data,*,spatial=False):
     """Validate retained native proposal; never invoke executable or MPI."""
     identity=load_json(stage/FILES[4])
     keys(identity,("format","settings","backend_sha256"))
     digest=identity["backend_sha256"]
-    if identity["format"]!=1 or not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
+    if identity["format"]!=(2 if spatial else 1) or not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest):
         raise ValueError("invalid native mixed backend identity")
     p=settings(identity["settings"])
     if p!=identity["settings"]:
         raise ValueError("noncanonical native mixed settings")
     records=_records(data);x=data[1]
+    if spatial and p["metric"]!=[1.,0.,0.,0.,1.,0.,0.,0.,1.]:
+        raise ValueError("spatial mixed metric excludes a constant tensor override")
+    tensors,metric_receipt=_spatial(stage,data,records) if spatial else (None,None)
     if ((stage/FILES[0]).read_text(encoding="ascii")!=_mesh_text(x,records)
-            or (stage/FILES[1]).read_text(encoding="ascii")!=_metric_text(x,records,p)):
+            or (stage/FILES[1]).read_text(encoding="ascii")!=_metric_text(x,records,p,tensors=tensors)):
         raise ValueError("native mixed source or metric deck differs from snapshot")
     y=_read_mesh(stage/FILES[2],x,records)
     info=audit(data,y,p,load_json(stage/FILES[3]))
+    if spatial:
+        info["metric_mode"]="material-nodal-spd-mean"
+        info["metric_archive_sha256"]=metric_receipt["metric_sha256"]
     return y,p,info

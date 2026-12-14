@@ -176,13 +176,17 @@ def verify(directory):
     """Independently reconstruct a format-2 mixed bundle from saved inputs."""
     directory=Path(directory)
     manifest=load_json(directory/"hybrid.json")
-    native=manifest.get("format")==3
+    native=manifest.get("format") in (3,4)
+    spatial=manifest.get("format")==4
     if native:
         from . import mixed_native
         files=(*_FILES,*mixed_native.FILES)
+        if spatial:
+            from . import mixed_metric
+            files=(*files,*mixed_metric.FILES)
     else:
         files=_FILES
-    if (manifest.get("format") not in (2,3) or manifest.get("sha256")!={
+    if (manifest.get("format") not in (2,3,4) or manifest.get("sha256")!={
             name:_hash(directory/name) for name in files}):
         raise ValueError("mixed relocation manifest hash mismatch")
     if manifest.get("source_hybrid_sha256")!=_hash(directory/"source_hybrid.json"):
@@ -192,7 +196,7 @@ def verify(directory):
     proposal=np.load(directory/"proposal.npy",allow_pickle=False)
     native_info=None
     if native:
-        raw,p,native_info=mixed_native.verify(directory,data)
+        raw,p,native_info=mixed_native.verify(directory,data,spatial=spatial)
         if not np.array_equal(raw,proposal):
             raise ValueError("native output differs from retained proposal")
     else:
@@ -200,7 +204,7 @@ def verify(directory):
     if p!=receipt["settings"]:
         raise ValueError("noncanonical mixed relocation settings")
     y,reconstructed,outputs=_choose(data,proposal,p,native_info=native_info)
-    if not bundle._consistent(receipt,dict(format=2 if native else 1,settings=p,**reconstructed)):
+    if not bundle._consistent(receipt,dict(format=3 if spatial else (2 if native else 1),settings=p,**reconstructed)):
         raise ValueError("mixed relocation receipt disagrees with independent geometry")
     companion=_check_companion(directory,data,y)
     report,volume,surface,combined=outputs
@@ -215,7 +219,7 @@ def verify(directory):
     return report
 
 
-def optimize(source,destination,cfg=None,*,native=False):
+def optimize(source,destination,cfg=None,*,native=False,metric_bundle=None):
     """Relocate a checked hybrid bundle; publish both native and Tet4 geometry."""
     source=Path(source).resolve(strict=True)
     raw_dest=Path(destination).absolute()
@@ -230,10 +234,21 @@ def optimize(source,destination,cfg=None,*,native=False):
     hybrid.check(source)
     if type(native) is not bool:
         raise ValueError("native must be boolean")
+    spatial=metric_bundle is not None
+    if spatial:
+        from . import mixed_metric
+        if not native or (cfg is not None and "metric" in cfg):
+            raise ValueError("metric bundle requires native optimization without a constant metric override")
+        metric_bundle=Path(metric_bundle).resolve(strict=True)
+        if metric_bundle==dest or metric_bundle in dest.parents or dest in metric_bundle.parents:
+            raise ValueError("mixed output must be separate from metric bundle")
+        metric_identity={name:_hash(metric_bundle/name) for name in mixed_metric.FILES}
     if native:
         from . import mixed_native
         p=mixed_native.settings({} if cfg is None else cfg)
         files=(*_FILES,*mixed_native.FILES)
+        if spatial:
+            files=(*files,*mixed_metric.FILES)
     else:
         p=settings({} if cfg is None else cfg)
         files=_FILES
@@ -247,8 +262,14 @@ def optimize(source,destination,cfg=None,*,native=False):
         data=_source(stage)
         _,x,_,_,_,_,core,w,wr=data
         native_info=None
+        if spatial:
+            for name in mixed_metric.FILES:
+                shutil.copyfile(metric_bundle/name,stage/name)
+                if _hash(stage/name)!=metric_identity[name]:
+                    raise ValueError("metric bundle changed during snapshot")
+            mixed_metric.load(stage,data,stage/"source_hybrid.json",stage/"source_tet4_manifest.json")
         if native:
-            proposal,actual,native_info=mixed_native.propose(stage,data,p)
+            proposal,actual,native_info=mixed_native.propose(stage,data,p,spatial=spatial)
             if actual!=p:
                 raise ValueError("native mixed settings changed")
         else:
@@ -266,12 +287,14 @@ def optimize(source,destination,cfg=None,*,native=False):
         meshio.write(stage/"volume.vtu",volume)
         meshio.write(stage/"boundaries.vtu",surface)
         meshio.write(stage/"hybrid.msh",combined,file_format="gmsh22",binary=False)
-        bundle._write_json(stage/"mixed_relocation.json",dict(format=2 if native else 1,settings=p,**receipt))
+        bundle._write_json(stage/"mixed_relocation.json",dict(format=3 if spatial else (2 if native else 1),settings=p,**receipt))
         bundle._write_json(stage/"quality.json",dict(report,mixed_relocation=receipt))
-        bundle._write_json(stage/"hybrid.json",dict(format=3 if native else 2,eonmesh=__version__,
+        bundle._write_json(stage/"hybrid.json",dict(format=4 if spatial else (3 if native else 2),eonmesh=__version__,
             source_hybrid_sha256=identity,sha256={name:_hash(stage/name) for name in files}))
         report=verify(stage)
         hybrid.check(source)
+        if spatial and any(_hash(metric_bundle/name)!=metric_identity[name] for name in mixed_metric.FILES):
+            raise ValueError("mixed metric bundle changed during optimization")
         if _hash(source/"hybrid.json")!=identity or dest.exists() or dest.is_symlink():
             raise ValueError("source or output changed during mixed relocation")
         stage.rename(dest)

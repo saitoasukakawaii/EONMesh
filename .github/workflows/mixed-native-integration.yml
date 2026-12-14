@@ -8,6 +8,8 @@ on:
       - 'eonmesh/hybrid.py'
       - 'eonmesh/cli.py'
       - 'tests/test_mixed_native.py'
+      - 'eonmesh/mixed_metric.py'
+      - 'tests/test_mixed_metric.py'
       - '.github/workflows/mixed-native-integration.yml'
   workflow_dispatch:
 permissions:
@@ -74,6 +76,8 @@ jobs:
           git -C eonsim-core rev-parse HEAD > evidence/eonsim-commit.txt
           python -m unittest discover -s tests -p test_mixed_native.py -v 2>&1 | tee evidence/mixed-workflow.txt
           if grep -qi 'skipped' evidence/mixed-workflow.txt; then exit 1; fi
+          python -m unittest discover -s tests -p test_mixed_metric.py -v 2>&1 | tee evidence/spatial-metric.txt
+          if grep -qi 'skipped' evidence/spatial-metric.txt; then exit 1; fi
           python eonsim-core/tests/verify_meshopt_mixed_cli.py "$EONSIM_MESHOPT_MIXED" "$EONSIM_MPIEXEC" | tee evidence/core-mixed-cli.txt
       - uses: actions/upload-artifact@v4
         if: always()
