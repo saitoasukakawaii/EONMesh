@@ -129,6 +129,26 @@ class RealOCCSlip(unittest.TestCase):
             self.assertAlmostEqual(y[4,2],0.,places=12)
             self.assertGreater(a.mean_ratio.min(),analyze(x,cells,regions).mean_ratio.min())
 
+    def test_feature_guard_real_occ_bundle(self):
+        from eonmesh.bundle import build, check
+
+        cfg = {"version": 1, "units": "m", "geometry": {
+            "type": "cad", "path": self.path.name, "size": .28,
+            "volumes": {"10": [self.volume]}, "surfaces": {},
+            "surface_slip": {"surfaces": [self.face], "max_moves": 100,
+                             "feature_guard": {"sharp_angle_deg": 30., "corner_angle_deg": 30.}}}}
+        recipe = self.root/"feature-recipe.json"
+        recipe.write_text(json.dumps(cfg))
+        out = self.root/"feature-bundle"
+        self.assertEqual(build(recipe, out), check(out))
+        receipt = json.loads((out/cad_slip.REPORT).read_text())
+        self.assertGreater(receipt["eligible_nodes"], 0)
+        guard = receipt["feature_guard"]
+        self.assertGreater(guard["source_sharp_edges"], 0)
+        self.assertGreater(guard["protected_nodes"], 0)
+        self.assertEqual(guard["new_sharp_edges"], 0)
+        self.assertTrue(guard["protected_coordinates_unchanged"])
+
     def test_recipe_bundle_and_offline_reconstruction(self):
         from eonmesh.bundle import build, check
         cfg = {"version":1,"units":"m","geometry":{
