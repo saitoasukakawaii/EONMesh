@@ -109,6 +109,10 @@ def pack(target,neutral,target_partition,destination):
     if cfg["scheme"]=="bdf2" and not 0<globals_["time_metadata"][0]<=time:
         raise ValueError("transfer requires ordinary BDF2 history")
     p,t,r,parts,partition_hash=_parts(target,partition,cfg["coordinate_tolerance_m"])
+    if cfg["rcr_count"]:
+        from .native_state import _rcr_outlets
+        _rcr_outlets(globals_["transfer_rcr_ports"],cfg["rcr_count"],
+                     np.concatenate([part["face_tags"] for part in parts]))
     with np.load(state,allow_pickle=False) as f:
         if set(f.files)!={"format","points","cells","regions",*fields} or f["format"].item()!=1:
             raise ValueError("invalid neutral nodal schema")
