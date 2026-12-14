@@ -54,3 +54,41 @@ anatomical sublabels, arbitrary P1 projection, momentum or velocity
 constraint reconstruction, native FSI restart, MPI search/migration
 or production-scale performance claim. The nested transfer remains
 the preferred cheaper path for verified nested refinement.
+
+## MESH-59A1: rational fallback for Qhull precision failures
+
+The fast normalized half-space / Qhull path is retained. If Qhull rejects
+its approximate candidate vertices, the bounded fallback reconstructs
+the eight supporting half-spaces from the original binary64 tetrahedra
+using exact rational arithmetic. It enumerates at most 56 plane triples,
+constructs and deduplicates supporting face polygons, triangulates each
+face and computes the exact rational tetrahedral piece measures. It
+neither joggles vertices nor loosens geometry/coverage tolerances.
+
+P0 consumes the exact-derived total volume; P1 and common-refinement
+quadrature consume the exact-derived piece weights. This avoids
+reconstructing a thin piece's determinant after its coordinates are
+rounded to binary64. Basis evaluation and accumulation remain floating
+point, and all existing total-volume, first-moment and material gates
+remain in force. Positive but unrepresentable piece weights fail closed.
+The shared geometry layer also checks the explicit hull subdivision
+against Qhull's total volume after a normal return. A disagreement
+beyond the existing 2e-10 relative gate triggers the same rational
+fallback before P0, P1 or common-refinement consumers use the measure.
+This is not a guarantee of exact classification for all normal returns
+or early lower-dimensional exits.
+
+The regression data in `tests/fixtures/mesh59-current-pairs.json` contain
+three original near-degenerate current-configuration cell pairs from
+the accepted MESH-58A source ZIP, covering both BDF2 histories. The
+test forces the Qhull exception for deterministic coverage across
+SciPy versions; it also checks analytic volumes and P1 block symmetry.
+No physical solver case is rerun. These are local intersection
+regressions, not full-mesh current projection qualification.
+
+An additional archived pair (endpoint, fluid cells 4 and 0) exercises
+the successful-Qhull subdivision defect. A deterministic test injects
+a normal hull return with an inconsistent volume and checks that all
+three consumers retry. Isolated offline whole-domain reconstruction
+motivated this repair; complete cross-mesh projection and solver
+qualification still require their own acceptance evidence.

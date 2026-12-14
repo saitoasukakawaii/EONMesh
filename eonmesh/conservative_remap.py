@@ -30,8 +30,13 @@ def _planes(t):
     return a/lengths[:,None], b/lengths
 
 
-def _intersection_geometry(left, right):
-    """Normalized convex overlap geometry and physical volume, or None."""
+def _intersection_geometry(left, right, *, with_piece_weights=False):
+    """Normalized convex overlap geometry and physical volume, or None.
+
+    The usual six-element private result is preserved. Consumers that
+    integrate pieces may request a seventh entry containing rational
+    fallback piece volumes (None for the original fast path).
+    """
     from scipy.spatial import ConvexHull, QhullError
 
     x,y = (np.asarray(v,dtype=float) for v in (left,right))
@@ -47,6 +52,18 @@ def _intersection_geometry(left, right):
         raise ValueError("invalid intersection scale")
     a=(x-lo)/scale
     b=(y-lo)/scale
+    def rational():
+        # Use the original binary64 coordinates, not rounded candidates.
+        from .exact_overlap import intersection
+        exact=intersection(x,y,lo,scale)
+        if exact is None:
+            return None
+        vertices,faces,weights,volume=exact
+        if not np.isclose(weights.sum(),volume,rtol=2e-10,atol=0):
+            raise ValueError("exact intersection piece volume differs")
+        result=(a,b,vertices,faces,scale,volume)
+        return (*result,weights) if with_piece_weights else result
+
     pa,qa=_planes(a)
     pb,qb=_planes(b)
     planes=np.vstack((pa,pb))
@@ -71,12 +88,25 @@ def _intersection_geometry(left, right):
         return None
     try:
         hull=ConvexHull(vertices)
-    except QhullError as exc:
-        raise ValueError("unresolved tetrahedron intersection hull") from exc
+    except QhullError:
+        return rational()
     volume=float(hull.volume*scale**3)
     if not np.isfinite(volume) or volume<=0:
-        raise ValueError("unrepresentable tetrahedron intersection volume")
-    return a,b,vertices,hull.simplices,scale,volume
+        return rational()
+    # Qhull can return normally on an almost coplanar candidate while its
+    # hull measure disagrees with the explicit tetrahedral subdivision.
+    # Detect that inconsistency at the shared geometry layer, before P0
+    # and P1 consumers could select different volume measures.
+    center=vertices.mean(axis=0)
+    pieces=np.concatenate((np.broadcast_to(center,(len(hull.simplices),1,3)),
+                           vertices[hull.simplices]),axis=1)
+    weights=np.abs(np.linalg.det(pieces[:,1:]-pieces[:,:1]))*scale**3/6
+    # Keep the existing 2e-10 subdivision gate; retry, never relax it.
+    if (not np.isfinite(weights).all()
+            or not np.isclose(weights.sum(),volume,rtol=2e-10,atol=0)):
+        return rational()
+    result=(a,b,vertices,hull.simplices,scale,volume)
+    return (*result,None) if with_piece_weights else result
 
 
 def intersection_volume(left, right):
@@ -91,15 +121,18 @@ def intersection_subtetrahedra(left,right):
     Reuse the MOPT-33 geometry and hull; return pieces, physical volumes,
     origin and scale for the independent reference projection.
     """
-    g=_intersection_geometry(left,right)
+    g=_intersection_geometry(left,right,with_piece_weights=True)
     if g is None:
         return np.empty((0,4,3)),np.empty(0),None,None
-    _,_,vertices,faces,scale,volume=g
+    _,_,vertices,faces,scale,volume,weights=g
     origin=np.minimum(np.asarray(left,dtype=float).min(axis=0),
                       np.asarray(right,dtype=float).min(axis=0))
     center=vertices.mean(axis=0)
     pieces=np.concatenate((np.broadcast_to(center,(len(faces),1,3)),vertices[faces]),axis=1)
-    volumes=np.abs(np.linalg.det(pieces[:,1:]-pieces[:,:1]))/6*scale**3
+    # Exact fallback weights avoid catastrophic determinant cancellation
+    # in thin pieces after normalized coordinates are rounded to float.
+    volumes=(np.abs(np.linalg.det(pieces[:,1:]-pieces[:,:1]))/6*scale**3
+             if weights is None else weights)
     if not np.isfinite(volumes).all() or not np.isclose(volumes.sum(),volume,rtol=2e-10,atol=0):
         raise ValueError("intersection hull subdivision volume differs")
     good=volumes>0

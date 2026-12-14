@@ -24,19 +24,20 @@ def _bary(vertices, tet):
 
 def cross_mass(left,right):
     """Physical 4x4 block: target basis rows, source basis columns."""
-    g=_intersection_geometry(left,right)
+    g=_intersection_geometry(left,right,with_piece_weights=True)
     if g is None:
         return np.zeros((4,4),dtype=float)
-    a,b,vertices,faces,scale,volume=g
+    a,b,vertices,faces,scale,volume,weights=g
     # A convex polyhedron is tiled by tetrahedra from an interior point
     # to the triangulated hull facets. Products of affine basis functions
     # integrate exactly on each subtetrahedron using the P1 mass identity.
     center=vertices.mean(axis=0)
     block=np.zeros((4,4))
     total=0.
-    for face in faces:
+    for k,face in enumerate(faces):
         tet=np.vstack((center,vertices[face]))
-        v=abs(float(np.linalg.det(tet[1:]-tet[0])))*scale**3/6
+        v=(abs(float(np.linalg.det(tet[1:]-tet[0])))*scale**3/6
+           if weights is None else float(weights[k]))
         if v==0:
             continue
         sa,ta=_bary(tet,a),_bary(tet,b)
