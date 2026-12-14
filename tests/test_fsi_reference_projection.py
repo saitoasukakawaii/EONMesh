@@ -86,18 +86,19 @@ class FsiReferenceProjection(unittest.TestCase):
         target,raw,report=fsi.project_fields(old,new,source,"bdf2")
         scales=fsi._domain_field_scales(old,new,source,target,"bdf2")
         saved=copy.deepcopy(report)
+        eps=float(np.finfo(float).eps)
         # Different BLAS/reduction orders change tiny residuals and signed
         # sums by roundoff, even with identical retained state and evidence.
         for name,q in saved["domains"].items():
-            q["max_free_row_residual"]+=np.finfo(float).eps*scales[name]
-            q["source_max_relative_first_moment_error"]+=np.finfo(float).eps
+            q["max_free_row_residual"]+=eps*scales[name]
+            q["source_max_relative_first_moment_error"]+=eps
             tag="10" if name=="fluid" else "20"
-            q["regional_integral_relative_error"][tag]+=np.finfo(float).eps
+            q["regional_integral_relative_error"][tag]+=eps
         p=saved["physical_integrals"]
         q=p["before"]["endpoint"]["fluid"]
-        q["momentum_per_density"][0]+=np.finfo(float).eps*q["momentum_absolute_scale"][0]
-        q["velocity_divergence"]["mean"]+=np.finfo(float).eps*q["velocity_divergence"]["max_abs"]
-        p["errors"]["endpoint"]["fluid"]["current_volume_relative_error"]+=np.finfo(float).eps
+        q["momentum_per_density"][0]+=eps*q["momentum_absolute_scale"][0]
+        q["velocity_divergence"]["mean"]+=eps*q["velocity_divergence"]["max_abs"]
+        p["errors"]["endpoint"]["fluid"]["current_volume_relative_error"]+=eps
         self.assertIsNone(fsi._diagnostic_difference(saved,report,scales))
         # Significant changes, nonfinite diagnostics and structural metadata
         # cannot pass the scale-aware roundoff test.
