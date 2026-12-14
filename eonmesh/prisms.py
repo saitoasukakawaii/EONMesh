@@ -25,6 +25,12 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups):
     expected = np.column_stack((a, b, c, z, a, v, b, z, a, u, v, z)).reshape(-1, 3, 4)
     if not np.array_equal(np.sort(expected, axis=2), np.sort(cells[g], axis=2)):
         raise ValueError("Wedge6 does not reconstruct original three-tet decomposition")
+    from .layer_columns import audit_columns
+
+    # Coordinates are SI here; verify dimensionless growth independently
+    # of the recipe's length unit. Generation checks absolute thickness.
+    audit_columns(points, w, layers=cfg["boundary_layer"]["layers"],
+                  growth=cfg["boundary_layer"].get("growth", 1))
     jac, volumes = _wedge_metrics(points, w)
     keep = np.ones(len(cells), dtype=bool)
     keep[g] = False
