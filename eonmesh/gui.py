@@ -1,6 +1,7 @@
 """Streamlit entry point for the local EONMesh workbench."""
 
 import hashlib
+import json
 from importlib.util import find_spec
 
 import streamlit as st
@@ -109,6 +110,31 @@ with mesh_tab:
     mode = "外表面及界面" if field == "BoundaryID" else ("平面剖切" if exact else "按单元中心筛选")
     st.caption(f"{mode}　·　拖动旋转，滚轮缩放。显示坐标单位为 mm。")
 with report_tab:
+    st.write("四面体角度质量 · 分域与解剖分区")
+    if any(block.type != "tetra" for block in data["mesh"].cells):
+        st.caption("混合网格请使用纯 Tet4 配套包执行 eonmesh angle-check。")
+    else:
+        threshold = st.slider("角度裕量阈值 (°)", 1, 60, 15, key="angle-threshold")
+        if st.button("计算角度质量", key="angle-audit"):
+            from eonmesh.angular_quality import mesh_report
+
+            try:
+                with st.spinner("正在计算四面体二面角…"):
+                    detail = mesh_report(data["mesh"], threshold_deg=float(threshold))
+                st.session_state["angular-details"] = (identity, threshold, detail)
+            except (ValueError, OSError, KeyError) as exc:
+                st.error(str(exc))
+        cached = st.session_state.get("angular-details")
+        if cached is not None and cached[:2] == (identity, threshold):
+            detail = cached[2]
+            total = detail["total"]
+            left, right = st.columns(2)
+            left.metric("最小角度裕量", f"{total['min_margin_deg']:.3f}°")
+            right.metric("低于阈值的四面体", f"{total['below_threshold']:,}")
+            st.json(detail, expanded=1)
+            st.download_button("下载角度质量报告", json.dumps(detail, indent=2, allow_nan=False),
+                               file_name="angular-quality.json", mime="application/json")
+        st.caption("角度裕量为 min(最小二面角, 180° − 最大二面角)，只反映网格几何质量。")
     if data["adapt"]:
         st.write("MMG3D 适配前后")
         st.json(data["adapt"], expanded=2)
