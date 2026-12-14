@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 import numpy as np
 
-from eonmesh.native_state import generation,settings
+from eonmesh.native_state import generation,settings,_check_exterior_faces
 from eonmesh.adaptive_accept import decision
 
 
@@ -21,6 +21,20 @@ class NativeStateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"current pointer"):
                 generation(root)
         with self.assertRaises(ValueError):settings({"scheme":"unknown"})
+
+    def test_source_exterior_triangle_tag_multiset(self):
+        faces=np.array([[0,1,2],[1,2,3],[0,2,4]])
+        tags=np.array([1,2,14])
+        # Local ordering and orientation are immaterial.
+        _check_exterior_faces(faces[::-1,::-1],tags[::-1],faces,tags)
+        invalid=[(faces,np.array([2,1,14])),
+                 (faces[:-1],tags[:-1]),
+                 (np.vstack((faces,faces[0])),np.r_[tags,tags[0]]),
+                 (np.array([[0,1,2],[1,2,3],[0,1,4]]),tags)]
+        for actual,labels in invalid:
+            with self.subTest(faces=actual.tolist(),tags=labels.tolist()):
+                with self.assertRaisesRegex(ValueError,"exterior faces/tags"):
+                    _check_exterior_faces(actual,labels,faces,tags)
 
     def test_fsi_candidate_gates(self):
         def row(total,interface,region1,region2):

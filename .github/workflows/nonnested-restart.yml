@@ -6,6 +6,9 @@ on:
       - 'eonmesh/fsi_reference_projection.py'
       - 'eonmesh/fsi_kinematic_transfer.py'
       - 'eonmesh/restart_bridge.py'
+      - 'eonmesh/native_state.py'
+      - 'eonmesh/packed_state.py'
+      - 'tests/verify_restart_bridge.py'
       - 'tests/test_nonnested_restart.py'
       - 'tests/verify_nonnested_restart.py'
       - '.github/workflows/nonnested-restart.yml'
@@ -45,6 +48,8 @@ jobs:
         run: |
           python -m pip install . scipy h5py
           python -m unittest -v tests.test_nonnested_restart
+          # Smoke-test the exact package entry point before restoring PETSc/building C++.
+          python -m tests.verify_nonnested_restart --help
           test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
           bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$RUNNER_TEMP/eonsim-lock"
       - name: Build pinned solver and validate real nonnested continuation
@@ -68,7 +73,7 @@ jobs:
           cmake --build "$build" --target eonsim --parallel 2
           sha256sum "$build/eonsim" > evidence/eonsim.sha256
           # Use setup-python rather than any interpreter in the PETSc environment.
-          "$pythonLocation/bin/python" tests/verify_nonnested_restart.py "$build/eonsim" "$CONDA_PREFIX/bin/mpiexec" evidence/nonnested | tee evidence/nonnested.log
+          "$pythonLocation/bin/python" -m tests.verify_nonnested_restart "$build/eonsim" "$CONDA_PREFIX/bin/mpiexec" evidence/nonnested | tee evidence/nonnested.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

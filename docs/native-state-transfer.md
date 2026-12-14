@@ -17,10 +17,19 @@ Also supports explicitly selected backward_euler and bdf2 layouts.
 Use matching native partition, not EONMesh rank VTUs. The checkpoint
 current pointer selects one complete generation only. Validate clock
 and per-rank metadata, exact dataset schema and finite data, source
-coordinates, owned cell/region tuples, global node and algebra ownership,
+coordinates, owned cell/region tuples, complete exterior triangle/physical-tag
+multisets, global node and algebra ownership,
 and ghost physical/history values. Record the source native signature
 and reduced size, but do not claim signature/physics or reduced-layout
 consistency has been independently reconstructed.
+
+MESH-55 checks exterior faces in source bundle coordinates for both legacy
+rank files and packed partition input. Reordering face vertices is allowed;
+missing, duplicate, interior-substituted or relabelled physical faces are
+rejected. This does not certify orientation, solver signature, reduced state
+or RCR circuit physics. The existing real v3 checkpoint qualification adds
+a copied-partition negative test which changes only one physical tag; the
+original solver output remains untouched.
 
 The neutral transfer requires an independently checked nested refinement.
 It prolongs physical (10 components), solid_displacement, and the selected
