@@ -14,8 +14,11 @@ FIELDS = frozenset(("feedback_points", "feedback_faces", "feedback_tags",
 def controls(config, ratio):
     """Share the top-level edge-ratio bound and respect both reduction floors."""
     guard = config["feedback_guard"]
-    keys(guard, (), ("shrink_factor", "min_fraction", "max_retries"))
-    policy = feedback_settings({**guard, "max_neighbor_ratio": ratio})
+    keys(guard, (), ("shrink_factor", "min_fraction", "max_retries", "swept_shell_guard"))
+    if type(guard.get("swept_shell_guard", False)) is not bool:
+        raise ValueError("feedback_guard.swept_shell_guard must be boolean")
+    policy = feedback_settings({**{k: v for k, v in guard.items() if k != "swept_shell_guard"},
+                                "max_neighbor_ratio": ratio})
     if "clearance_guard" in config:
         from .layer_clearance import settings
 
@@ -187,4 +190,14 @@ def verify(points, cells, regions, analysis, tags, wedges, groups, config, scale
                   source_core_boundary_verified=True, source_port_tags_verified=True)
     if ray_report is not None:
         report["clearance_guard"] = ray_report
+    if config["feedback_guard"].get("swept_shell_guard", False):
+        from .layer_shell_audit import audit_fill, audit_shells
+
+        fluid_boundary = regions[analysis.owners] == 10
+        fluid_faces = analysis.faces[fluid_boundary]
+        fluid_tags = tags[fluid_boundary]
+        report["swept_shell_audit"] = audit_shells(
+            points, wedges, o[f[t == WALL]], fluid_faces, layers=config["layers"])
+        report["original_fill_audit"] = audit_fill(
+            p*scale, f, t, points, fluid_faces, fluid_tags, analysis.volumes[regions == 10])
     return report
