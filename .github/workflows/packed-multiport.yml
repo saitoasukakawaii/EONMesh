@@ -1,0 +1,111 @@
+name: Packed two-port RCR FSI cross-mesh evidence
+on:
+  pull_request:
+    paths:
+      - 'eonmesh/native_partition.py'
+      - 'eonmesh/native_state.py'
+      - 'eonmesh/packed_state.py'
+      - 'eonmesh/restart_bridge.py'
+      - 'tests/test_multiport_fixture.py'
+      - 'tests/verify_multiport_restart.py'
+      - 'tests/verify_restart_bridge.py'
+      - 'tests/verify_packed_multiport.py'
+      - '.github/workflows/packed-multiport.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: packed-multiport-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  physical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      EONSIM_REF: 34892727d4acf31a1beedc2efb77d50f860ecbe2
+      EONSIM_RCR_REF: 9d3960dcbbed616fc708f361e07a897df8ea6190
+      EONSIM_MERGE_BASE: 56784a78016ecd1b27328501049acc3e2790cb4e
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OMPI_MCA_pml: ob1
+      OMPI_MCA_btl: self,sm,tcp
+      OMPI_MCA_rmaps_base_oversubscribe: '1'
+      PRTE_MCA_rmaps_default_mapping_policy: ':oversubscribe'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Actual MPI native packed preparation and independent CSR oracle
+        shell: bash
+        run: |
+          set -eo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y openmpi-bin python3-mpi4py python3-h5py-mpi python3-meshio python3-numpy python3-scipy
+          # System Open MPI 4 and pinned Open MPI 5 use different BTL names.
+          # Do not inherit the solver environment's shared-memory transport.
+          unset OMPI_MCA_btl OMPI_MCA_pml PRTE_MCA_rmaps_default_mapping_policy
+          export H5PY_ALWAYS_USE_MPI=1 PYTHONPATH="$GITHUB_WORKSPACE"
+          export OMPI_MCA_rmaps_base_oversubscribe=1
+          mkdir -p evidence
+          /usr/bin/python3 -m tests.verify_packed_multiport prepare evidence/packed-multiport | tee evidence/packed-prepare.log
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: saitoasukakawaii/EONSim-new
+          ref: ${{ env.EONSIM_REF }}
+          path: eonsim-core
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assemble exact solver candidates locally (no remote writes)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
+          git -C eonsim-core fetch --no-tags origin "$EONSIM_RCR_REF"
+          test "$(git -C eonsim-core rev-parse FETCH_HEAD)" = "$EONSIM_RCR_REF"
+          test "$(git -C eonsim-core merge-base "$EONSIM_REF" "$EONSIM_RCR_REF")" = "$EONSIM_MERGE_BASE"
+          mkdir -p evidence
+          printf '%s\n' "$EONSIM_REF" "$EONSIM_RCR_REF" "$EONSIM_MERGE_BASE" > evidence/eonsim-input-commits.txt
+          git -C eonsim-core -c user.name='EONMesh CI' -c user.email='eonmesh-ci@example.invalid' merge --no-ff --no-edit "$EONSIM_RCR_REF"
+          test "$(git -C eonsim-core rev-parse HEAD^1)" = "$EONSIM_REF"
+          test "$(git -C eonsim-core rev-parse HEAD^2)" = "$EONSIM_RCR_REF"
+          git -C eonsim-core rev-parse HEAD 'HEAD^{tree}' > evidence/eonsim-combined-identity.txt
+          test -z "$(git -C eonsim-core status --porcelain)"
+      - name: Install EONMesh and restore pinned PETSc environment
+        run: |
+          python -m pip install . scipy h5py
+          python -m tests.verify_packed_multiport --help
+          test "$(git -C eonsim-core rev-parse HEAD^1)" = "$EONSIM_REF"
+          test "$(git -C eonsim-core rev-parse HEAD^2)" = "$EONSIM_RCR_REF"
+          bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$RUNNER_TEMP/eonsim-lock"
+      - name: Build packed reader and compare actual native FSI checkpoint results
+        shell: bash
+        run: |
+          set -eo pipefail
+          state="$RUNNER_TEMP/eonsim-lock"
+          build="$RUNNER_TEMP/eonsim-build"
+          export MAMBA_ROOT_PREFIX="$state/mamba"
+          eval "$("$state/micromamba" shell hook -s bash)"
+          micromamba activate "$state/petsc-3.23.7"
+          export LD_LIBRARY_PATH="$CONDA_PREFIX/lib" LIBRARY_PATH="$CONDA_PREFIX/lib"
+          export PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" PETSC_DIR="$CONDA_PREFIX"
+          export CC="$CONDA_PREFIX/bin/gcc" CXX="$CONDA_PREFIX/bin/g++"
+          unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH PETSC_ARCH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+          mkdir -p evidence
+          git -C eonsim-core rev-parse HEAD > evidence/eonsim-commit.txt
+          cmake -S eonsim-core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DEONSIM_VERIFY_LOCKED_RUNTIME=ON "-DCMAKE_PREFIX_PATH=$CONDA_PREFIX" \
+            "-DMPIEXEC_EXECUTABLE=$CONDA_PREFIX/bin/mpiexec" -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS
+          cmake --build "$build" --target eonsim --parallel 2
+          sha256sum "$build/eonsim" > evidence/eonsim.sha256
+          # Use setup-python rather than any interpreter in the PETSc environment.
+          "$pythonLocation/bin/python" -m tests.verify_packed_multiport solve evidence/packed-multiport --solver "$build/eonsim" --mpiexec "$CONDA_PREFIX/bin/mpiexec" | tee evidence/packed-solve.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: packed-multiport-evidence
+          path: evidence/
+          if-no-files-found: warn

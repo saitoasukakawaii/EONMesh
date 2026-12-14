@@ -58,3 +58,25 @@ circuit tolerance is retained. Only a successful workflow and archived
 numerical evidence qualify this stage; the code or fixture alone is
 not evidence of successful physical continuation. Packed partition
 integration and moving ports remain separate acceptance gates.
+
+## MESH-57C: joint packed partition and two-port FSI qualification
+
+This separate test crosses the previously isolated packed and RCR
+interfaces: real collective native packed preparation, a two-rank
+accepted two-port checkpoint, nested refinement, four-rank packed
+target import, and independent legacy target preparation at the same
+rank count. Both BDF2 and generalized-alpha retain the existing circuit,
+history, conservation and continuation acceptance tolerances. A native
+restart after step four controls packed continuation; both physical
+and global RCR states must agree with the respective controls.
+
+The solver is a CI-local merge of exact candidate commits
+34892727d4acf31a1beedc2efb77d50f860ecbe2 (packed state) and
+9d3960dcbbed616fc708f361e07a897df8ea6190 (RCR transfer), with pinned
+merge base 56784a78016ecd1b27328501049acc3e2790cb4e. CI fails on merge
+conflicts, archives both parents and the combined tree/commit identity,
+and never writes to EONSim-new. Qualification applies to that combined
+candidate only, not to the solver main branch or future merges.
+There is no claim of successful joint physical continuation before
+the numerical evidence passes. Moving ports, adaptive time windows
+and distributed field migration remain outside this gate.
