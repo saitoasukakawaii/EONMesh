@@ -33,8 +33,10 @@ def contact_fixture_check(points, faces, context="surface"):
     # Controlled backend double for deterministic orchestration tests:
     # the first two triangles coincide at the manufactured failed offset.
     a = points[faces]
-    if len(a) >= 2 and np.all(a[0, :, 2] == a[1, :, 2]):
-        raise TriangleContactError(context, 0, 1)
+    if len(a) >= 2:
+        first, second = a[:2]
+        if np.array_equal(first[np.lexsort(first.T)], second[np.lexsort(second.T)]):
+            raise TriangleContactError(context, 0, 1)
 
 
 class CoreFeedbackTests(unittest.TestCase):
