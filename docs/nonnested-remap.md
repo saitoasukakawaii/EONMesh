@@ -150,3 +150,39 @@ a false positive in this sample. This is not full-domain coverage
 qualification or a performance claim. The high existing fallback
 rate motivates an independent separation-filter and performance
 study; no previously verified physical solve was repeated.
+
+## MESH-59C1: exact dyadic separating-axis certificates
+
+Before constructing Fraction halfspaces for the bounded rational
+intersection, represent the original binary64 vertices on a single
+dyadic integer lattice, translated by an exact common origin. Python
+integers avoid fixed-width overflow. Validate both tetrahedra with the
+integer supporting planes, then check the eight oriented face normals
+and at most 36 edge-cross axes. A nonzero axis whose projection
+intervals are disjoint or touch cannot admit positive 3D intersection
+volume. Zero cross products are skipped; there is no numerical
+separation tolerance. Both strict separation and exact boundary
+contact can return zero without triple-plane enumeration. Remaining
+pairs use the unchanged Fraction construction and quadrature weights.
+The ordinary Qhull path, coverage, material, conditioning and moment
+gates are unchanged.
+
+The tests include an overlapping-AABB pair with no supporting-face
+certificate (requires an edge-cross axis), dyadic rescaling and
+translation, operand reversal, exact contact, a tiny positive cap
+and invalid tetrahedra. Three new tests and both MESH-59A3 tests
+passed in isolated copies of the relevant kernels.
+
+Replay of the same 192 sampled current-geometry AABB candidates from
+the MESH-59A3 diagnostic (seed 5903, pinned source artifact 16716964797,
+SHA-256 b568d609d60839b56309a8107aa0558fc15fdab6ae74f2e043996f82497aad94)
+compared the preceding exact fallback against the new exact fallback
+on every pair. All zero/positive classifications, vertices, faces,
+piece weights and volumes were identical. Triple-plane enumeration
+calls fell from 19 to 18 (endpoint, 18 positive) and from 13 to 12
+(previous history, 12 positive). On the local NumPy 2.3.5 /
+SciPy 1.17.0 isolated process, median of three runs was 266.68 to
+239.87 ms and 205.67 to 171.47 ms respectively. These small-sample
+timings isolate the exact intersection routine, not AABB search,
+full-domain transfer, or a production performance guarantee. No
+previously validated physical case was rerun.
