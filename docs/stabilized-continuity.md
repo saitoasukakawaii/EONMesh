@@ -75,3 +75,26 @@ including convection disabled. They compare sparse block products
 to the matrix-free action, exercise pressure-gauge and rigid
 translation invariance, and test endpoint derivative chains.
 No previously validated physical solver case is repeated.
+
+### Archived tangent qualification
+
+The archive gate now also tests the five independent directions and
+the coupled endpoint direction on every accepted generation of the
+same SHA-256-pinned source ZIP (216 fluid cells, 68 pressure rows).
+Each direction uses a deterministic seeded perturbation and two centered
+finite-difference step lengths, 1e-4 and 5e-5. The coupled perturbation
+recomputes the perturbed BE/BDF2 rates from the original unchanged
+histories, independently of the analytic rate coefficient
+1/dt (BE) or 1/dt + 1/(dt + previous_dt) (BDF2).
+The four sparse partials are compared against matrix-free actions using
+absolute-row-sum error bounds; the pressure gauge is checked separately.
+The finite-difference bound combines a 2e-6 relative term and a
+roundoff allowance derived from the split residual magnitude.
+
+    python -m tests.verify_stabilized_continuity_archive accepted.zip report.json --jacobian
+
+The report records direction seeds, action magnitudes, both observed
+finite-difference errors and bounds, sparse errors and gauge errors.
+The check is source-only, uncondensed, fixed tau and does not establish
+a target transfer, constrained physical Jacobian, dynamic stabilization
+or strict-current FSI continuation. No physical solve is performed.
