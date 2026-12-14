@@ -96,3 +96,45 @@ class SurfaceLayerTests(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, "thickness differs"):
                 check(out)
+
+
+    @unittest.skipUnless(find_spec("tetgen") and find_spec("igl"),
+                         "requires TetGen and CGAL")
+    def test_real_clearance_guard_reduction_and_readback(self):
+        from eonmesh.bundle import _hash
+
+        cfg = load_json(EXAMPLES / "surface-fsi.json")
+        g = cfg["geometry"]
+        g["path"] = str(EXAMPLES / "lumen.obj")
+        g["boundary_layer"] = {
+            "thickness": .2, "layers": 2, "growth": 1.2,
+            "clearance_guard": {"fraction": .035, "min_fraction": .5},
+            "max_neighbor_ratio": 1.5,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            recipe = root / "recipe.json"
+            recipe.write_text(json.dumps(cfg))
+            out = root / "mesh"
+            self.assertEqual(build(recipe, out), check(out))
+            report = load_json(out / "prisms.json")
+            receipt = report["prescribed_layer_thickness"]
+            cap = receipt["clearance_guard"]
+            self.assertTrue(receipt["effective_thickness_verified"])
+            self.assertTrue(receipt["automatic_thickness_reduction"])
+            self.assertGreater(cap["reduced_nodes"], 0)
+            self.assertLess(cap["max_effective_recipe_units"], .2)
+            self.assertGreaterEqual(cap["min_retained_fraction"], .5-1e-12)
+            self.assertGreater(report["min_wedge_jacobian_m3"], 0.)
+            # Geometry is unchanged but a different reduction policy must
+            # not pass the independently reconstructed column thickness.
+            stored = out / "recipe.json"
+            altered = load_json(stored)
+            altered["geometry"]["boundary_layer"]["clearance_guard"]["fraction"] = .04
+            stored.write_text(json.dumps(altered))
+            manifest_path = out / "manifest.json"
+            manifest = load_json(manifest_path)
+            manifest["sha256"]["recipe.json"] = _hash(stored)
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "thickness differs"):
+                check(out)
