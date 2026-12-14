@@ -1,0 +1,131 @@
+"""Independent swept-layer shell incidence, contact and original fill checks."""
+import numpy as np
+
+from .collision import check_intersections
+from .layer_columns import reconstruct_columns
+
+
+def _triangles(value, n, name):
+    a = np.asarray(value)
+    if (a.ndim != 2 or a.shape[1] != 3 or not len(a)
+            or a.dtype.kind not in "iu" or a.min() < 0 or a.max() >= n
+            or np.any(np.diff(np.sort(a, axis=1), axis=1) == 0)):
+        raise ValueError("invalid "+name+" triangle identities")
+    return a.astype(np.intp, copy=False)
+
+
+def _canonical(a):
+    a = np.sort(a, axis=1)
+    return a[np.lexsort(a.T[::-1])]
+
+
+def audit_shells(points, wedges, wall, fluid_faces, *, layers):
+    """Reconstruct actual wedge shell faces and check the same combined
+    triangle complex used by the generation-stage CGAL contact gate.
+
+    The exterior of the fluid (including its FSI wall) is provided once.
+    Column order and point IDs may differ from the original mesher.
+    This certifies the discrete shell contact gate, not all possible
+    intersections of curved/swept volumes.
+    """
+    p = np.asarray(points)
+    if (p.ndim != 2 or p.shape[1] != 3 or p.dtype.kind not in "iuf"
+            or not np.isfinite(p).all()):
+        raise ValueError("invalid swept shell coordinates")
+    w = np.asarray(wedges)
+    col = reconstruct_columns(w, len(p), layers)
+    wall = _triangles(wall, len(p), "outer wall")
+    boundary = _triangles(fluid_faces, len(p), "fluid boundary")
+    if (not np.array_equal(np.sort(col[:, 0]), np.unique(wall))
+            or len(np.unique(np.sort(wall, axis=1), axis=0)) != len(wall)
+            or len(np.unique(np.sort(boundary, axis=1), axis=0)) != len(boundary)):
+        raise ValueError("swept shell outer wall identities differ")
+    # Every wall triangle is an actual fluid boundary triangle.
+    if not {tuple(row) for row in np.sort(wall, axis=1)} <= {
+            tuple(row) for row in np.sort(boundary, axis=1)}:
+        raise ValueError("swept shell wall absent from fluid boundary")
+    if len(w) != len(wall)*layers:
+        raise ValueError("swept shell wedge count differs")
+    if len(wall)*(layers+1)+len(boundary) > 2000000:
+        raise ValueError("reference swept shell audit work budget exceeded")
+    index = np.full(len(p), -1, dtype=np.intp)
+    index[col[:, 0]] = np.arange(len(col))
+    local = index[wall]
+    # Each wedge must span two consecutive whole-column levels. Compare
+    # BOTH actual triangle sets at each level, not an imagined shell
+    # obtained solely from column endpoints.
+    level = np.full(len(p), -1, dtype=np.intp)
+    level[col] = np.arange(layers+1)
+    lo, hi = level[w[:, :3]], level[w[:, 3:]]
+    if (np.any(lo < 1) or np.any(lo != lo[:, :1])
+            or np.any(hi != lo[:, :1]-1)):
+        raise ValueError("wedge spans inconsistent swept shell levels")
+    shells = []
+    for k in range(1, layers+1):
+        lower = col[local, k]
+        upper = col[local, k-1]
+        group = w[lo[:, 0] == k]
+        if (len(group) != len(wall)
+                or not np.array_equal(_canonical(group[:, :3]), _canonical(lower))
+                or not np.array_equal(_canonical(group[:, 3:]), _canonical(upper))):
+            raise ValueError("wedge triangle incidence differs from swept shell")
+        shells.append(lower)
+    combined = np.vstack((*shells, boundary))
+    check_intersections(p, combined, context="feedback swept layer shells")
+    return dict(layer_shells=layers, shell_triangles=int(len(wall)*layers),
+                fluid_boundary_triangles=int(len(boundary)),
+                checked_triangles=int(len(combined)),
+                actual_wedge_faces_verified=True, discrete_shell_contact_checked=True,
+                global_volume_intersection_certificate=False)
+
+
+def audit_fill(source_points, source_faces, source_tags, points, fluid_faces, fluid_tags,
+               fluid_volumes):
+    """Independently reconstruct the original tagged area and lumen volume.
+
+    Both point arrays are SI. The positive fluid Tet4 volumes are already
+    measured by the companion mesh analysis; the source volume is derived
+    from its original oriented triangles. All relative comparisons use a
+    single local coordinate scale, not a geometry-dependent absolute floor.
+    """
+    p, q = np.asarray(source_points, dtype=float), np.asarray(points, dtype=float)
+    f = _triangles(source_faces, len(p), "source")
+    g = _triangles(fluid_faces, len(q), "fluid boundary")
+    t, u = np.asarray(source_tags), np.asarray(fluid_tags)
+    v = np.asarray(fluid_volumes)
+    if (p.ndim != 2 or p.shape[1] != 3 or q.ndim != 2 or q.shape[1] != 3
+            or not np.isfinite(p).all() or not np.isfinite(q).all()
+            or t.shape != (len(f),) or u.shape != (len(g),)
+            or t.dtype.kind not in "iu" or u.dtype.kind not in "iu"
+            or np.any(t <= 0) or np.any(u <= 0)
+            or set(t) != set(u) or v.ndim != 1 or not len(v)
+            or v.dtype.kind not in "iuf" or not np.isfinite(v).all() or np.any(v <= 0)):
+        raise ValueError("invalid source fill geometry or physical tags")
+    origin = p[0]
+    x = p-origin
+    scale = float(np.max(np.abs(x)))
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("invalid source fill scale")
+    x /= scale
+    y = (q-origin)/scale
+    a, b, c = x[f].transpose(1, 0, 2)
+    expected = float(np.einsum("ij,ij->", a, np.cross(b, c))/6)
+    measured = float(np.sum(v/scale/scale/scale))
+    if (not np.isfinite([expected, measured]).all() or expected <= 0
+            or not np.isclose(measured, expected, rtol=1e-6, atol=0)):
+        raise ValueError("feedback fluid tetrahedra do not fill the original lumen volume")
+    def area(z, tri):
+        a, b, c = z[tri].transpose(1, 0, 2)
+        return .5*np.linalg.norm(np.cross(b-a, c-a), axis=1)
+    source_area, actual_area = area(x, f), area(y, g)
+    errors = {}
+    for tag in sorted(set(map(int, t))):
+        prior = float(source_area[t == tag].sum())
+        after = float(actual_area[u == tag].sum())
+        if (not np.isfinite([prior, after]).all() or prior <= 0
+                or not np.isclose(after, prior, rtol=1e-6, atol=0)):
+            raise ValueError("feedback tagged boundary area differs from original lumen")
+        errors[str(tag)] = after/prior-1.
+    return dict(relative_fluid_volume_error=measured/expected-1.,
+                relative_tagged_area_errors=errors, relative_tolerance=1e-6,
+                original_fill_verified=True)
