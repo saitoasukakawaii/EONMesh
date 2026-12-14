@@ -34,11 +34,18 @@ must be valid. The current fluid and reference solid velocity
 integrals (momentum per unit density), kinetic energy per unit
 density, and their changes are reported separately. An optional
 momentum_relative_tolerance gate rejects excessive differences
-using absolute contribution scale. Default settings:
+using absolute contribution scale. The exact piecewise-P1 velocity
+divergence is also reconstructed in the deformed fluid coordinates:
+for each Tet4, solve the edge-row system for the velocity gradient and
+report the volume-weighted mean, RMS, and maximum absolute divergence
+in inverse time units. Endpoint and BDF2 previous states are audited
+separately. An optional positive fluid_divergence_rms_limit rejects a
+target state exceeding that absolute RMS threshold; it does not
+modify the projection or impose a divergence constraint. Default settings:
 
     {"coverage_tolerance": 2e-9, "max_pairs": 1000000,
      "current_volume_tolerance": 1e-8,
-     "momentum_relative_tolerance": null}
+     "momentum_relative_tolerance": null, "fluid_divergence_rms_limit": null}
 
 Output uses the neutral archive/receipt names accepted by the
 solver-mediated restart bridge, plus cross-mass.npz. The bridge

@@ -79,6 +79,29 @@ class FsiReferenceProjection(unittest.TestCase):
                     _,_,recomputed=fsi.project_fields(old,new,source,scheme,saved=result,evidence=evidence)
                 self.assertTrue(bundle._consistent(recomputed,report))
 
+    def test_current_geometry_divergence_and_gate(self):
+        old,new=fixture(),fixture(True)
+        source=fields(old,"bdf2")
+        target,evidence,report=fsi.project_fields(old,new,source,"bdf2",
+            {"fluid_divergence_rms_limit":.1})
+        # Independent affine oracle: x_current=(1+.002)x_ref, and
+        # tr(du/dx_ref)=.02+.03+.04. Previous BDF2 data are scaled by .9.
+        for name,factor in (("endpoint",1.),("previous",.9)):
+            expected=factor*.09/(1+factor*.002)
+            for side in ("before","after"):
+                q=report["physical_integrals"][side][name]["fluid"]["velocity_divergence"]
+                for key in ("mean","rms","max_abs"):
+                    self.assertAlmostEqual(q[key],expected,places=10)
+        with patch.object(fsi.p1_projection,"project",side_effect=AssertionError("offline must not solve")):
+            _,_,verified=fsi.project_fields(old,new,source,"bdf2",
+                {"fluid_divergence_rms_limit":.1},saved=target,evidence=evidence)
+        self.assertTrue(bundle._consistent(verified,report))
+        with self.assertRaisesRegex(ValueError,"divergence exceeds"):
+            fsi.project_fields(old,new,source,"bdf2",{"fluid_divergence_rms_limit":.08})
+        for value in (0,-1,float("nan"),True):
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                fsi.settings({"fluid_divergence_rms_limit":value})
+
     def test_nonaffine_conservation_and_rejection(self):
         old,new=fixture(),fixture(True)
         source=fields(old,"backward_euler")

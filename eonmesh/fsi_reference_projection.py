@@ -19,15 +19,18 @@ from .partition import _load
 
 def settings(cfg):
     keys(cfg,(),("coverage_tolerance","max_pairs","current_volume_tolerance",
-                "momentum_relative_tolerance"))
+                "momentum_relative_tolerance","fluid_divergence_rms_limit"))
     p={"coverage_tolerance":p1_projection._tolerance(cfg.get("coverage_tolerance",2e-9)),
        "max_pairs":cfg.get("max_pairs",1000000),
        "current_volume_tolerance":number(cfg.get("current_volume_tolerance",1e-8),
                                          "current_volume_tolerance"),
-       "momentum_relative_tolerance":None}
+       "momentum_relative_tolerance":None,"fluid_divergence_rms_limit":None}
     if cfg.get("momentum_relative_tolerance") is not None:
         p["momentum_relative_tolerance"]=number(cfg["momentum_relative_tolerance"],
                                                 "momentum_relative_tolerance")
+    if cfg.get("fluid_divergence_rms_limit") is not None:
+        p["fluid_divergence_rms_limit"]=number(cfg["fluid_divergence_rms_limit"],
+                                              "fluid_divergence_rms_limit")
     if (type(p["max_pairs"]) is not int or not 1<=p["max_pairs"]<=100000000
             or p["current_volume_tolerance"]>1e-6
             or (p["momentum_relative_tolerance"] is not None
@@ -126,6 +129,33 @@ def _validated_fields(data,fields,scheme,tolerance):
     return result
 
 
+def _fluid_divergence(points,cells,velocity,volumes):
+    """Exact cellwise P1 divergence in current coordinates, not reference ones."""
+    # Solve edge-row systems for the spatial gradient; the trace is div(u).
+    # Limit temporary matrices independently of the mesh size.
+    total=float(volumes.sum())
+    mean=0.;mean_square=0.;maximum=0.
+    for start in range(0,len(cells),65536):
+        stop=min(start+65536,len(cells))
+        x=points[cells[start:stop]]
+        u=velocity[cells[start:stop]]
+        try:
+            gradient=np.linalg.solve(x[:,1:]-x[:,:1],u[:,1:]-u[:,:1])
+        except np.linalg.LinAlgError as exc:
+            raise ValueError("singular current fluid gradient geometry") from exc
+        div=np.trace(gradient,axis1=1,axis2=2)
+        if not np.isfinite(div).all():
+            raise ValueError("nonfinite current fluid divergence")
+        weight=volumes[start:stop]/total
+        mean+=float(weight@div)
+        mean_square+=float(weight@(div*div))
+        maximum=max(maximum,float(np.max(np.abs(div))))
+    rms=float(np.sqrt(mean_square))
+    if not np.isfinite([mean,rms,maximum]).all():
+        raise ValueError("nonfinite current fluid divergence diagnostic")
+    return {"mean":mean,"rms":rms,"max_abs":maximum}
+
+
 def _physical(data,fields,scheme):
     domains=_domains(data);result={}
     pairs=[("endpoint","physical","solid_displacement")]
@@ -155,6 +185,9 @@ def _physical(data,fields,scheme):
                            "kinetic_energy_per_density":kinetic}
             if any(not np.isfinite(np.asarray(x)).all() for x in state[domain].values()):
                 raise ValueError("nonfinite FSI physical integral diagnostic")
+            if domain=="fluid":
+                state[domain]["velocity_divergence"]=_fluid_divergence(
+                    d.points+displacement,d.cells,velocity,after)
         result[name]=state
     return result
 
@@ -178,8 +211,15 @@ def _physical_gate(before,after,p):
             errors[name][domain]={"current_volume_relative_error":float(dv),
                 "momentum_absolute_scale_relative_error":float(relative.max()),
                 "kinetic_energy_per_density_change":z["kinetic_energy_per_density"]-q["kinetic_energy_per_density"]}
+            if domain=="fluid":
+                old_rms=q["velocity_divergence"]["rms"]
+                new_rms=z["velocity_divergence"]["rms"]
+                limit=p["fluid_divergence_rms_limit"]
+                if limit is not None and new_rms>limit:
+                    raise ValueError("nonnested FSI current fluid divergence exceeds configured RMS gate")
+                errors[name][domain]["velocity_divergence_rms_change"]=new_rms-old_rms
     return {"before":before,"after":after,"errors":errors,
-            "scope":"current fluid/reference solid integrals per unit density; no discrete energy or divergence guarantee"}
+            "scope":"current fluid/reference solid integrals per unit density; exact cellwise current P1 divergence diagnostics, no discrete incompressibility or energy guarantee"}
 
 
 def project_fields(old,new,fields,scheme,cfg=None,*,state_tolerance=1e-10,saved=None,evidence=None):
