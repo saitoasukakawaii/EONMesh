@@ -5,6 +5,7 @@ the input floats. Normalized vertices are rounded to binary64 for
 quadrature, so downstream moment and coverage checks remain necessary.
 """
 from fractions import Fraction
+from functools import lru_cache
 from itertools import combinations
 
 import numpy as np
@@ -41,32 +42,58 @@ def _halfspaces(t):
 _EDGES = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
 
 
+@lru_cache(maxsize=512)
+def _prepare_tet(key):
+    """Immutable per-cell geometry on its own exact dyadic lattice."""
+    ratios = [v.as_integer_ratio() for v in key]
+    powers = [d.bit_length()-1 for _, d in ratios]
+    shift = max(powers)
+    values = [n << (shift-k) for (n, _), k in zip(ratios, powers)]
+    anchor = tuple(values[:3])
+    vertices = tuple(tuple(values[i+j]-anchor[j] for j in range(3))
+                     for i in range(0, 12, 3))
+    planes = tuple(_halfspaces(vertices))
+    edges = tuple(_sub(vertices[j], vertices[i]) for i, j in _EDGES)
+    return shift, anchor, vertices, planes, edges
+
+
+def _prepared(t):
+    # Exact binary64 coordinate values, not cell indices or mutable arrays.
+    a = np.asarray(t, dtype=float)
+    if a.shape != (4, 3) or not np.isfinite(a).all():
+        raise ValueError("expected finite tetrahedron of shape (4,3)")
+    return _prepare_tet(tuple(map(float, a.ravel())))
+
+
+def _pair_lattice(left, right):
+    a, b = _prepared(left), _prepared(right)
+    shift = max(a[0], b[0])
+    anchor = tuple(v << (shift-a[0]) for v in a[1])
+
+    def lift(tet):
+        k, o, vertices, planes, edges = tet
+        factor = 1 << (shift-k)
+        offset = _sub(tuple(v*factor for v in o), anchor)
+        v = tuple(tuple(c*factor+d for c, d in zip(p, offset)) for p in vertices)
+        # If q=factor*p+offset, n.q <= factor*d+n.offset.
+        # Keep the normal and edge directions unscaled: positive scalar
+        # multiples do not change exact separation or the face hull order.
+        h = tuple((n, d*factor+_dot(n, offset)) for n, d in planes)
+        return v, h, edges
+
+    return lift(a), lift(b), anchor, shift
+
+
 def _integer_vertices(left, right):
     """Represent all binary64 coordinates on one exact dyadic lattice."""
-    ratios = [float(v).as_integer_ratio() for t in (left, right) for p in t for v in p]
-    powers = [d.bit_length() - 1 for _, d in ratios]
-    shift = max(powers)
-    values = [n << (shift - k) for (n, _), k in zip(ratios, powers)]
-    # Translate exactly to reduce integer sizes and projection magnitudes.
-    origin = values[:3]
-    vertices = [tuple(values[i+j]-origin[j] for j in range(3)) for i in range(0, 24, 3)]
-    return vertices[:4], vertices[4:]
+    a, b, _, _ = _pair_lattice(left, right)
+    return a[0], b[0]
 
 
-def _separated_integer(left, right):
-    """Certify no positive volume using exact face and edge-cross axes.
-
-    A nonzero axis with disjoint or just-touching projection intervals
-    excludes positive 3D volume, including exact contact. Zero axes are
-    skipped. Never infer separation from a floating-point tolerance.
-    """
-    a, b = _integer_vertices(left, right)
-    pa, pb = _halfspaces(a), _halfspaces(b)
+def _separated_axes(a, b, pa, pb, ea, eb):
     if (any(all(_dot(n, p) >= d for p in b) for n, d in pa)
             or any(all(_dot(n, p) >= d for p in a) for n, d in pb)):
         return True
-    ea = [_sub(a[j], a[i]) for i, j in _EDGES]
-    eb = [_sub(b[j], b[i]) for i, j in _EDGES]
     for u in ea:
         for v in eb:
             n = _cross(u, v)
@@ -77,6 +104,12 @@ def _separated_integer(left, right):
             if max(ap) <= min(bp) or max(bp) <= min(ap):
                 return True
     return False
+
+
+def _separated_integer(left, right):
+    """Certify no positive volume with exact face and edge-cross axes."""
+    (a, pa, ea), (b, pb, eb), _, _ = _pair_lattice(left, right)
+    return _separated_axes(a, b, pa, pb, ea, eb)
 
 
 def _face_hull(vertices, ids, normal):
@@ -109,30 +142,42 @@ def intersection(left, right, origin, scale):
     At most 56 triple-plane solves and eight planar face hulls; no Qhull,
     random perturbation, tolerance relaxation or unconstrained iteration.
     """
-    if _separated_integer(left, right):
+    (a, pa, ea), (b, pb, eb), anchor, shift = _pair_lattice(left, right)
+    if _separated_axes(a, b, pa, pb, ea, eb):
         return None
-
-    def exact(t):
-        return [tuple(Fraction(float(v)) for v in row) for row in t]
-
-    planes = _halfspaces(exact(left)) + _halfspaces(exact(right))
-    points = set()
+    planes = pa + pb
+    # Homogeneous integer Cramer numerators. Reject infeasible triples
+    # before constructing any Fractions, and retain their exact active
+    # supporting-plane masks instead of re-testing rational vertices.
+    points = {}
     for (a, da), (b, db), (c, dc) in combinations(planes, 3):
         bc, ca, ab = _cross(b, c), _cross(c, a), _cross(a, b)
         det = _dot(a, bc)
         if not det:
             continue
-        p = tuple((da*x+db*y+dc*z)/det for x, y, z in zip(bc, ca, ab))
-        if all(_dot(n, p) <= d for n, d in planes):
-            points.add(p)
+        nums = tuple(da*x+db*y+dc*z for x, y, z in zip(bc, ca, ab))
+        if det < 0:
+            det, nums = -det, tuple(-v for v in nums)
+        mask = 0
+        for i, (n, d) in enumerate(planes):
+            side = _dot(n, nums)-d*det
+            if side > 0:
+                break
+            if side == 0:
+                mask |= 1 << i
+        else:
+            # Convert accepted vertices back to the original physical
+            # coordinates exactly. Common lattice origin is an integer.
+            p = tuple(Fraction(v+o*det, det << shift) for v, o in zip(nums, anchor))
+            points[p] = points.get(p, 0) | mask
     if len(points) < 4:
         return None
     vertices = sorted(points)
     # A planar intersection may have >=4 vertices; its volume is zero.
     center = tuple(sum(p[k] for p in vertices)/len(vertices) for k in range(3))
     faces, seen = [], set()
-    for n, d in planes:
-        ids = [i for i, p in enumerate(vertices) if _dot(n, p) == d]
+    for k, (n, _) in enumerate(planes):
+        ids = [i for i, p in enumerate(vertices) if points[p] & (1 << k)]
         if len(ids) < 3:
             continue
         hull = _face_hull(vertices, ids, n)
