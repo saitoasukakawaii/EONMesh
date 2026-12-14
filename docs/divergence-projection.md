@@ -27,7 +27,7 @@ current volume. Prescribed values are eliminated; the free velocity mass
 is factored and a rank-revealing dense Schur system solves the remaining
 constraints. Rank deficiency is allowed, infeasibility is not. Every
 original constraint and every free KKT row is checked after rescaling.
-No constraint is silently softened. Physical mass and each momentum
+No constraint is silently softened. Constraint row scaling only downscales large free rows; it never amplifies cancellation-level weak pressure rows into spurious constraints. Physical mass and each momentum
 component are checked using current volumes and constant density; energy
 change and actual cell divergence are diagnostic.
 

@@ -43,6 +43,23 @@ class DivergenceProjectionTests(unittest.TestCase):
                         verified = dp.verify(*args, v, out, lam, cfg)
                 self.assertLess(verified["normalized_free_row_kkt_error"], 1e-9)
 
+    def test_weak_interior_hat_cancellation_is_not_amplified(self):
+        args = fixture()
+        source = solenoidal(args[1])
+        system = dp._prepare((*args, source), {"divergence_mode": "weak_p1"})
+        # For an interior hat, integral(phi * grad(phi)) vanishes.
+        # The free block of its weak pressure row is therefore zero
+        # in exact arithmetic, even on a distorted current mesh.
+        row = system["D"][3 + 4, system["free"]].toarray()
+        self.assertLess(np.linalg.norm(row), 1e-12)
+        for factor in (1e-7, 1., 1e7):
+            with self.subTest(factor=factor):
+                result, lam, report = dp.project(*args, factor * source)
+                np.testing.assert_allclose(result, factor * solenoidal(args[4]),
+                                           rtol=1e-9, atol=1e-11 * factor)
+                self.assertLess(report["normalized_divergence_constraint_error"], 1e-9)
+                dp.verify(*args, factor * source, result, lam)
+
     def test_infeasible_boundary_flux_and_momentum(self):
         args = fixture()
         # Nonzero net flux is impossible with a fixed exterior trace,
