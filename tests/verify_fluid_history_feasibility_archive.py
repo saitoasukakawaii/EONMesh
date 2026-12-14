@@ -20,7 +20,7 @@ def peak(a):
     return float(np.max(np.abs(a)))
 
 
-def audit(root):
+def audit(root, *, rank_audit=False):
     hist,base,candidate,operator=joint.audit(root,dual=True)
     if not all(base.get(k) for k in ('three_layer_reference_momentum_verified',
                                      'three_layer_current_momentum_verified','target_pressure_verified')):
@@ -91,17 +91,49 @@ def audit(root):
                   shared_fluid_contribution_max_abs=peak(m[rows['shared_master']]),
                   shared_total_residual_audited=False,physical_case_rerun=False,
                   strict_current_continuation_verified=False)
+    if rank_audit:
+        from eonmesh.fluid_history_rank import diagnose_history
+        rank=diagnose_history(domain.points,domain.cells,layers,solved,
+                    domain.faces,domain.tags,loads,cap,dt[2],dt[1],**controls)
+        H=rank['history_rate_map']
+        if (H['variables'],H['rank'],H['invisible_directions'])!=(96,51,45):
+            raise ValueError('pinned historical rate rank differs')
+        if H['rank_sweep']!=[51]*4 or H['reconstruction_error']>1e-10:
+            raise ValueError('historical rate rank stability failed')
+        if (H['solution_invisible_coordinate_l2']>1e-10
+                or max(rank['solution_coordinate_reconstruction_errors'])>1e-12
+                or abs(rank['solution_normalized_correction_l2']-
+                       report['iterations'][-1]['correction_l2'])>1e-10):
+            raise ValueError('stored correction coordinate audit failed')
+        for case in rank['cases'].values():
+            f,c,e=(case[k] for k in ('full','compressed','endpoint_only'))
+            if ((f['rows'],f['variables'],f['rank'])!=(149,212,148)
+                    or (c['rows'],c['variables'],c['rank'])!=(149,167,148)
+                    or (e['rows'],e['variables'],e['rank'])!=(149,116,116)
+                    or f['rank_sweep']!=[148]*4 or c['rank_sweep']!=[148]*4):
+                raise ValueError('pinned fluid tangent rank differs')
+            if (case['constant_test_left_action_relative']>1e-12
+                    or case['historical_null_action_relative']>1e-12
+                    or case['compressed_gram_relative_error']>1e-12
+                    or case['lifted_step_difference_l2']>1e-10):
+                raise ValueError('history compression equivalence failed')
+        b=rank['cases']['baseline']
+        if (b['endpoint_only']['unresolved_l2']<=.1*b['full']['residual_l2']
+                or b['full']['unresolved_l2']>1e-10):
+            raise ValueError('pinned local endpoint-only obstruction differs')
+        report['rank_diagnostic']=rank
     return hist,base,report,out,operator
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('archive',type=Path);p.add_argument('out',type=Path);a=p.parse_args()
+    p.add_argument('archive',type=Path);p.add_argument('out',type=Path)
+    p.add_argument('--rank-audit',action='store_true');a=p.parse_args()
     if history.digest(a.archive)!=ARCHIVE_SHA256:raise ValueError('pinned source archive differs')
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         with zipfile.ZipFile(a.archive) as z:z.extractall(root)
-        hist,base,report,out,operator=audit(root)
+        hist,base,report,out,operator=audit(root,rank_audit=a.rank_audit)
     a.out.mkdir(parents=True,exist_ok=False)
     np.savez_compressed(a.out/'fluid-feasible-history.npz',**out)
     np.savez_compressed(a.out/'older-cross-mass.npz',**operator)

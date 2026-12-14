@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'eonmesh/fluid_history_feasibility.py'
+      - 'eonmesh/fluid_history_rank.py'
+      - 'tests/test_fluid_history_rank.py'
       - 'eonmesh/fluid_momentum_jacobian.py'
       - 'eonmesh/reduced_pressure_audit.py'
       - 'eonmesh/target_history_projection.py'
@@ -37,7 +39,7 @@ jobs:
           python-version: '3.12'
       - run: |
           python -m pip install . scipy h5py
-          python -m unittest -v tests.test_fluid_history_feasibility
+          python -m unittest -v tests.test_fluid_history_feasibility tests.test_fluid_history_rank
       - name: Retrieve original accepted BDF2 evidence
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,8 +47,8 @@ jobs:
           set -euo pipefail
           gh api repos/saitoasukakawaii/EONMesh/actions/artifacts/16716964797/zip > "$RUNNER_TEMP/accepted.zip"
           echo 'b568d609d60839b56309a8107aa0558fc15fdab6ae74f2e043996f82497aad94  '"$RUNNER_TEMP/accepted.zip" | sha256sum -c -
-      - name: Verify bounded nonlinear feasibility and independent quadrature
-        run: python -m tests.verify_fluid_history_feasibility_archive "$RUNNER_TEMP/accepted.zip" evidence/fluid-feasibility
+      - name: Verify bounded nonlinear feasibility, independent quadrature and history rank
+        run: python -m tests.verify_fluid_history_feasibility_archive "$RUNNER_TEMP/accepted.zip" evidence/fluid-feasibility --rank-audit
       - uses: actions/upload-artifact@v4
         if: always()
         with:
