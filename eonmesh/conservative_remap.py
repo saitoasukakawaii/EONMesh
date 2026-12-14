@@ -52,6 +52,18 @@ def _intersection_geometry(left, right, *, with_piece_weights=False):
         raise ValueError("invalid intersection scale")
     a=(x-lo)/scale
     b=(y-lo)/scale
+    def rational():
+        # Use the original binary64 coordinates, not rounded candidates.
+        from .exact_overlap import intersection
+        exact=intersection(x,y,lo,scale)
+        if exact is None:
+            return None
+        vertices,faces,weights,volume=exact
+        if not np.isclose(weights.sum(),volume,rtol=2e-10,atol=0):
+            raise ValueError("exact intersection piece volume differs")
+        result=(a,b,vertices,faces,scale,volume)
+        return (*result,weights) if with_piece_weights else result
+
     pa,qa=_planes(a)
     pb,qb=_planes(b)
     planes=np.vstack((pa,pb))
@@ -77,20 +89,22 @@ def _intersection_geometry(left, right, *, with_piece_weights=False):
     try:
         hull=ConvexHull(vertices)
     except QhullError:
-        # Rebuild from the original binary64 tetrahedra, not from the
-        # potentially inconsistent rounded plane-intersection candidates.
-        from .exact_overlap import intersection
-        exact=intersection(x,y,lo,scale)
-        if exact is None:
-            return None
-        vertices,faces,weights,volume=exact
-        if not np.isclose(weights.sum(),volume,rtol=2e-10,atol=0):
-            raise ValueError("exact intersection piece volume differs")
-        result=(a,b,vertices,faces,scale,volume)
-        return (*result,weights) if with_piece_weights else result
+        return rational()
     volume=float(hull.volume*scale**3)
     if not np.isfinite(volume) or volume<=0:
-        raise ValueError("unrepresentable tetrahedron intersection volume")
+        return rational()
+    # Qhull can return normally on an almost coplanar candidate while its
+    # hull measure disagrees with the explicit tetrahedral subdivision.
+    # Detect that inconsistency at the shared geometry layer, before P0
+    # and P1 consumers could select different volume measures.
+    center=vertices.mean(axis=0)
+    pieces=np.concatenate((np.broadcast_to(center,(len(hull.simplices),1,3)),
+                           vertices[hull.simplices]),axis=1)
+    weights=np.abs(np.linalg.det(pieces[:,1:]-pieces[:,:1]))*scale**3/6
+    # Keep the existing 2e-10 subdivision gate; retry, never relax it.
+    if (not np.isfinite(weights).all()
+            or not np.isclose(weights.sum(),volume,rtol=2e-10,atol=0)):
+        return rational()
     result=(a,b,vertices,hull.simplices,scale,volume)
     return (*result,None) if with_piece_weights else result
 
