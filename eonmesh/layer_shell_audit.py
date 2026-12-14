@@ -61,13 +61,17 @@ def audit_shells(points, wedges, wall, fluid_faces, *, layers):
     if (np.any(lo < 1) or np.any(lo != lo[:, :1])
             or np.any(hi != lo[:, :1]-1)):
         raise ValueError("wedge spans inconsistent swept shell levels")
+    counts = np.bincount(lo[:, 0], minlength=layers+1)
+    if not np.all(counts[1:] == len(wall)):
+        raise ValueError("wedge triangle incidence differs from swept shell")
+    # Group once rather than scan every wedge again at each layer.
+    order = np.argsort(lo[:, 0], kind="stable")
     shells = []
     for k in range(1, layers+1):
         lower = col[local, k]
         upper = col[local, k-1]
-        group = w[lo[:, 0] == k]
-        if (len(group) != len(wall)
-                or not np.array_equal(_canonical(group[:, :3]), _canonical(lower))
+        group = w[order[(k-1)*len(wall):k*len(wall)]]
+        if (not np.array_equal(_canonical(group[:, :3]), _canonical(lower))
                 or not np.array_equal(_canonical(group[:, 3:]), _canonical(upper))):
             raise ValueError("wedge triangle incidence differs from swept shell")
         shells.append(lower)
