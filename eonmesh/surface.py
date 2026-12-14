@@ -252,7 +252,7 @@ def generate(config, scale, path):
     if "boundary_layer" in config:
         from .surface_layers import generate as generate_layers
 
-        xyz, cells, exterior, markers, layout = generate_layers(points, faces, tags, config)
+        xyz, cells, exterior, markers, layout = generate_layers(points, faces, tags, config, scale=scale)
     else:
         xyz, cells, exterior, markers = mesh_plc(points, faces, tags, config)
     _validate_fill(expected, expected_volume, xyz, cells, exterior, markers)

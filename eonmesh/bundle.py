@@ -210,7 +210,7 @@ def _stage(directory, cfg, source, scale, threshold):
     if layout is not None:
         from .prisms import write
 
-        write(directory, points, cells, regions, a, tags, geom, layout)
+        write(directory, points, cells, regions, a, tags, geom, layout, scale=scale)
     report = _report(a, domains, pairs, anatomy, regions, lines)
     _write_json(directory / "quality.json", report)
     _write_json(directory / "eonsim.json", solver_fragment(domains))
@@ -464,7 +464,7 @@ def check(directory):
     if "boundary_layer" in cfg["geometry"]:
         from .prisms import verify
 
-        verify(directory, points, cells, regions, a, tags, cfg["geometry"])
+        verify(directory, points, cells, regions, a, tags, cfg["geometry"], scale=SCALES[cfg["units"]])
     if lines is not None:
         lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
     if cfg["geometry"]["type"] in ("labelled_tet","tet_mesh"):

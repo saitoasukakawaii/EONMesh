@@ -54,3 +54,45 @@ class SurfaceLayerTests(unittest.TestCase):
                              result["tetrahedra"])
             self.assertAlmostEqual(result["regions"]["10"]["volume"]["sum"] * 1e9,
                                    5 * 4 * np.sqrt(2) * 2, places=5)
+
+
+    @unittest.skipUnless(find_spec("scipy") and find_spec("tetgen") and find_spec("igl"),
+                         "requires sampled fields, TetGen and CGAL")
+    def test_real_sampled_layer_thickness_and_independent_readback(self):
+        from eonmesh.bundle import _hash
+
+        cfg = load_json(EXAMPLES / "surface-fsi.json")
+        g = cfg["geometry"]
+        g["path"] = str(EXAMPLES / "lumen.obj")
+        g["boundary_layer"] = {
+            "thickness": {"source": "user_assumption",
+                          "points": [[0., 0., 0.], [5., 0., 0.]],
+                          "values": [.12, .15], "max_distance": 6., "neighbors": 2},
+            "layers": 2, "growth": 1.2, "max_neighbor_ratio": 1.5,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            recipe = root / "recipe.json"
+            recipe.write_text(json.dumps(cfg))
+            out = root / "mesh"
+            self.assertEqual(build(recipe, out), check(out))
+            receipt = load_json(out / "prisms.json")["prescribed_layer_thickness"]
+            self.assertEqual(receipt["mode"], "sampled")
+            self.assertTrue(receipt["prescribed_thickness_verified"])
+            self.assertTrue(receipt["wall_identities_verified"])
+            self.assertLess(receipt["min_target_recipe_units"], receipt["max_target_recipe_units"])
+            self.assertLessEqual(receipt["max_neighbor_ratio"], 1.5)
+            self.assertLess(receipt["column_thickness"]["max_relative_thickness_error"], 1e-7)
+            # Change the recorded prescription while keeping the physical
+            # mesh and its relative layer growth unchanged. Even after a
+            # manifest rehash, independent absolute thickness must reject it.
+            stored = out / "recipe.json"
+            altered = load_json(stored)
+            altered["geometry"]["boundary_layer"]["thickness"]["values"] = [.132, .165]
+            stored.write_text(json.dumps(altered))
+            manifest_path = out / "manifest.json"
+            manifest = load_json(manifest_path)
+            manifest["sha256"]["recipe.json"] = _hash(stored)
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "thickness differs"):
+                check(out)

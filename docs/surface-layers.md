@@ -44,3 +44,68 @@ are resolution-limited. Original collision and Jacobian checks still apply.
 The input field is retained in the exact recipe; keep patient data local.
 Measured outer surface reconstruction and uncertainty validation are not
 completed by this interface.
+
+
+## CORE-06B: prescribed local fluid boundary-layer thickness
+
+The fluid boundary-layer recipe can also use a sampled thickness field.
+For example, for the millimetre octagonal tube in lumen.obj:
+
+```json
+"boundary_layer": {
+  "thickness": {
+    "source": "user_assumption",
+    "points": [[0, 0, 0], [5, 0, 0]],
+    "values": [0.12, 0.15],
+    "max_distance": 6,
+    "neighbors": 2
+  },
+  "layers": 2,
+  "growth": 1.2,
+  "max_neighbor_ratio": 1.5
+}
+```
+
+Sample locations, target total fluid-layer thickness and coverage radius
+are in the same coordinate frame and recipe units as the lumen. These
+are prescribed computational mesh targets, not measured solid wall
+thickness or an automatically inferred physical boundary-layer scale.
+The existing explicit thickness-field interpolation is reused. All
+wall nodes must have sample coverage, and exact sample matches retain
+their prescribed value. SciPy is required for sampled fields.
+
+The optional max_neighbor_ratio is the maximum permitted ratio of
+total target thicknesses across any source wall triangle edge. It is
+in [1,10] and defaults to 1.5 for sampled fields. Exceeding the limit
+rejects generation instead of silently clipping or smoothing the field.
+A scalar thickness remains supported; an explicit ratio cap also opts
+a scalar recipe into the new absolute-thickness readback contract.
+
+Each original wall node has one prescribed inward offset along its
+cap-compatible unit direction. TetGen must preserve the constrained
+inner core surface. All columns retain the requested layer count and
+growth fractions; original wall coordinates and tags are preserved.
+Existing shell collision, positive Tet4/Wedge6 Jacobian, fill volume
+and mixed connectivity checks are not relaxed. This is not automatic
+collision-driven thickness reduction or local layer termination.
+
+For an opt-in recipe the prism report retains prescribed_layer_thickness.
+The independent checker rebuilds each column from Wedge6 connectivity,
+matches its wall-side node to the final wall triangles and reconstructs
+the target from the retained recipe in the correct units. Both straight
+growth and each absolute total thickness are checked. Column thickness
+values in that receipt are SI metres; the target extrema explicitly
+labelled recipe_units are in recipe units. No extra sidecar is required.
+Legacy scalar recipes without the new ratio cap retain their existing
+report and readback format.
+
+Five NumPy/SciPy geometry-only regression methods passed locally in
+an isolated harness: vector targets, invalid controls, sampled coverage,
+neighbor ratio, three coordinate scales and tampered column thickness
+or identities. The tested layer_columns, layer_thickness, layers and
+test_layer_thickness file blobs were checked against the repository.
+The harness uses the existing config validation helpers, not a full
+installed package. A sixth regression method requires real TetGen and
+CGAL; it checks complete FSI bundle build/readback and rejection after
+changing the retained thickness prescription and recomputing its
+manifest hash. Full CI remains required for acceptance.
