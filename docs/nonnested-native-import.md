@@ -109,3 +109,18 @@ ZIP can also be retained independently and supplied to
 `python -m tests.verify_strict_current_archive accepted.zip report.json`.
 An unavailable or changed artifact is an explicit evidence failure, not
 permission to substitute a new source or rerun a previously accepted case.
+
+### Cross-runtime reference evidence replay
+
+The replay performs all cross-mass, KKT, prescribed trace, state, hash
+and configured physical acceptance checks before comparing saved
+diagnostics. The comparison now recurses through numeric lists and
+uses a narrowly scoped 256*machine-epsilon roundoff floor in the
+natural units of cancellation-sensitive diagnostics: componentwise
+absolute momentum integrals, divergence magnitude, energy/RMS changes,
+dimensionless integral/volume errors and normalized mass-row residuals.
+All other numeric fields retain the relative comparison, and structural
+metadata remains exact. This is not a relaxation of the 1e-9 strict
+divergence/momentum gate or the projection's own tolerances. A mismatch
+reports its exact receipt path. Regression tests reject significant
+changes and nonfinite values. No original checkpoint is modified.
