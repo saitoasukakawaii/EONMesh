@@ -135,3 +135,96 @@ class NativeAdapt(unittest.TestCase):
         tags[0] = 20
         fixed, _, _ = relocate(p, t, r, tags, cfg, backend="native")
         np.testing.assert_array_equal(fixed, p)
+
+
+@unittest.skipUnless(find_spec("_eonmesh"), "native wheel optional")
+class NativeTransfer(unittest.TestCase):
+    def test_nested(self):
+        from eonmesh.conservative_transfer import nested_geometry, prolong, restrict
+        p, t = grid(4)
+        r = np.where(p[t, 0].mean(axis=1) < .5, 10, 20)
+        m = np.broadcast_to(36*np.eye(3), (len(p),3,3))
+        q = native.refine_metric(p, t, r, m, edge_policy="interface", max_edges=8)
+        x, u, s, parent = (q[key] for key in ("points","cells","regions","parent"))
+        args = (p,t,r,x,u,s,parent)
+        v, w = nested_geometry(*args)
+        def field(x):
+            return np.column_stack([1.5+x[:,0]-2*x[:,1], -x[:,1]+.5*x[:,2]])
+        got = native.nested_p1(*args, field(p))
+        np.testing.assert_allclose(got, field(x), atol=1e-13)
+        for tag in (10, 20):
+            before = v[r == tag] @ field(p)[t[r == tag]].mean(axis=1)
+            after = w[s == tag] @ got[u[s == tag]].mean(axis=1)
+            np.testing.assert_allclose(before, after, atol=1e-13)
+        rng = np.random.default_rng(83)
+        a = rng.normal(size=(len(t),2,3))
+        b = prolong(a, parent, v, w, backend="native")
+        np.testing.assert_allclose(b, a[parent], atol=1e-14)
+        np.testing.assert_allclose(restrict(b, parent, v, w, backend="native"), a, atol=1e-14)
+        c = rng.normal(size=(len(u),3))
+        np.testing.assert_allclose(restrict(c, parent, v, w, backend="native"),
+                                   restrict(c, parent, v, w), atol=1e-14)
+        with self.assertRaises(ValueError):
+            native.nested_p1(*args[:-1], np.roll(parent, 1), field(p))
+        with self.assertRaises(ValueError):
+            native.nested_p1(p, t, r, x, u, 30-s, parent, field(p))
+        with self.assertRaises(ValueError):
+            restrict(c, parent, v, w*2, backend="native")
+
+    def test_nonnested(self):
+        from eonmesh.conservative_remap import build_map
+        from tests.test_conservative_remap import split
+        old, new = split(.25), split(.75)
+        overlap = build_map(*old, *new, backend="native")
+        self.assertEqual(len(overlap.volumes), 3)
+        values = np.array([[2., -3.], [8., 1.]])
+        result, report = overlap.apply(values, backend="native")
+        np.testing.assert_allclose(result, [[6., -1./3], [8., 1.]])
+        np.testing.assert_allclose(result, overlap.apply(values)[0])
+        self.assertLess(report["regional_integral_relative_error"]["10"], 1e-12)
+        with self.assertRaises(ValueError):
+            build_map(*split(.25, (10,20)), *split(.75, (10,20)), backend="native")
+        with self.assertRaises(ValueError):
+            build_map(*old, *new, max_pairs=1, backend="native")
+
+    def test_exact_volumes(self):
+        import json
+        from pathlib import Path
+        data = Path(__file__).parent / "fixtures" / "mesh59-current-pairs.json"
+        intersect = native.core().intersection_volume
+        for item in json.loads(data.read_text())["pairs"]:
+            x, y = item["left"], item["right"]
+            for a, b in ((x,y), (y,x)):
+                np.testing.assert_allclose(intersect(a, b), item["volume"], rtol=1e-13, atol=0)
+        x = np.eye(4)[:,1:]
+        self.assertEqual(intersect(x, np.vstack([x[1:], np.ones(3)])), 0.)
+        with self.assertRaises(ValueError):
+            intersect(x, x*0)
+
+    def test_interface(self):
+        from eonmesh.domains import label_faces, split, interface_pairs
+        from tests.wall_case import square_tube
+        p, t, r, boundary = square_tube()
+        a = analyze(p, t, r)
+        fluid, solid = split(p, t, r, a, label_faces(a, boundary))
+        pairs = interface_pairs(fluid, solid)
+        np.testing.assert_array_equal(pairs, interface_pairs(fluid, solid, backend="native"))
+        f = fluid.faces[fluid.tags == 3]
+        traction = np.random.default_rng(43).normal(size=(len(f), 3))
+        out = native.interface_loads(fluid, solid, traction)
+        i, j = (pairs-1).T
+        np.testing.assert_array_equal(out["fluid"][i], -out["solid"][j])
+        self.assertLess(out["force_error"], 1e-17)
+        self.assertLess(out["moment_error"], 1e-19)
+        velocity = np.random.default_rng(11).normal(size=(len(i), 3))
+        power = np.sum(velocity*out["fluid"][i]) + np.sum(velocity*out["solid"][j])
+        self.assertAlmostEqual(power, 0.)
+        with self.assertRaises(ValueError):
+            native.interface_loads(fluid, solid, traction[:-1])
+        solid.faces = solid.faces[:, ::-1]
+        with self.assertRaises(ValueError):
+            interface_pairs(fluid, solid, backend="native")
+        solid.faces = solid.faces[:, ::-1]
+        solid.points[j[0], 1] += 1e-12
+        with self.assertRaises(ValueError):
+            native.interface_loads(fluid, solid, traction)

@@ -3,6 +3,7 @@
 #include "eonmesh/editor.hpp"
 #include "eonmesh/geometry.hpp"
 #include "eonmesh/mixed.hpp"
+#include "eonmesh/transfer.hpp"
 #include <cstring>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -44,6 +45,64 @@ auto array(const std::vector<std::array<T, N>> &v) {
   return a;
 }
 PYBIND11_MODULE(_eonmesh, m) {
+  m.def("intersection_volume", &intersection_volume);
+  m.def("nested", [](py::array p, py::array t, py::array r, py::array q,
+                     py::array c, py::array s, py::array parent) {
+    auto old = mesh(p, t, r), next = mesh(q, c, s);
+    auto ids = read<Id>(parent);
+    Interpolation result;
+    {
+      py::gil_scoped_release release;
+      result = nested(old, next, ids);
+    }
+    return py::make_tuple(array(result.nodes), array(result.weights));
+  });
+  m.def("interpolate", [](py::array t, py::array w, py::array a, size_t width) {
+    Interpolation map{read<Id, 4>(t), read<double, 4>(w)};
+    auto v = read<double>(a);
+    Field b;
+    {
+      py::gil_scoped_release release;
+      b = interpolate(map, v, width);
+    }
+    return array(b);
+  });
+  m.def("remap", [](py::array i, py::array j, py::array overlap, py::array av,
+                    py::array bv, py::array ar, py::array br, py::array a,
+                    size_t width, double tol) {
+    auto x = read<Id>(i), y = read<Id>(j), r = read<Id>(ar), s = read<Id>(br);
+    auto w = read<double>(overlap), v = read<double>(av), u = read<double>(bv),
+         values = read<double>(a);
+    Field b;
+    {
+      py::gil_scoped_release release;
+      b = remap(x, y, w, v, u, r, s, values, width, tol);
+    }
+    return array(b);
+  });
+  m.def("match",
+        [](py::array p, py::array f, py::array q, py::array g, double tol) {
+          Trace a{read<double, 3>(p), read<Id, 3>(f)},
+              b{read<double, 3>(q), read<Id, 3>(g)};
+          std::vector<Pair> pairs;
+          {
+            py::gil_scoped_release release;
+            pairs = match(a, b, tol);
+          }
+          return array(pairs);
+        });
+  m.def("transfer_load", [](py::array p, py::array f, py::array q, py::array g,
+                            py::array load, double tol) {
+    Trace a{read<double, 3>(p), read<Id, 3>(f)},
+        b{read<double, 3>(q), read<Id, 3>(g)};
+    auto values = read<double, 3>(load);
+    Exchange out;
+    {
+      py::gil_scoped_release release;
+      out = transfer_load(a, b, values, tol);
+    }
+    return py::make_tuple(array(out.fluid), array(out.solid), array(out.pairs));
+  });
   m.def("lengths", [](py::array p, py::array m, py::array e) {
     auto xyz = read<double, 3>(p);
     auto field = read<double, 9>(m);

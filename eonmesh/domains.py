@@ -78,10 +78,15 @@ def split(points, cells, regions, analysis, tags):
     return domains
 
 
-def interface_pairs(fluid, solid, tolerance=1e-10):
+def interface_pairs(fluid, solid, tolerance=1e-10, *, backend="python"):
     """Check exact correspondence plus EONSim's max-norm search uniqueness."""
     ff = fluid.faces[fluid.tags == WALL]
     sf = solid.faces[solid.tags == INTERFACE]
+    if backend == "native":
+        from .native import core
+        return core().match(fluid.points, ff, solid.points, sf, tolerance)
+    if backend != "python":
+        raise ValueError("unknown interface backend")
     left, right = np.unique(ff), np.unique(sf)
     positions = {tuple(fluid.points[i]): i for i in left}
     if not len(left) or len(left) != len(right) or len(positions) != len(left):
