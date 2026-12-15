@@ -1,5 +1,6 @@
 """Gmsh record checks independent of the production writer."""
 from importlib.util import find_spec
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -72,8 +73,39 @@ class TransitionMshTests(unittest.TestCase):
             self.assertEqual(set(map(tuple, p[list(interface[0])])),
                              set(map(tuple, self.p[ids[[0,1,6]]])))
 
+    def test_interface_map_matches_both_files(self):
+        self.write()
+        mapping = json.loads((self.path / "interface.json").read_text())
+        self.assertEqual(mapping["columns"], ["mixed", "fluid", "solid"])
+        self.assertEqual(mapping["fluid_tag"], 3)
+        self.assertEqual(mapping["solid_tag"], 13)
+        ids = np.asarray(mapping["nodes"]) - 1
+        np.testing.assert_array_equal(ids[:,0], [0,1,3,4])
+        def rotate(f):
+            start = f.index(min(f))
+            return f[start:] + f[:start]
+        mixed = [tuple(i-1 for i in tri) for tri in mapping["mixed_triangles"]]
+        self.assertEqual(len(mixed), 2)
+        for col, name, tag in ((1,"fluid",3), (2,"solid",13)):
+            p, rows = read(self.path / (name+".msh"))
+            np.testing.assert_array_equal(p[ids[:,col]], self.p[ids[:,0]])
+            local = dict(zip(ids[:,0], ids[:,col]))
+            expected = [tuple(local[i] for i in tri) for tri in mixed]
+            if name == "solid":
+                expected = [tri[::-1] for tri in expected]
+            actual = [f for k,t,f in rows if k == 2 and t == tag]
+            self.assertCountEqual(list(map(rotate, actual)), list(map(rotate, expected)))
+
+    def test_disjoint_domain_tags_required(self):
+        for tags in ([5]*10, [3]*4+[4]*6, [14]*4+[13]*6):
+            with self.subTest(tags=tags), self.assertRaisesRegex(ValueError, "disjoint"):
+                write_transition_msh(self.path, self.p, regions=[10,20,10],
+                                     boundary=list(zip(self.faces, tags)), **self.cells)
+            self.assertFalse(self.path.exists())
+
     def test_single_domain_and_overwrite_guard(self):
         self.assertEqual(self.write([10]*3), {"fluid.msh":6})
+        self.assertFalse((self.path / "interface.json").exists())
         _, rows = read(self.path / "fluid.msh")
         self.assertEqual(sorted(t for k,t,_ in rows if k == 2),
                          sorted(list(range(100,110))+[102,103]))
