@@ -167,7 +167,7 @@ def bifurcation_mesh(path, *, inlet_hint, outlet_axis, max_volume, junction_radi
 
 
 def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, min_quality=.01,
-                    outlet_tree=(101,102), allow_multifurcation=False):
+                    outlet_tree=(101,102), allow_multifurcation=False, sizing=None):
     """Refine existing SI Tet4 data with one inlet and an explicit outlet tree."""
     from .refine import refine, evaluate_star
 
@@ -193,6 +193,27 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
         raise ValueError("invalid per-junction edge budget")
     counts = [0]*len(reports)
 
+    targets = {}
+    demand = [0]*len(reports)
+    eligible = [0]*len(reports)
+
+    def rank_edges(incidence):
+        # A complete star must lie in one protected junction neighborhood.
+        edges = [e for e, ids in incidence.items()
+                 if owner[ids[0]] >= 0 and np.all(owner[ids] == owner[ids[0]])]
+        if edges:
+            xyz = p[np.asarray(edges)]
+            sizes = sizing.sample(xyz.mean(axis=1))
+            lengths = np.linalg.norm(xyz[:,1]-xyz[:,0], axis=1)
+            for edge, size, ratio in zip(edges, sizes, lengths/sizes):
+                j = owner[incidence[edge][0]]
+                eligible[j] += 1
+                if ratio > 1:
+                    demand[j] += 1
+                    targets[edge] = (float(size), float(ratio))
+        sizing.report.update(eligible_edges=len(edges), oversized_edges=len(targets))
+        return sorted(targets, key=lambda e: (-targets[e][1], e))
+
     def local_stars(tasks):
         accepted = []
         for task in tasks:
@@ -207,13 +228,21 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
         return accepted
 
     q, cells, regions, history = refine(
-        p, t, r, marked, dict(max_edges=max_edges if len(reports)==1 else len(t),
-                              min_quality=min_quality, edge_policy="interior"), evaluator=local_stars)
-    if not all(counts):
+        p, t, r, marked, dict(max_edges=max_edges if len(reports)==1 and sizing is None else len(t),
+                              min_quality=min_quality, edge_policy="interior"), evaluator=local_stars,
+        rank_edges=rank_edges if sizing is not None else None)
+    if sizing is not None and not all(eligible):
+        raise ValueError("no eligible junction star for sizing")
+    if any(not count and (sizing is None or demand[j]) for j, count in enumerate(counts)):
         raise ValueError("no eligible junction star within radius and quality bounds")
     for j, item in enumerate(reports):
+        if sizing is not None:
+            item.update(eligible_edges=eligible[j], oversized_edges=demand[j])
         item.update(marked_cells=int(np.count_nonzero(owner == j)), split_count=counts[j])
     for split in history:
+        if sizing is not None:
+            size, ratio = targets[tuple(split["edge"])]
+            split.update(target_size_m=size, length_over_target=ratio)
         split["junction_index"] = int(owner[split["cells"][0]])
     if len(cells) > 50000:
         raise ValueError("refined branch exceeds transition cell budget")
@@ -230,6 +259,8 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
     mesh = dict(points=q, tets=cells, regions=regions, boundary=list(boundary.items()))
     report = dict(junctions=reports, radius_m=radius, marked_cells=len(marked),
                   initial_cells=len(t), final_cells=len(cells), splits=history)
+    if sizing is not None:
+        report["sizing"] = sizing.report
     if len(reports) == 1:
         report["junction_m"] = reports[0]["junction_m"]
     return mesh, report

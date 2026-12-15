@@ -516,3 +516,49 @@ checked_segments, candidate_pairs, wall_triangles and tolerance_m.
 A violation identifies the outlet, zero-based segment and one offending
 wall triangle. The native tree test uses zero tolerance. The synthetic
 cross uses 11 micrometres for a known 10 micrometre sampling offset.
+
+### CORE-07O — graded centerline sizing for junction refinement
+
+Enable sizing with a dictionary on refine_from_centerlines. All sizes
+and the junction search radius are in metres.
+
+```python
+mesh, report = refine_from_centerlines(
+    points, tets, regions, exterior, paths,
+    radius=.003, match_tolerance=.0001, radius_tolerance=0.,
+    sizing=dict(min_size=.0002, max_size=.001, samples_per_diameter=4,
+                growth=.3, max_turn=.3, junction_factor=.65),
+    max_edges=4)
+```
+
+The first three sizing keys are required. The other values above are
+defaults. Sizing requires sample radii in both input formats. The optional
+radius clearance gate remains independent. Omitting sizing preserves the
+original longest-edge proposals and junction order.
+
+At each knot, divide the diameter by samples_per_diameter. At interior
+knots, cap the result by max_turn (radians, up to pi) divided by the
+turning angle per unit dual arc length. The dual length is the mean
+length of the two incident segments. Clamp to the size bounds and
+interpolate linearly along each segment. Sharp sampling noise can
+increase the estimated curvature.
+
+At a query point, minimize interpolated size plus growth times Euclidean
+distance over all segment positions. Also take the minimum with a cone
+at each inferred split, using junction_factor times the base field there
+and the same growth rate. Growth and junction_factor lie in (0,1].
+The final field respects the size bounds. Nearby disconnected branches
+can influence sizes across walls. Actual splits remain restricted to
+complete interior fluid edge stars in one graph-based junction neighborhood.
+The field evaluation budget is 20 million query-segment pairs per call.
+
+Rank oversized edges by decreasing length divided by midpoint target,
+breaking ties by vertex IDs. Apply the existing disjoint-star, quality
+and per-junction count limits. An already satisfied neighborhood may
+remain unchanged. A neighborhood with no eligible star or with demand
+but no accepted split fails. This is one bounded pass. It does not
+guarantee that all output edges meet the target.
+
+Inspect report["sizing"], eligible_edges and oversized_edges per
+junction, and target_size_m and length_over_target on each split.
+Counts describe the input before star conflicts and quality checks.

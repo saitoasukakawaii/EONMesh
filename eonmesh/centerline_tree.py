@@ -2,6 +2,7 @@
 import numpy as np
 
 from .bifurcation import refine_junction
+from .centerline_sizing import CenterlineSizing
 from .config import FLUID, is_outlet, number
 from .domains import label_faces
 from .lumen_path import audit_paths
@@ -168,7 +169,7 @@ def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation, requi
 def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
                             match_tolerance, max_edges=32, min_quality=.01,
                             prefix_tolerance=0., allow_multifurcation=False,
-                            radius_tolerance=None):
+                            radius_tolerance=None, sizing=None):
     """Infer an outlet tree from EONMesh Lines or an EONMedImage paths document.
 
     The input mesh, radius and cap matching tolerance use metres. Medical
@@ -191,14 +192,16 @@ def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
     caps, physical = _cap_centers(p, t, r, boundary)
     if len(t)*(len(caps)-1) > 4000000:
         raise ValueError("outlet distance work budget exceeded")
+    require_radius = radius_tolerance is not None or sizing is not None
     tree, matches, locations, paths, radii = _infer(
-        lines, caps, tolerance, prefix_tolerance, allow_multifurcation, radius_tolerance is not None)
+        lines, caps, tolerance, prefix_tolerance, allow_multifurcation, require_radius)
     coverage = audit_paths(p, t, r, physical, paths)
     if radius_tolerance is not None:
         coverage["radius_clearance"] = audit_clearance(p, physical, paths, radii, radius_tolerance)
+    field = None if sizing is None else CenterlineSizing(paths, radii, locations, sizing)
     mesh, report = refine_junction(p, t, r, boundary, radius=radius, outlet_tree=tree,
                                    max_edges=max_edges, min_quality=min_quality,
-                                   allow_multifurcation=allow_multifurcation)
+                                   allow_multifurcation=allow_multifurcation, sizing=field)
     for item in report["junctions"]:
         center = locations[tuple(item["outlets"])]
         offset = float(np.linalg.norm(center-item["junction_m"]))
