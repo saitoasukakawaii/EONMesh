@@ -1,4 +1,4 @@
-"""Three-port lumen meshing and protected junction refinement."""
+"""Multi-outlet lumen meshing and protected junction refinement."""
 import heapq
 from pathlib import Path
 
@@ -17,10 +17,17 @@ def _vector(value):
 
 
 def assign_ports(openings, inlet_hint, outlet_axis):
-    """Select the nearest inlet and order the two outlets by projection."""
-    if (len(openings) != 3 or not all(item["planar"] for item in openings)
-            or sorted(item["id"] for item in openings) != [1,2,3]):
+    """Preserve the explicit three-opening API."""
+    if len(openings) != 3:
         raise ValueError("expected three planar openings")
+    return assign_tree_ports(openings, inlet_hint, outlet_axis)
+
+
+def assign_tree_ports(openings, inlet_hint, outlet_axis):
+    """Use increasing outlet projection, independent of file order."""
+    if (len(openings) < 3 or not all(item["planar"] for item in openings)
+            or sorted(item["id"] for item in openings) != list(range(1,len(openings)+1))):
+        raise ValueError("expected indexed planar openings")
     centers = np.array([_vector(item["center"]) for item in openings])
     direction = _vector(outlet_axis)
     norm = np.linalg.norm(direction)
@@ -28,16 +35,35 @@ def assign_ports(openings, inlet_hint, outlet_axis):
         raise ValueError("invalid outlet ordering axis")
     span = np.linalg.norm(np.ptp(centers, axis=0))
     distance = np.linalg.norm(centers - _vector(inlet_hint), axis=1)
-    inlet, a, b = np.argsort(distance)
-    if not np.isfinite(distance).all() or distance[a]-distance[inlet] <= 1e-8*span:
+    inlet, *rest = np.argsort(distance)
+    if not np.isfinite(distance).all() or distance[rest[0]]-distance[inlet] <= 1e-8*span:
         raise ValueError("ambiguous inlet hint")
-    separation = (centers[b]-centers[a]) @ (direction/norm)
-    if not np.isfinite(separation) or abs(separation) <= 1e-8*span:
+    projection = (centers[rest]-centers[inlet]) @ (direction/norm)
+    order = np.argsort(projection)
+    if not np.isfinite(projection).all() or np.any(np.diff(projection[order]) <= 1e-8*span):
         raise ValueError("ambiguous outlet ordering")
-    if separation < 0:
-        a, b = b, a
-    return [dict(id=openings[i]["id"], tag=tag) for i, tag in
-            ((inlet,1), (a,101), (b,102))]
+    return [dict(id=openings[inlet]["id"], tag=1)] + [
+        dict(id=openings[rest[i]]["id"], tag=101+j) for j,i in enumerate(order)]
+
+
+def _outlets(tree):
+    leaves = set()
+    def visit(node, depth):
+        if depth > 64:
+            raise ValueError("outlet tree too deep")
+        if type(node) is int and 100 <= node <= 2147483647:
+            if node in leaves:
+                raise ValueError("duplicate outlet in tree")
+            leaves.add(node)
+        elif isinstance(node, (tuple, list)) and len(node) == 2:
+            visit(node[0], depth+1)
+            visit(node[1], depth+1)
+        else:
+            raise ValueError("expected a binary outlet tree with integer tags >= 100")
+    visit(tree, 0)
+    if len(leaves) < 2:
+        raise ValueError("expected at least two outlets")
+    return leaves
 
 
 def _distances(graph, sources):
@@ -58,7 +84,7 @@ def _distances(graph, sources):
     return distances
 
 
-def _junction(points, cells, regions, analysis, tags, radius):
+def _junctions(points, cells, regions, analysis, tags, radius, tree):
     # Dual edges stay in the fluid and cannot shortcut across the wall.
     centers = points[cells].mean(axis=1)
     order, paired = _tet_face_order(cells)
@@ -71,23 +97,48 @@ def _junction(points, cells, regions, analysis, tags, radius):
     for i, j, length in zip(left.tolist(), right.tolist(), lengths.tolist()):
         graph[i].append((j, length))
         graph[j].append((i, length))
-    total = np.zeros(len(cells))
-    for tag in (1,101,102):
+    def cap_distance(tag):
         seeds = analysis.owners[(analysis.neighbors < 0) & (tags == tag)]
         if not len(seeds) or not fluid[seeds].all():
             raise ValueError("missing or nonfluid branch cap")
-        total += _distances(graph, seeds.tolist())
-    if not np.isfinite(total[fluid]).all():
+        return _distances(graph, seeds.tolist())
+
+    inlet = cap_distance(1)
+    if not np.isfinite(inlet[fluid]).all():
         raise ValueError("disconnected lumen")
-    root = int(total.argmin())
-    distance = _distances(graph, [root])
-    marked = np.flatnonzero(distance <= radius)
-    return centers[root], marked[np.argsort(distance[marked], kind="stable")]
+    nodes = []
+    def locate(node):
+        if type(node) is int:
+            return cap_distance(node), [node], None
+        left, a, first = locate(node[0])
+        right, b, second = locate(node[1])
+        root = int(np.argmin(inlet + (left + right)))
+        if any(i is not None and inlet[i] <= inlet[root] for i in (first, second)):
+            raise ValueError("outlet tree has unresolved or reversed junctions")
+        nodes.append((root, sorted(a+b)))
+        return np.minimum(left, right), a+b, root
+
+    locate(tree)
+    if len({i for i,_ in nodes}) != len(nodes):
+        raise ValueError("outlet tree has coincident junctions")
+    # Nearest junction wins. Ties follow the outlet sets, not traversal order.
+    best = np.full(len(cells), np.inf)
+    owner = np.full(len(cells), -1, dtype=np.intp)
+    reports = []
+    for j, (root, outlets) in enumerate(sorted(nodes, key=lambda item: item[1])):
+        distance = _distances(graph, [root])
+        closer = (distance <= radius) & (distance < best)
+        best[closer] = distance[closer]
+        owner[closer] = j
+        reports.append(dict(outlets=outlets, junction_m=centers[root].tolist()))
+    marked = np.flatnonzero(owner >= 0)
+    return reports, owner, marked[np.argsort(best[marked], kind="stable")]
 
 
 def bifurcation_mesh(path, *, inlet_hint, outlet_axis, max_volume, junction_radius,
-                     scale=1., wall=None, max_edges=32, min_quality=.01):
-    """Mesh an open Y surface. Length inputs use source units, output is SI."""
+                     scale=1., wall=None, max_edges=32, min_quality=.01,
+                     outlet_tree=(101,102)):
+    """Mesh an open branching surface. Length inputs use source units, output is SI."""
     from .surface_prep import inspect
     from .surface import generate
 
@@ -96,19 +147,23 @@ def bifurcation_mesh(path, *, inlet_hint, outlet_axis, max_volume, junction_radi
     radius = number(junction_radius, "junction_radius") * scale
     if not np.isfinite(radius):
         raise ValueError("invalid scaled junction radius")
-    ports = assign_ports(inspect(path)["openings"], inlet_hint, outlet_axis)
+    ports = assign_tree_ports(inspect(path)["openings"], inlet_hint, outlet_axis)
+    if _outlets(outlet_tree) != {port["tag"] for port in ports[1:]}:
+        raise ValueError("outlet tree does not cover every surface outlet")
     config = dict(type="surface", path=path.name, ports=ports, max_volume=max_volume)
     if wall is not None:
         config["wall"] = wall
     p, t, r, boundary = generate(config, scale, path)
     mesh, report = refine_junction(p, t, r, boundary, radius=radius,
-                                   max_edges=max_edges, min_quality=min_quality)
+                                   max_edges=max_edges, min_quality=min_quality,
+                                   outlet_tree=outlet_tree)
     report["ports"] = ports
     return mesh, report
 
 
-def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, min_quality=.01):
-    """Refine existing SI Tet4 data with sorted exterior triangle keys and tags 1/101/102."""
+def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, min_quality=.01,
+                    outlet_tree=(101,102)):
+    """Refine existing SI Tet4 data with one inlet and a binary outlet tree."""
     from .refine import refine, evaluate_star
 
     radius = number(radius, "radius")
@@ -123,20 +178,38 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
     t = t.astype(np.intp, copy=False)
     tags = label_faces(before, boundary)
     fluid_tags = set(tags[(before.neighbors < 0) & (r[before.owners] == FLUID)])
-    if fluid_tags - {1, 3, 101, 102}:
+    outlets = _outlets(outlet_tree)
+    if len(t)*len(outlets) > 4000000:
+        raise ValueError("outlet distance work budget exceeded")
+    if fluid_tags - {1, 3} - outlets:
         raise ValueError("unexpected fluid boundary tag")
-    center, marked = _junction(p, t, r, before, tags, radius)
-    selected = set(marked.tolist())
+    reports, owner, marked = _junctions(p, t, r, before, tags, radius, outlet_tree)
+    if type(max_edges) is not int or not 1 <= max_edges <= 100000:
+        raise ValueError("invalid per-junction edge budget")
+    counts = [0]*len(reports)
 
     def local_stars(tasks):
-        # Bisect only whole stars whose parent centroids all lie in the ball.
-        return [evaluate_star(task) for task in tasks if selected.issuperset(task[1])]
+        accepted = []
+        for task in tasks:
+            ids = task[1]
+            j = owner[ids[0]]
+            if j < 0 or counts[j] >= max_edges or not np.all(owner[ids] == j):
+                continue
+            result = evaluate_star(task)
+            if result is not None:
+                counts[j] += 1
+                accepted.append(result)
+        return accepted
 
     q, cells, regions, history = refine(
-        p, t, r, marked, dict(max_edges=max_edges, min_quality=min_quality,
-                              edge_policy="interior"), evaluator=local_stars)
-    if not history:
+        p, t, r, marked, dict(max_edges=max_edges if len(reports)==1 else len(t),
+                              min_quality=min_quality, edge_policy="interior"), evaluator=local_stars)
+    if not all(counts):
         raise ValueError("no eligible junction star within radius and quality bounds")
+    for j, item in enumerate(reports):
+        item.update(marked_cells=int(np.count_nonzero(owner == j)), split_count=counts[j])
+    for split in history:
+        split["junction_index"] = int(owner[split["cells"][0]])
     if len(cells) > 50000:
         raise ValueError("refined branch exceeds transition cell budget")
     after = analyze(q, cells, regions)
@@ -150,6 +223,8 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
     if interface(before) != interface(after):
         raise ValueError("branch refinement changed interface")
     mesh = dict(points=q, tets=cells, regions=regions, boundary=list(boundary.items()))
-    return mesh, dict(junction_m=center.tolist(), radius_m=radius,
-                      marked_cells=len(marked), initial_cells=len(t), final_cells=len(cells),
-                      splits=history)
+    report = dict(junctions=reports, radius_m=radius, marked_cells=len(marked),
+                  initial_cells=len(t), final_cells=len(cells), splits=history)
+    if len(reports) == 1:
+        report["junction_m"] = reports[0]["junction_m"]
+    return mesh, report

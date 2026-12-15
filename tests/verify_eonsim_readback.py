@@ -184,6 +184,18 @@ def main():
     expected = dict(points=135+len(stats["splits"]), tetrahedra=count, exterior_faces=240,
                     regions={"10":dict(tetrahedra=count, volume={"sum":56e-9})}, patches=patches)
     verify(a.reader, branch, a.output / "junction-native", "cfd", expected)
+    tree = a.output / "tree"
+    mesh, stats = refine_junction(*duct(tree=True), radius=.003, max_edges=4,
+                                  outlet_tree=(101, (102, 103)))
+    write_transition_msh(tree, **mesh)
+    # Footprint 48 mm² and perimeter 52 mm, extruded through 2 mm.
+    patches = {str(k):dict(domain="fluid", triangles=8, area_m2=4e-6)
+               for k in (1,101,102,103)}
+    patches["3"] = dict(domain="fluid", triangles=368, area_m2=184e-6)
+    count = 576 + sum(len(entry["cells"]) for entry in stats["splits"])
+    expected = dict(points=225+len(stats["splits"]), tetrahedra=count, exterior_faces=400,
+                    regions={"10":dict(tetrahedra=count, volume={"sum":96e-9})}, patches=patches)
+    verify(a.reader, tree, a.output / "tree-native", "cfd", expected)
     if a.pde_bundle:
         verify(a.reader,a.pde_bundle,a.output/"pde-native","fsi",check(a.pde_bundle))
     print("CFD/FSI mesh ingestion and native partition readback passed; no physical solve claimed.")
