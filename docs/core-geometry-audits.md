@@ -734,3 +734,51 @@ Jacobian divided by its cubed vertex diameter. Ties retain the first
 candidate. The trials list records scores or rejection reasons. This
 dimensionless shape criterion does not measure flow error or wall y+.
 The mixed sweep and projected Tet4 pass are separate operations.
+
+### CORE-07T — registered STL projection and graded radial layers
+
+Use a registered, wall-only triangular surface in the same frame as the
+Tet4 mesh. STL units are mandatory. In-memory triangles use metres.
+
+```python
+from eonmesh.surface_projection import TriangleProjector
+from eonmesh.wall_refinement import refine_wall
+
+reference = TriangleProjector.from_stl("lumen-wall.stl", units="mm")
+mesh, report = refine_wall(
+    points, tets, regions, exterior, target_size=.0013,
+    project=reference, max_displacement=.00012, max_surface_error=.00007)
+```
+
+A bounding box hierarchy prunes triangles by squared distance. Each
+query considers face interiors, edges and vertices. Equal computed
+distances favor the first reference triangle. The in-memory constructor
+accepts points and zero-based triangles, up to one million faces.
+Check registration and remove caps and unrelated surfaces beforehand.
+Proximity alone cannot disambiguate adjacent branches.
+
+max_displacement bounds movement of each inserted vertex. The optional
+positive max_surface_error in metres rejects the output if the largest
+sampled distance exceeds the limit. report["surface_error"] includes the
+sample count and separate maxima at wall vertices, unique edge midpoints
+and triangle centroids. This one-sided check includes protected rims.
+It gives no continuous or symmetric Hausdorff bound. It requires a
+nearest-point projector for distances to have their intended meaning.
+
+For parallel, registered rings, both vessel_transition and
+optimize_vessel_transition accept multiple radial Wedge6 layers.
+
+```python
+mesh, info = optimize_vessel_transition(
+    sections, core_fractions=[.55,.65,.7,.8], wall_fraction=.2,
+    fluid_layers=3, solid_layers=2, fluid_growth=1.4, solid_growth=1.2)
+```
+
+Each progression starts at the lumen. Growth above one makes the first
+layer the thinnest. Fluid layers extend inward to the selected core.
+Solid layers extend outward to the prescribed outer wall. Defaults are
+one layer and unit growth on each active side. Solid spacing requires
+positive wall_fraction. fluid_spacing and solid_spacing report layer
+widths as fractions of the local lumen radius in wall-first order.
+These are radial distances, which can differ from normal distances.
+The existing cell budget, Jacobian and topology checks still apply.

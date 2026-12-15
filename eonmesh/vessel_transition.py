@@ -3,6 +3,7 @@ import numpy as np
 
 from .config import FLUID, SOLID, EXTERIOR, WALL
 from .pyramid_transition import build_transitions, _check_plane
+from .layers import fractions as layer_fractions
 from .quality import _metrics
 from .transition_msh import _triangles
 
@@ -41,7 +42,8 @@ def _core(points, lower, upper, ring, next_ring):
     return candidates[choice], scores, choice
 
 
-def vessel_transition(sections, *, core_fraction=0.7, wall_fraction=0.0):
+def vessel_transition(sections, *, core_fraction=0.7, wall_fraction=0.0,
+                      fluid_layers=1, solid_layers=1, fluid_growth=1., solid_growth=1.):
     """Generate Tet4/Pyramid5 core and Wedge6 layers from SI lumen points.
 
     sections has shape (stations, sectors, 3), without a repeated endpoint.
@@ -56,14 +58,22 @@ def vessel_transition(sections, *, core_fraction=0.7, wall_fraction=0.0):
             or type(wall_fraction) not in (float, int) or not 0 <= wall_fraction < np.inf):
         raise ValueError("invalid radial fractions")
     m, n = s.shape[:2]
-    bands = 2 if wall_fraction else 1
+    fluid = layer_fractions(fluid_layers, fluid_growth)
+    solid = layer_fractions(solid_layers, solid_growth)
+    if not wall_fraction and (solid_layers != 1 or solid_growth != 1):
+        raise ValueError("solid spacing requires a solid wall")
+    bands = fluid_layers + (solid_layers if wall_fraction else 0)
     if (m-1)*n*(3+2*bands) > 50000:
         raise ValueError("vessel exceeds transition cell budget")
     s = s.astype(float, copy=False)
     centers, offsets = _profile(s)
-    blocks = [centers, centers + core_fraction*offsets, s]
+    # Both progressions start at the prescribed lumen. Connectivity runs
+    # from the core outward, so traverse fluid spacings in reverse order.
+    blocks = [centers, centers + core_fraction*offsets]
+    blocks.extend(s - d*(1-core_fraction)*offsets for d in fluid[-2:0:-1])
+    blocks.append(s)
     if wall_fraction:
-        blocks.append(s + wall_fraction*offsets)
+        blocks.extend(s + d*wall_fraction*offsets for d in solid[1:])
     points = np.concatenate(blocks, axis=1).reshape(-1, 3)
     width = 1 + (bands+1)*n
     ids = np.arange(len(points)).reshape(m, width)
@@ -81,7 +91,7 @@ def vessel_transition(sections, *, core_fraction=0.7, wall_fraction=0.0):
                 j = (i+1) % n
                 for tri in ((inner[i], outer[i], outer[j]), (inner[i], outer[j], inner[j])):
                     wedges.append((*tri, *(v+width for v in tri)))
-                    materials.append(SOLID if band else FLUID)
+                    materials.append(SOLID if band >= fluid_layers else FLUID)
     result = build_transitions(points, tets=tets, wedges=wedges)
     if len(result["pyramids"]) != n*(m-1):
         raise ValueError("incomplete vessel transition")
@@ -103,11 +113,14 @@ def vessel_transition(sections, *, core_fraction=0.7, wall_fraction=0.0):
     mesh = dict(points=points, regions=regions, boundary=boundary,
                 **{name: result[name] for name in ("tets", "wedges", "pyramids")})
     return mesh, dict(core_mean_ratio_candidates=scores, upper_apex=choices,
+                      fluid_spacing=((1-core_fraction)*np.diff(fluid)).tolist(),
+                      solid_spacing=(wall_fraction*np.diff(solid)).tolist() if wall_fraction else [],
                       minima=result["audit"]["minima"])
 
 
 def optimize_vessel_transition(sections, *, core_fractions, wall_fraction=0.,
-                               min_tet_ratio=.01, min_pyramid_jacobian=.01):
+                               min_tet_ratio=.01, min_pyramid_jacobian=.01,
+                               fluid_layers=1, solid_layers=1, fluid_growth=1., solid_growth=1.):
     """Choose a registered-ring core fraction by worst fluid Wedge6 quality.
 
     Score each prism by minimum Jacobian divided by cubed vertex diameter.
@@ -130,7 +143,9 @@ def optimize_vessel_transition(sections, *, core_fractions, wall_fraction=0.,
         trials.append(trial)
         try:
             mesh, report = vessel_transition(sections, core_fraction=fraction,
-                                             wall_fraction=wall_fraction)
+                                             wall_fraction=wall_fraction, fluid_layers=fluid_layers,
+                                             solid_layers=solid_layers, fluid_growth=fluid_growth,
+                                             solid_growth=solid_growth)
         except ValueError as exc:
             trial["rejected"] = str(exc)
             continue
