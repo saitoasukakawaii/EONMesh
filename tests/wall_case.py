@@ -37,3 +37,14 @@ def cylinder_rings():
     phase = np.arange(12)*np.pi/6
     return np.array([np.column_stack((.002*np.cos(phase), .002*np.sin(phase),
                                       np.full(12,k*.001))) for k in range(5)])
+
+
+def reference_cylinder():
+    """Uncapped 36-sided wall in millimetres."""
+    theta = np.arange(36)*np.pi/18
+    xyz = np.array([[2*np.cos(a),2*np.sin(a),z] for z in (0.,4.) for a in theta])
+    triangles = []
+    for i in range(36):
+        j = (i+1)%36
+        triangles.extend(((i,j,j+36), (i,j+36,i+36)))
+    return xyz, np.array(triangles)

@@ -103,7 +103,7 @@ def _subdivide(faces, mids):
 
 def refine_wall(points, tets, regions, exterior, *, target_size, max_edges=32,
                 max_cells=50000, min_quality=.01, min_height=0.,
-                project=None, max_displacement=None):
+                project=None, max_displacement=None, max_surface_error=None):
     """Run one bounded wall pass in metres, returning a mesh and output audit.
 
     Supply exterior tags keyed by sorted vertex triples. In FSI the wall is
@@ -115,6 +115,10 @@ def refine_wall(points, tets, regions, exterior, *, target_size, max_edges=32,
         max_displacement = number(max_displacement, "max_displacement")
     elif max_displacement is not None:
         raise ValueError("max_displacement requires a projector")
+    if max_surface_error is not None:
+        max_surface_error = number(max_surface_error, "max_surface_error")
+        if project is None:
+            raise ValueError("surface error checking requires a projector")
     target = number(target_size, "target_size")
     floor = number(min_quality, "min_quality")
     height = number(min_height, "min_height", positive=False)
@@ -237,4 +241,10 @@ def refine_wall(points, tets, regions, exterior, *, target_size, max_edges=32,
     if project is not None:
         report.update(swept_volume_m3=swept, max_displacement_m=max_displacement,
                       area_change_m2=after["area_m2"]-before["area_m2"])
+    if max_surface_error is not None:
+        from .surface_projection import sampled_error
+        audit = sampled_error(q, actual, project)
+        if audit["max_m"] > max_surface_error:
+            raise ValueError(f"sampled wall error {audit['max_m']} exceeds {max_surface_error} m")
+        report["surface_error"] = dict(audit, limit_m=max_surface_error)
     return mesh, report

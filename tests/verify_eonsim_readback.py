@@ -88,7 +88,7 @@ def make_transition_case(directory):
                          for tag,(count,area) in patches.items()})
 
 
-def make_stenosis_case(directory):
+def make_stenosis_case(directory, fluid_layers=1, solid_layers=1):
     """Regular polygon frusta with a half-radius throat, in metres."""
     n = 12
     radii = np.array([2.,2.,1.5,1.,1.5,2.,2.]) * .001
@@ -97,7 +97,8 @@ def make_stenosis_case(directory):
     rings = np.array([np.column_stack((r*np.cos(phase), r*np.sin(phase), np.full(n,k*dz)))
                       for k,r in enumerate(radii)])
     mesh, trial = optimize_vessel_transition(
-        rings, core_fractions=[.55,.65,.7,.8], wall_fraction=.2)
+        rings, core_fractions=[.55,.65,.7,.8], wall_fraction=.2,
+        fluid_layers=fluid_layers, solid_layers=solid_layers, fluid_growth=1.4, solid_growth=1.2)
     assert trial["min_fluid_wedge_quality"] >= trial["trials"][2]["min_fluid_wedge_quality"]
     directory.with_suffix(".json").write_text(json.dumps(trial, allow_nan=False), encoding="utf8")
     write_transition_msh(directory, **mesh)
@@ -109,11 +110,14 @@ def make_stenosis_case(directory):
     exterior = float(n*math.sin(math.pi/n)*np.sum(1.2*(a+b)*slant))
     cap = float(area*radii[0]**2)
     count = n*(len(radii)-1)
-    patches = {1:(3*n,cap), 2:(3*n,cap), 11:(2*n,.44*cap), 12:(2*n,.44*cap),
-               14:(2*count,exterior)}
-    return dict(points=(3*n+1)*len(radii), tetrahedra=15*count, exterior_faces=10*n+2*count,
-                regions={"10":dict(tetrahedra=9*count, volume={"sum":volume}),
-                         "20":dict(tetrahedra=6*count, volume={"sum":.44*volume})},
+    fluid_cap, solid_cap = (1+2*fluid_layers)*n, 2*solid_layers*n
+    patches = {1:(fluid_cap,cap), 2:(fluid_cap,cap),
+               11:(solid_cap,.44*cap), 12:(solid_cap,.44*cap), 14:(2*count,exterior)}
+    fluid_count, solid_count = 3*fluid_cap*(len(radii)-1), 3*solid_cap*(len(radii)-1)
+    return dict(points=((1+fluid_layers+solid_layers)*n+1)*len(radii),
+                tetrahedra=fluid_count+solid_count, exterior_faces=2*(fluid_cap+solid_cap+count),
+                regions={"10":dict(tetrahedra=fluid_count, volume={"sum":volume}),
+                         "20":dict(tetrahedra=solid_count, volume={"sum":.44*volume})},
                 patches={str(tag):dict(triangles=num, area_m2=value)
                          for tag,(num,value) in patches.items()})
 
@@ -212,6 +216,9 @@ def main():
     stenosis = a.output / "stenosis"
     expected = make_stenosis_case(stenosis)
     verify(a.reader, stenosis, a.output / "stenosis-native", "fsi", expected)
+    layered = a.output / "layered"
+    expected = make_stenosis_case(layered, fluid_layers=3, solid_layers=2)
+    verify(a.reader, layered, a.output / "layered-native", "fsi", expected)
     bend = a.output / "bend"
     expected = make_bend_case(bend)
     verify(a.reader, bend, a.output / "bend-native", "fsi", expected)
