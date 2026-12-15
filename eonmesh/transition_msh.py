@@ -1,4 +1,5 @@
 """Gmsh 2.2 ASCII mixed mesh and matching per-domain Tet4 companions."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -60,7 +61,24 @@ def _domain(path, points, tets, region, boundary):
     if tags or len(surfaces) != len(boundary):
         raise ValueError("missing or repeated Tet4 boundary triangles")
     _msh(path, points[ids], surfaces + [(4, region, row) for row in local])
-    return len(local)
+    return len(local), ids
+
+
+def _interface_map(domains, node_ids):
+    fluid, solid = domains[FLUID], domains[SOLID]
+    if {tag for _, tag in fluid} & {tag for _, tag in solid}:
+        raise ValueError("FSI domains require disjoint boundary tags")
+    triangles = [tri for tri, tag in fluid if tag == WALL]
+    nodes = sorted({v for tri in triangles for v in tri})
+    shared = np.intersect1d(node_ids[FLUID], node_ids[SOLID])
+    if not nodes or not np.array_equal(shared, nodes):
+        raise ValueError("shared domain nodes differ from the FSI interface")
+    # All three columns are one-based IDs in the published Gmsh files.
+    rows = np.column_stack((nodes, np.searchsorted(node_ids[FLUID], nodes),
+                            np.searchsorted(node_ids[SOLID], nodes))) + 1
+    return dict(version=1, columns=["mixed", "fluid", "solid"], nodes=rows.tolist(),
+                fluid_tag=WALL, solid_tag=INTERFACE,
+                mixed_triangles=(np.asarray(triangles) + 1).tolist())
 
 
 def write_transition_msh(directory, points, *, regions, boundary,
@@ -126,7 +144,7 @@ def write_transition_msh(directory, points, *, regions, boundary,
     volumes = np.bincount(parents, weights=check.volumes, minlength=len(cells))
     if not np.allclose(volumes, audit["volumes"], rtol=1e-10, atol=0):
         raise ValueError("Tet4 subdivision changed parent volume")
-    counts = {}
+    counts, node_ids = {}, {}
     with TemporaryDirectory(dir=target.parent) as tmp:
         stage = Path(tmp) / "mesh"
         stage.mkdir()
@@ -135,7 +153,10 @@ def write_transition_msh(directory, points, *, regions, boundary,
         _msh(stage / "mixed.msh", p, records)
         for region, faces in domains.items():
             name = "fluid.msh" if region == FLUID else "solid.msh"
-            counts[name] = _domain(stage / name, p, children[child_regions == region],
-                                   region, faces)
+            counts[name], node_ids[region] = _domain(
+                stage / name, p, children[child_regions == region], region, faces)
+        if len(domains) == 2:
+            mapping = _interface_map(domains, node_ids)
+            (stage / "interface.json").write_text(json.dumps(mapping) + "\n", encoding="utf8")
         stage.rename(target)
     return counts
