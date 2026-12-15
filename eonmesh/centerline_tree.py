@@ -83,7 +83,8 @@ def _cap_centers(points, cells, regions, exterior):
     return centers
 
 
-def _infer(lines, caps, tolerance):
+def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation):
+    paths = {}
     parent, children, terminals = {}, {}, {}
     matches = []
     root = None
@@ -93,10 +94,10 @@ def _infer(lines, caps, tolerance):
         start = tuple(path[0])
         if root is None:
             root = start
-            d = np.linalg.norm(xyz-path[0], axis=1)
-            if d[0] > tolerance or np.count_nonzero(d <= tolerance) != 1:
-                raise ValueError("unmatched or ambiguous centerline inlet")
-        if start != root:
+        d = np.linalg.norm(xyz-path[0], axis=1)
+        if d[0] > tolerance or np.count_nonzero(d <= tolerance) != 1:
+            raise ValueError("unmatched or ambiguous centerline inlet")
+        if not prefix_tolerance and start != root:
             raise ValueError("centerlines must share the same inlet sample")
         d = np.linalg.norm(xyz-path[-1], axis=1)
         hits = np.flatnonzero(d <= tolerance)
@@ -105,8 +106,12 @@ def _infer(lines, caps, tolerance):
         tag = keys[hits[0]]
         if label is not None and label != tag:
             raise ValueError("centerline tag disagrees with outlet position")
-        if tag in terminals.values():
+        if tag in paths:
             raise ValueError("multiple paths matched one outlet")
+        paths[tag] = path
+        matches.append(dict(path_index=i, outlet=tag, distance_m=float(d[hits[0]])))
+        if prefix_tolerance:
+            continue
         previous = root
         for point in path[1:]:
             node = tuple(point)
@@ -114,10 +119,15 @@ def _infer(lines, caps, tolerance):
                 raise ValueError("centerline cycle, repeated point or reconvergence")
             children.setdefault(previous, set()).add(node)
             previous = node
+        if previous in terminals:
+            raise ValueError("duplicate centerline endpoint")
         terminals[previous] = tag
-        matches.append(dict(path_index=i, outlet=tag, distance_m=float(d[hits[0]])))
-    if set(terminals.values()) != set(keys[1:]):
+    if set(paths) != set(keys[1:]):
         raise ValueError("centerlines must cover all outlets")
+    if prefix_tolerance:
+        from .prefix_match import infer_prefixes
+        tree, locations = infer_prefixes(paths, prefix_tolerance, allow_multifurcation)
+        return tree, matches, locations
     if terminals.keys() & children.keys():
         raise ValueError("centerline ends inside another path")
 
@@ -129,27 +139,30 @@ def _infer(lines, caps, tolerance):
             node = next(iter(children[node]))
         if node in terminals:
             return terminals[node], [terminals[node]]
-        if len(children[node]) != 2:
+        if len(children[node]) != 2 and not allow_multifurcation:
             raise ValueError("expected a binary centerline split")
         branches = [visit(child, depth+1) for child in children[node]]
         branches.sort(key=lambda item: item[1])
-        (left, a), (right, b) = branches
-        leaves = sorted(a+b)
+        leaves = sorted(t for _,group in branches for t in group)
         locations[tuple(leaves)] = np.asarray(node)
-        return (left, right), leaves
+        return tuple(subtree for subtree,_ in branches), leaves
 
     tree, _ = visit(root, 0)
     return tree, matches, locations
 
 
 def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
-                            match_tolerance, max_edges=32, min_quality=.01):
-    """Infer a binary tree from EONMesh Lines or an EONMedImage paths document.
+                            match_tolerance, max_edges=32, min_quality=.01,
+                            prefix_tolerance=0., allow_multifurcation=False):
+    """Infer an outlet tree from EONMesh Lines or an EONMedImage paths document.
 
     The input mesh, radius and cap matching tolerance use metres. Medical
     samples are LPS/mm and require a registered LPS mesh.
     """
     tolerance = number(match_tolerance, "match_tolerance")
+    prefix_tolerance = number(prefix_tolerance, "prefix_tolerance", positive=False)
+    if prefix_tolerance < 0 or type(allow_multifurcation) is not bool:
+        raise ValueError("invalid prefix tolerance or multifurcation option")
     radius = number(radius, "radius")
     p, t, r = map(np.asarray, (points, tets, regions))
     if t.ndim != 2 or len(t) > 50000:
@@ -158,14 +171,16 @@ def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
     caps = _cap_centers(p, t, r, boundary)
     if len(t)*(len(caps)-1) > 4000000:
         raise ValueError("outlet distance work budget exceeded")
-    tree, matches, locations = _infer(lines, caps, tolerance)
+    tree, matches, locations = _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation)
     mesh, report = refine_junction(p, t, r, boundary, radius=radius, outlet_tree=tree,
-                                   max_edges=max_edges, min_quality=min_quality)
+                                   max_edges=max_edges, min_quality=min_quality,
+                                   allow_multifurcation=allow_multifurcation)
     for item in report["junctions"]:
         center = locations[tuple(item["outlets"])]
         offset = float(np.linalg.norm(center-item["junction_m"]))
         if not np.isfinite(offset) or offset > radius:
             raise ValueError("centerline junction outside refinement radius")
         item.update(centerline_m=center.tolist(), offset_m=offset)
-    report.update(outlet_tree=tree, path_matches=matches)
+    report.update(outlet_tree=tree, path_matches=matches, prefix_tolerance_m=prefix_tolerance,
+                  allow_multifurcation=allow_multifurcation)
     return mesh, report

@@ -46,7 +46,9 @@ def assign_tree_ports(openings, inlet_hint, outlet_axis):
         dict(id=openings[rest[i]]["id"], tag=101+j) for j,i in enumerate(order)]
 
 
-def _outlets(tree):
+def _outlets(tree, allow_multifurcation=False):
+    if type(allow_multifurcation) is not bool:
+        raise ValueError("allow_multifurcation must be boolean")
     leaves = set()
     def visit(node, depth):
         if depth > 64:
@@ -55,9 +57,10 @@ def _outlets(tree):
             if node in leaves:
                 raise ValueError("duplicate outlet in tree")
             leaves.add(node)
-        elif isinstance(node, (tuple, list)) and len(node) == 2:
-            visit(node[0], depth+1)
-            visit(node[1], depth+1)
+        elif (isinstance(node, (tuple, list)) and len(node) >= 2
+              and (allow_multifurcation or len(node) == 2)):
+            for child in node:
+                visit(child, depth+1)
         else:
             raise ValueError("expected a binary outlet tree with integer tags 2 or >= 100")
     visit(tree, 0)
@@ -110,13 +113,15 @@ def _junctions(points, cells, regions, analysis, tags, radius, tree):
     def locate(node):
         if type(node) is int:
             return cap_distance(node), [node], None
-        left, a, first = locate(node[0])
-        right, b, second = locate(node[1])
-        root = int(np.argmin(inlet + (left + right)))
-        if any(i is not None and inlet[i] <= inlet[root] for i in (first, second)):
+        children = [locate(child) for child in node]
+        children.sort(key=lambda child: child[1])
+        distances = [child[0] for child in children]
+        root = int(np.argmin(inlet + sum(distances)))
+        if any(i is not None and inlet[i] <= inlet[root] for _,_,i in children):
             raise ValueError("outlet tree has unresolved or reversed junctions")
-        nodes.append((root, sorted(a+b)))
-        return np.minimum(left, right), a+b, root
+        leaves = sorted(t for _,group,_ in children for t in group)
+        nodes.append((root, leaves))
+        return np.minimum.reduce(distances), leaves, root
 
     locate(tree)
     if len({i for i,_ in nodes}) != len(nodes):
@@ -137,7 +142,7 @@ def _junctions(points, cells, regions, analysis, tags, radius, tree):
 
 def bifurcation_mesh(path, *, inlet_hint, outlet_axis, max_volume, junction_radius,
                      scale=1., wall=None, max_edges=32, min_quality=.01,
-                     outlet_tree=(101,102)):
+                     outlet_tree=(101,102), allow_multifurcation=False):
     """Mesh an open branching surface. Length inputs use source units, output is SI."""
     from .surface_prep import inspect
     from .surface import generate
@@ -148,7 +153,7 @@ def bifurcation_mesh(path, *, inlet_hint, outlet_axis, max_volume, junction_radi
     if not np.isfinite(radius):
         raise ValueError("invalid scaled junction radius")
     ports = assign_tree_ports(inspect(path)["openings"], inlet_hint, outlet_axis)
-    if _outlets(outlet_tree) != {port["tag"] for port in ports[1:]}:
+    if _outlets(outlet_tree, allow_multifurcation) != {port["tag"] for port in ports[1:]}:
         raise ValueError("outlet tree does not cover every surface outlet")
     config = dict(type="surface", path=path.name, ports=ports, max_volume=max_volume)
     if wall is not None:
@@ -156,14 +161,14 @@ def bifurcation_mesh(path, *, inlet_hint, outlet_axis, max_volume, junction_radi
     p, t, r, boundary = generate(config, scale, path)
     mesh, report = refine_junction(p, t, r, boundary, radius=radius,
                                    max_edges=max_edges, min_quality=min_quality,
-                                   outlet_tree=outlet_tree)
+                                   outlet_tree=outlet_tree, allow_multifurcation=allow_multifurcation)
     report["ports"] = ports
     return mesh, report
 
 
 def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, min_quality=.01,
-                    outlet_tree=(101,102)):
-    """Refine existing SI Tet4 data with one inlet and a binary outlet tree."""
+                    outlet_tree=(101,102), allow_multifurcation=False):
+    """Refine existing SI Tet4 data with one inlet and an explicit outlet tree."""
     from .refine import refine, evaluate_star
 
     radius = number(radius, "radius")
@@ -178,7 +183,7 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
     t = t.astype(np.intp, copy=False)
     tags = label_faces(before, boundary)
     fluid_tags = set(tags[(before.neighbors < 0) & (r[before.owners] == FLUID)])
-    outlets = _outlets(outlet_tree)
+    outlets = _outlets(outlet_tree, allow_multifurcation)
     if len(t)*len(outlets) > 4000000:
         raise ValueError("outlet distance work budget exceeded")
     if fluid_tags - {1, 3} - outlets:
