@@ -1,0 +1,106 @@
+"""Single-branch mixed vessel mesh from registered, parallel lumen rings."""
+import numpy as np
+
+from .config import FLUID, SOLID, EXTERIOR, WALL
+from .pyramid_transition import build_transitions, _check_plane
+from .quality import _metrics
+from .transition_msh import _triangles
+
+
+def _profile(points):
+    if np.any(np.diff(points[:, 0, 2]) <= 0) or np.any(np.ptp(points[:, :, 2], axis=1)):
+        raise ValueError("expected constant z per ring and increasing station z")
+    centers = points[:, :1] + (points - points[:, :1]).mean(axis=1, keepdims=True)
+    offsets = points - centers
+    scale = np.abs(offsets).max(axis=(1, 2))
+    if not np.isfinite(scale).all() or np.any(scale <= 0):
+        raise ValueError("invalid ring extent")
+    profile = offsets / scale[:, None, None]
+    if not np.allclose(profile, profile[:1], atol=1e-12, rtol=0):
+        raise ValueError("registered rings must agree up to translation and uniform scaling")
+    x, y = profile[0, :, :2].T
+    u, v = np.roll(x, -1), np.roll(y, -1)
+    turns = np.arctan2(x*v-y*u, x*u+y*v)
+    if np.any(turns <= 0) or not np.isclose(turns.sum(), 2*np.pi, atol=1e-12, rtol=0):
+        raise ValueError("expected a single counterclockwise star-shaped ring")
+    return centers, offsets
+
+
+def _core(points, lower, upper, ring, next_ring):
+    # A common apex choice across the slab keeps radial faces conforming.
+    candidates = [[], []]
+    for i, j in zip(range(len(ring)), np.roll(np.arange(len(ring)), -1)):
+        a, b, A, B = ring[i], ring[j], next_ring[i], next_ring[j]
+        for tri in _triangles((a,A,B,b)):
+            candidates[0].append((*tri, lower))
+            candidates[1].append((*tri, upper))
+        candidates[0].append((lower, upper, A, B))
+        candidates[1].append((lower, a, b, upper))
+    scores = [float(_metrics(points, np.asarray(t))[1].min()) for t in candidates]
+    choice = int(scores[1] > scores[0])
+    return candidates[choice], scores, choice
+
+
+def vessel_transition(sections, *, core_fraction=0.7, wall_fraction=0.0):
+    """Generate Tet4/Pyramid5 core and Wedge6 layers from SI lumen points.
+
+    sections has shape (stations, sectors, 3), without a repeated endpoint.
+    The optional solid thickness is a fraction of each local radial vector.
+    The returned mesh dictionary can be passed to write_transition_msh.
+    """
+    s = np.asarray(sections)
+    if (s.ndim != 3 or s.shape[2] != 3 or len(s) < 2 or s.shape[1] < 3
+            or s.dtype.kind not in "iuf" or not np.isfinite(s).all()):
+        raise ValueError("invalid lumen sections")
+    if (type(core_fraction) not in (float, int) or not 0 < core_fraction < 1
+            or type(wall_fraction) not in (float, int) or not 0 <= wall_fraction < np.inf):
+        raise ValueError("invalid radial fractions")
+    m, n = s.shape[:2]
+    bands = 2 if wall_fraction else 1
+    if (m-1)*n*(3+2*bands) > 50000:
+        raise ValueError("vessel exceeds transition cell budget")
+    s = s.astype(float, copy=False)
+    centers, offsets = _profile(s)
+    blocks = [centers, centers + core_fraction*offsets, s]
+    if wall_fraction:
+        blocks.append(s + wall_fraction*offsets)
+    points = np.concatenate(blocks, axis=1).reshape(-1, 3)
+    width = 1 + (bands+1)*n
+    ids = np.arange(len(points)).reshape(m, width)
+    rings = ids[:, 1:].reshape(m, bands+1, n)
+    tets, wedges, materials, scores, choices = [], [], [], [], []
+    for k in range(m-1):
+        core, score, choice = _core(points, ids[k,0], ids[k+1,0],
+                                    rings[k,0], rings[k+1,0])
+        tets.extend(core)
+        scores.append(score)
+        choices.append(choice)
+        for band in range(bands):
+            inner, outer = rings[k, band:band+2]
+            for i in range(n):
+                j = (i+1) % n
+                for tri in ((inner[i], outer[i], outer[j]), (inner[i], outer[j], inner[j])):
+                    wedges.append((*tri, *(v+width for v in tri)))
+                    materials.append(SOLID if band else FLUID)
+    result = build_transitions(points, tets=tets, wedges=wedges)
+    if len(result["pyramids"]) != n*(m-1):
+        raise ValueError("incomplete vessel transition")
+    regions = np.asarray([FLUID]*len(result["tets"]) + materials
+                         + [FLUID]*len(result["pyramids"]))
+    boundary = []
+    for face, owner, neighbor in result["audit"]["faces"]:
+        if len(face) == 4:
+            _check_plane(points[list(face)])
+        if neighbor >= 0:
+            continue
+        if max(face) < width or min(face) >= len(points)-width:
+            tag = (11 if regions[owner] == SOLID else 1) + int(min(face) >= len(points)-width)
+        else:
+            if any(v % width < width-n for v in face):
+                raise ValueError("unexpected interior crack")
+            tag = EXTERIOR if wall_fraction else WALL
+        boundary.append((face, tag))
+    mesh = dict(points=points, regions=regions, boundary=boundary,
+                **{name: result[name] for name in ("tets", "wedges", "pyramids")})
+    return mesh, dict(core_mean_ratio_candidates=scores, upper_apex=choices,
+                      minima=result["audit"]["minima"])
