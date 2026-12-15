@@ -301,3 +301,42 @@ The native test uses an independently specified faceted quarter torus
 with a 12 mm bend radius, 2 mm lumen radius and 20% radial wall. It
 compares joined volumes and patch areas against polygonal sector and
 trapezoid formulas before checking the 1/2/4-rank partitions.
+
+### CORE-07I — three-port surface and junction refinement
+
+Use an existing open, connected Y lumen with three planar openings.
+Install the surface extras for TetGen and libigl/CGAL. The inlet hint
+and volume/length controls are in source coordinates. The scale converts
+lengths to metres. The returned mesh uses SI coordinates.
+
+```python
+from eonmesh.bifurcation import bifurcation_mesh
+from eonmesh.transition_msh import write_transition_msh
+
+mesh, report = bifurcation_mesh(
+    "examples/branch.obj", scale=.001, inlet_hint=[0,0,-3], outlet_axis=[1,0,0],
+    max_volume=.05, junction_radius=1.5, max_edges=16,
+    wall=dict(thickness=.18, layers=2, smoothing_iterations=5))
+write_transition_msh("branch-exchange", **mesh)
+```
+
+Tag 1 goes to the opening whose mean vertex position is nearest the hint.
+The two remaining centers receive 101 and 102 by increasing projection
+on outlet_axis. Ambiguous choices fail. Confirm the returned port IDs
+against the source anatomy. These geometric choices cannot infer flow.
+
+For existing conforming Tet4 data use
+`refine_junction(points, tets, regions, exterior, radius=.0015)` with
+metre coordinates and a dictionary from sorted zero-based exterior
+triangles to tags. The junction estimate minimizes the sum of distances
+from the three cap cell sets on the fluid face-adjacency graph. Edges
+are weighted by centroid distance. The radius is a graph distance.
+Only complete interior edge stars whose parent cells lie in that ball
+may split. The child mean-ratio floor defaults to 0.01. No eligible
+split is an error. The exchange limit is 50,000 cells before and after
+refinement. The graph estimate is mesh dependent and does not identify
+an anatomical landmark or generate a missing branch from centerlines.
+
+The full surface test uses the synthetic Y fixture with two wall layers.
+A separate native CFD import test uses a three-port orthogonal duct
+with known volume and patch areas for 1/2/4-rank partition checks.

@@ -9,7 +9,6 @@ from itertools import combinations
 import numpy as np
 
 from .quality import analyze, _metrics
-from .partition import partition_cells
 
 EDGES=np.array(list(combinations(range(4),2)))
 
@@ -87,7 +86,11 @@ def refine(points,cells,regions,marked,config,*,evaluator=None):
         for edge in combinations(sorted(t),2):
             if edge in incidence:
                 incidence[edge].append(i)
-    owner=partition_cells(points,cells,p["parts"])
+    if p["parts"] == 1:
+        owner = np.zeros(len(cells), dtype=np.int32)
+    else:
+        from .partition import partition_cells
+        owner = partition_cells(points, cells, p["parts"])
     used=set();stars=[]
     # Reserve disjoint cell stars. Sharing a vertex is allowed, sharing a cell
     # is not: each split affects the two faces containing the split edge.
