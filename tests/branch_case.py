@@ -38,3 +38,12 @@ def duct(*, tree=False):
             tag = 102
         boundary[tuple(sorted(face))] = tag
     return p*.001, t, r, boundary
+
+
+def tree_paths():
+    """EONMedImage paths.json layout, deliberately not ordered by outlet."""
+    trunk = [[0,-5,1], [0,0,1]]
+    paths = [trunk + [[6,0,1],[11,0,1]], trunk + [[-5,0,1]],
+             trunk + [[6,0,1],[6,5,1]]]
+    return {"coordinate_system":"LPS", "units":"mm",
+            "paths":[{"points":path, "radii_mm":[1.]*len(path)} for path in paths]}

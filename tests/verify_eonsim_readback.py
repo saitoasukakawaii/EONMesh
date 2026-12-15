@@ -9,7 +9,8 @@ import numpy as np
 
 from eonmesh.bundle import build, check
 from eonmesh.bifurcation import refine_junction
-from branch_case import duct
+from branch_case import duct, tree_paths
+from eonmesh.centerline_tree import refine_from_centerlines
 from eonmesh.transition_msh import write_transition_msh
 from eonmesh.vessel_transition import vessel_transition
 from eonmesh.curved_vessel import curved_vessel
@@ -187,7 +188,13 @@ def main():
     tree = a.output / "tree"
     mesh, stats = refine_junction(*duct(tree=True), radius=.003, max_edges=4,
                                   outlet_tree=(101, (102, 103)))
-    write_transition_msh(tree, **mesh)
+    inferred, auto = refine_from_centerlines(*duct(tree=True), tree_paths(),
+                                             radius=.003, match_tolerance=.0001, max_edges=4)
+    assert auto["outlet_tree"] == (101, (102, 103))
+    for field in ("points", "tets", "regions"):
+        np.testing.assert_array_equal(mesh[field], inferred[field])
+    (a.output/"tree-inference.json").write_text(json.dumps(auto, allow_nan=False), encoding="utf8")
+    write_transition_msh(tree, **inferred)
     # Footprint 48 mm² and perimeter 52 mm, extruded through 2 mm.
     patches = {str(k):dict(domain="fluid", triangles=8, area_m2=4e-6)
                for k in (1,101,102,103)}
