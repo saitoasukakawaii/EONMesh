@@ -9,6 +9,7 @@ import numpy as np
 
 from eonmesh.bundle import build, check
 from eonmesh.transition_msh import write_transition_msh
+from eonmesh.vessel_transition import vessel_transition
 
 
 def verify(reader, bundle, output, mode, quality):
@@ -81,6 +82,33 @@ def make_transition_case(directory):
                          for tag,(count,area) in patches.items()})
 
 
+def make_stenosis_case(directory):
+    """Regular polygon frusta with a half-radius throat, in metres."""
+    n = 12
+    radii = np.array([2.,2.,1.5,1.,1.5,2.,2.]) * .001
+    dz = .001
+    phase = 2*np.pi*np.arange(n)/n
+    rings = np.array([np.column_stack((r*np.cos(phase), r*np.sin(phase), np.full(n,k*dz)))
+                      for k,r in enumerate(radii)])
+    mesh, _ = vessel_transition(rings, wall_fraction=.2)
+    write_transition_msh(directory, **mesh)
+    # Analytic polygon frusta, independent of the generated cells.
+    area = n*math.sin(2*math.pi/n)/2
+    a, b = radii[:-1], radii[1:]
+    volume = float(area*dz*np.sum(a*a+a*b+b*b)/3)
+    slant = np.hypot(dz, 1.2*(b-a)*math.cos(math.pi/n))
+    exterior = float(n*math.sin(math.pi/n)*np.sum(1.2*(a+b)*slant))
+    cap = float(area*radii[0]**2)
+    count = n*(len(radii)-1)
+    patches = {1:(3*n,cap), 2:(3*n,cap), 11:(2*n,.44*cap), 12:(2*n,.44*cap),
+               14:(2*count,exterior)}
+    return dict(points=(3*n+1)*len(radii), tetrahedra=15*count, exterior_faces=10*n+2*count,
+                regions={"10":dict(tetrahedra=9*count, volume={"sum":volume}),
+                         "20":dict(tetrahedra=6*count, volume={"sum":.44*volume})},
+                patches={str(tag):dict(triangles=num, area_m2=value)
+                         for tag,(num,value) in patches.items()})
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("reader",type=Path)
@@ -106,6 +134,9 @@ def main():
     transition = a.output / "transition"
     expected = make_transition_case(transition)
     verify(a.reader, transition, a.output / "transition-native", "fsi", expected)
+    stenosis = a.output / "stenosis"
+    expected = make_stenosis_case(stenosis)
+    verify(a.reader, stenosis, a.output / "stenosis-native", "fsi", expected)
     if a.pde_bundle:
         verify(a.reader,a.pde_bundle,a.output/"pde-native","fsi",check(a.pde_bundle))
     print("CFD/FSI mesh ingestion and native partition readback passed; no physical solve claimed.")

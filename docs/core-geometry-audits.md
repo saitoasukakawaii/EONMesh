@@ -220,3 +220,41 @@ checks ownership, tags and ordered connectivity on every native METIS/HDF5
 partition at 1, 2 and 4 ranks. The reader consumes the two domain MSH
 files directly and matches them independently of the JSON mapping.
 This test covers import and partition preparation only.
+
+### CORE-07G — single-branch vessel transition generator
+
+Supply lumen coordinates in metres with shape (stations, sectors, 3).
+Each station has constant z, increasing along the branch. Use corresponding
+counterclockwise points without repeating the first point. The profile
+must be star-shaped about the vertex mean and retain its shape up to
+uniform scaling and lateral translation. Nonuniform distortion, twist,
+bifurcations and oblique stations are outside this generator's scope.
+
+```python
+import numpy as np
+from eonmesh.vessel_transition import vessel_transition
+from eonmesh.transition_msh import write_transition_msh
+
+theta = np.arange(12)*np.pi/6
+sections = .001*np.array([
+    np.column_stack((r*np.cos(theta), r*np.sin(theta), np.full(12,k)))
+    for k,r in enumerate([2,2,1.5,1,1.5,2,2])])
+mesh, quality = vessel_transition(sections, core_fraction=.7, wall_fraction=.2)
+write_transition_msh("stenosis", **mesh)
+```
+
+One Wedge6 band fills the fluid between the scaled core and the supplied
+lumen. A positive wall_fraction adds a solid band with thickness measured
+along each radial vector. Zero selects fluid only. The input lumen points
+are retained exactly. For each slab the generator scores two conforming
+core decompositions by their worst Tet4 mean ratio and selects the larger
+score. It then detects split wedge faces and coalesces compatible pairs
+into Pyramid5 cells. The report records the two candidate scores in
+lower/upper order and the selected index per slab. This local objective
+does not optimize all wedge or pyramid metrics. The pre-conversion mesh
+is bounded at 50,000 cells.
+
+The native integration fixture above uses a synthetic 50% radius stenosis.
+Its polygonal frusta give independent expected volumes and patch areas
+for joined FSI import and 1/2/4-rank partition readback. No patient-data
+qualification or flow solution is implied.
