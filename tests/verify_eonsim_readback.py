@@ -9,7 +9,7 @@ import numpy as np
 
 from eonmesh.bundle import build, check
 from eonmesh.bifurcation import refine_junction
-from branch_case import duct, tree_paths
+from branch_case import duct, tree_paths, cross_paths
 from eonmesh.centerline_tree import refine_from_centerlines
 from eonmesh.transition_msh import write_transition_msh
 from eonmesh.vessel_transition import vessel_transition
@@ -203,6 +203,21 @@ def main():
     expected = dict(points=225+len(stats["splits"]), tetrahedra=count, exterior_faces=400,
                     regions={"10":dict(tetrahedra=count, volume={"sum":96e-9})}, patches=patches)
     verify(a.reader, tree, a.output / "tree-native", "cfd", expected)
+    cross = a.output / "trifurcation"
+    inferred, auto = refine_from_centerlines(
+        *duct(cross=True), cross_paths(), radius=.003, match_tolerance=.0001,
+        prefix_tolerance=.00005, allow_multifurcation=True, max_edges=4)
+    assert auto["outlet_tree"] == (101,102,103) and len(auto["junctions"]) == 1
+    (a.output/"trifurcation.json").write_text(json.dumps(auto, allow_nan=False), encoding="utf8")
+    write_transition_msh(cross, **inferred)
+    # 36 mm² cross footprint, 40 mm perimeter, depth 2 mm.
+    patches = {str(k):dict(domain="fluid", triangles=8, area_m2=4e-6)
+               for k in (1,101,102,103)}
+    patches["3"] = dict(domain="fluid", triangles=272, area_m2=136e-6)
+    count = 432 + sum(len(entry["cells"]) for entry in auto["splits"])
+    expected = dict(points=171+len(auto["splits"]), tetrahedra=count, exterior_faces=304,
+                    regions={"10":dict(tetrahedra=count, volume={"sum":72e-9})}, patches=patches)
+    verify(a.reader, cross, a.output / "trifurcation-native", "cfd", expected)
     if a.pde_bundle:
         verify(a.reader,a.pde_bundle,a.output/"pde-native","fsi",check(a.pde_bundle))
     print("CFD/FSI mesh ingestion and native partition readback passed; no physical solve claimed.")
