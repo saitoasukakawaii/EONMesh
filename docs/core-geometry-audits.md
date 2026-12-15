@@ -197,3 +197,26 @@ assert counts == {"fluid.msh": 3, "solid.msh": 3}
   Reconstructed oriented faces must exactly match the tagged triangles.
   The output directory must be new. No conversion of units, field
   interpolation, solver case configuration or physical solve is performed.
+
+### CORE-07F — FSI interface IDs and native partition readback
+
+Two-domain exports include `interface.json` version 1. Each row of
+`nodes` contains one-based node IDs for mixed.msh, fluid.msh and solid.msh
+in that order. The rows are sorted by mixed ID. `mixed_triangles` lists
+the triangulated interface in mixed node IDs, outward from the fluid.
+Reverse the cycle on the solid side. The IDs describe the exported files,
+not solver algebraic indices or rank-local numbering.
+
+The native reader requires disjoint physical boundary tags across the
+two domains, including interface IDs 3 and 13. The exporter rejects
+collisions and any point shared outside the matched interface before
+publishing the directory. Single-domain exports have no interface file.
+
+The PDE backend integration workflow exercises an eight-slab, millimetre
+scale box/prism fixture through the pinned EONSim FSI importer. It checks
+the joined Tet4 counts (53 nodes, 120 cells, 86 exterior triangles),
+regional volumes and patch areas against analytic expectations, then
+checks ownership, tags and ordered connectivity on every native METIS/HDF5
+partition at 1, 2 and 4 ranks. The reader consumes the two domain MSH
+files directly and matches them independently of the JSON mapping.
+This test covers import and partition preparation only.

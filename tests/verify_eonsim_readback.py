@@ -5,7 +5,10 @@ import math
 import subprocess
 from pathlib import Path
 
+import numpy as np
+
 from eonmesh.bundle import build, check
+from eonmesh.transition_msh import write_transition_msh
 
 
 def verify(reader, bundle, output, mode, quality):
@@ -40,6 +43,44 @@ def verify(reader, bundle, output, mode, quality):
     print(mode, bundle.name, "PASS")
 
 
+def make_transition_case(directory):
+    """Analytic prism and box joined across a planar FSI transition."""
+    n = 8
+    points = [(x, y, k) for k in range(n+1)
+              for x, y in ((0,0), (1,0), (0,1), (0,-1), (1,-1))]
+    tets, wedges, pyramids, boundary = [], [], [], []
+    for k in range(n):
+        a,b,c,d,e,A,B,C,D,E = range(5*k, 5*k+10)
+        center = len(points)
+        points.append((.5, -.5, k+.5))
+        wedges.append((a,b,c,A,B,C))
+        pyramids.append((a,b,B,A,center))
+        boundary.extend([((b,c,C,B),14), ((c,a,A,C),14)])
+        # Use a fixed A-E diagonal on both copies of a horizontal face.
+        for face, tag in (((d,e,E,D),4), ((e,b,B,E),4), ((a,d,D,A),4),
+                          ((a,b,e,d),1 if k == 0 else None),
+                          ((A,D,E,B),2 if k == n-1 else None)):
+            u,v,w,x = face
+            tets.extend([(center,u,v,w), (center,u,w,x)])
+            if tag is not None:
+                boundary.extend([((u,v,w),tag), ((u,w,x),tag)])
+        if k == 0:
+            boundary.append(((a,b,c),11))
+        if k == n-1:
+            boundary.append(((A,B,C),12))
+    write_transition_msh(directory, np.asarray(points)*.001, tets=tets,
+                         wedges=wedges, pyramids=pyramids, boundary=boundary,
+                         regions=[10]*len(tets)+[20]*n+[10]*n)
+    # Closed-form expectations independent of the mesh quality kernels.
+    patches = {1:(2,1.), 2:(2,1.), 4:(6*n,3*n), 11:(1,.5), 12:(1,.5),
+               14:(4*n,n*(1+math.sqrt(2)))}
+    return dict(points=5*(n+1)+n, tetrahedra=15*n, exterior_faces=10*n+6,
+                regions={"10":dict(tetrahedra=12*n, volume={"sum":n*1e-9}),
+                         "20":dict(tetrahedra=3*n, volume={"sum":n*.5e-9})},
+                patches={str(tag):dict(triangles=count, area_m2=area*1e-6)
+                         for tag,(count,area) in patches.items()})
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("reader",type=Path)
@@ -62,6 +103,9 @@ def main():
         verify(a.reader,bundle,a.output/(mode+"-native"),mode,q)
         if mode=="fsi":
             verify(a.reader,bundle,a.output/"solid-readback","solid",q)
+    transition = a.output / "transition"
+    expected = make_transition_case(transition)
+    verify(a.reader, transition, a.output / "transition-native", "fsi", expected)
     if a.pde_bundle:
         verify(a.reader,a.pde_bundle,a.output/"pde-native","fsi",check(a.pde_bundle))
     print("CFD/FSI mesh ingestion and native partition readback passed; no physical solve claimed.")
