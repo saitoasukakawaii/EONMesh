@@ -125,3 +125,40 @@ A conforming input may produce zero pyramids. Any unsupported split
 fails the whole call without changing the inputs. This local operation
 does not insert points, remesh different-apex cavities, detect all
 geometric overlaps or modify existing bundle and solver formats.
+
+### CORE-07D — different-apex cavities and mixed VTU output
+
+Opt in with `rebuild=True` when the split triangles have different
+apices. A unique bridge tetrahedron must contain both apices and the
+split diagonal. The three tetrahedra must share a material. Their six
+vertices define an arithmetic mean. Coning the six outer triangles to
+that point produces six Tet4 cells plus a Pyramid5 against the wedge.
+Failed visibility (nonpositive cone Jacobian), changed cavity volume,
+ambiguous topology or an invalid final mesh rejects the whole call.
+The 50,000-cell cap applies before and after conversion.
+
+```python
+from eonmesh.pyramid_transition import build_transitions
+from eonmesh.transition_vtu import write_transition_vtu
+
+points = [[0,0,0],[1,0,0],[0,1,0],[0,0,1],[1,0,1],[0,1,1],
+          [.8,-1,.2],[.2,-1,.8]]
+r = build_transitions(points, wedges=[[0,1,2,3,4,5]],
+                      tets=[[0,1,4,6],[0,4,3,7],[0,4,7,6]],
+                      tet_regions=[10,10,10], rebuild=True)
+write_transition_vtu("mixed.vtu", r["points"], tets=r["tets"],
+                     wedges=r["wedges"], pyramids=r["pyramids"],
+                     regions=[*r["tet_regions"], 20, *r["pyramid_regions"]])
+```
+
+Use the returned points. Each rebuilt_pyramid_ids entry corresponds to
+one appended point and six consecutive tetrahedra after retained_tet_ids.
+For each pyramid, pyramid_sources records its two interface rows and
+bridge_ids gives the third source row (-1 for simple coalescence).
+Transfer continuous fields separately. No field interpolation is implied.
+
+VTU output is a volume visualization with region and volume arrays in
+Tet4, Wedge6, Pyramid5 order. Use an unused path on a filesystem with
+hard links. The writer audits connectivity and reads back the staged
+VTU before publication. Coordinates retain their input units. Boundary
+tags, restart fields and solver bundles are outside this export.
