@@ -43,3 +43,31 @@ def extrude(points, faces, inward, *, layers, growth=1.):
 def elevate(points, cells, regions):
     """Add one shared straight midside node per edge, retaining input cell order."""
     return core().elevate(*map(np.asarray, (points, cells, regions)))
+
+
+def _metrics(points, tensors):
+    from .metric import _spd
+    m = np.asarray(tensors)
+    if m.shape != (len(points), 3, 3) or m.dtype.kind not in "iuf":
+        raise ValueError("expected a real 3x3 metric per point")
+    m = m.astype(float, copy=False)
+    _spd(m)
+    return m.reshape(-1, 9)
+
+
+def metric_lengths(points, tensors, edges):
+    """Evaluate sqrt(dx.T @ ((M0+M1)/2) @ dx) in edge order."""
+    p = np.asarray(points)
+    return core().lengths(p, _metrics(p, tensors), np.asarray(edges))
+
+
+def refine_metric(points, cells, regions, tensors, *, marked=None, threshold=1.,
+                  max_edges=1000, min_quality=.01, edge_policy="interior"):
+    """One deterministic pass of disjoint, conforming metric edge bisections."""
+    from .refine import settings
+    from .config import number
+    cfg = settings(dict(max_edges=max_edges, min_quality=min_quality, edge_policy=edge_policy))
+    p, t, r = map(np.asarray, (points, cells, regions))
+    ids = np.arange(len(t)) if marked is None else np.asarray(marked)
+    return core().adapt(p, t, r, _metrics(p, tensors), ids, number(threshold, "threshold"),
+                        cfg["max_edges"], cfg["min_quality"], cfg["edge_policy"])

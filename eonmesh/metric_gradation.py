@@ -37,7 +37,7 @@ def edge_log_jumps(metrics, edges):
 
 
 def smooth(metrics, edges, *, factor=1.3, fixed_nodes=(),
-           max_log_change=2., max_passes=200):
+           max_log_change=2., max_passes=200, backend="python"):
     """Return SPD candidate and receipt, or fail without modifying input.
 
     Enforce a log-Euclidean graph jump <= 2 log(factor), using simultaneous
@@ -49,7 +49,9 @@ def smooth(metrics, edges, *, factor=1.3, fixed_nodes=(),
     Frobenius log-change cap. No geometry or solution fields are changed.
     """
     m, e = _inputs(metrics, edges)
-    if len(e) > 200000 or len(m) > 200000:
+    if backend not in ("python", "native"):
+        raise ValueError("unknown metric backend")
+    if backend == "python" and (len(e) > 200000 or len(m) > 200000):
         raise ValueError("reference metric gradation graph size exceeded")
     factor = number(factor, "gradation factor")
     cap = number(max_log_change, "maximum metric log change")
@@ -77,26 +79,36 @@ def smooth(metrics, edges, *, factor=1.3, fixed_nodes=(),
     _, initial = jumps(x)
     if np.any((movable == 0)&(initial > limit+tol)):
         raise MetricGradationError("incompatible fixed metric edge")
-    records = []
-    for k in range(max_passes+1):
-        delta, length = jumps(x)
-        peak = float(length.max())
-        records.append(peak)
-        if peak <= limit+tol:
-            break
-        if k == max_passes:
-            raise MetricGradationError("metric gradation did not converge")
-        fraction = np.zeros(len(e))
-        active = (length > limit)&(movable > 0)
-        fraction[active] = (1-limit/length[active])/movable[active]
-        change = fraction[:, None, None]*delta
-        correction = np.zeros_like(x)
-        np.add.at(correction, left, -change)
-        np.add.at(correction, right, change)
-        correction[locked] = 0.
-        x += correction/deg[:, None, None]
-        if not np.isfinite(x).all():
-            raise MetricGradationError("nonfinite log metric candidate")
+    if backend == "native":
+        from .native import core
+        try:
+            raw, records = core().gradation(logm.reshape(-1, 9), e, np.flatnonzero(locked),
+                                            limit, max_passes)
+        except ValueError as exc:
+            raise MetricGradationError(str(exc)) from exc
+        x = raw.reshape(m.shape)
+        k = len(records)-1
+    else:
+        records = []
+        for k in range(max_passes+1):
+            delta, length = jumps(x)
+            peak = float(length.max())
+            records.append(peak)
+            if peak <= limit+tol:
+                break
+            if k == max_passes:
+                raise MetricGradationError("metric gradation did not converge")
+            fraction = np.zeros(len(e))
+            active = (length > limit)&(movable > 0)
+            fraction[active] = (1-limit/length[active])/movable[active]
+            change = fraction[:, None, None]*delta
+            correction = np.zeros_like(x)
+            np.add.at(correction, left, -change)
+            np.add.at(correction, right, change)
+            correction[locked] = 0.
+            x += correction/deg[:, None, None]
+            if not np.isfinite(x).all():
+                raise MetricGradationError("nonfinite log metric candidate")
 
     displacement = np.linalg.norm((x-logm).reshape(-1, 9), axis=1)
     if displacement.max() > cap+tol:

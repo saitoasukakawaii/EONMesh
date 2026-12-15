@@ -1,3 +1,4 @@
+#include "eonmesh/adapt.hpp"
 #include "eonmesh/core.hpp"
 #include "eonmesh/editor.hpp"
 #include "eonmesh/geometry.hpp"
@@ -43,6 +44,57 @@ auto array(const std::vector<std::array<T, N>> &v) {
   return a;
 }
 PYBIND11_MODULE(_eonmesh, m) {
+  m.def("lengths", [](py::array p, py::array m, py::array e) {
+    auto xyz = read<double, 3>(p);
+    auto field = read<double, 9>(m);
+    auto edges = read<Id, 2>(e);
+    std::vector<double> v;
+    {
+      py::gil_scoped_release release;
+      v = lengths(xyz, field, edges);
+    }
+    return array(v);
+  });
+  m.def("gradation", [](py::array m, py::array e, py::array fixed, double limit,
+                        int passes) {
+    auto field = read<double, 9>(m);
+    auto edges = read<Id, 2>(e);
+    auto locks = read<Id>(fixed);
+    Graded g;
+    {
+      py::gil_scoped_release release;
+      g = gradation(std::move(field), edges, locks, limit, passes);
+    }
+    return py::make_tuple(array(g.logs), g.peaks);
+  });
+  m.def("adapt", [](py::array p, py::array t, py::array r, py::array m,
+                    py::array marked, double threshold, Id budget, double floor,
+                    std::string policy) {
+    auto data = mesh(p, t, r);
+    auto field = read<double, 9>(m);
+    auto ids = read<Id>(marked);
+    Refinement q;
+    {
+      py::gil_scoped_release release;
+      q = adapt(data, field, ids, threshold, budget, floor, policy);
+    }
+    return py::dict(
+        "points"_a = array(q.mesh.points), "cells"_a = array(q.mesh.cells),
+        "regions"_a = array(q.mesh.regions), "parent"_a = array(q.parent),
+        "edges"_a = array(q.edges), "lengths"_a = array(q.lengths),
+        "conflicts"_a = q.conflicts, "rejected"_a = q.invalid);
+  });
+  m.def("optimize", [](py::array p, py::array t, py::array r, py::array fixed,
+                       double target, Id passes, Id visits, double floor) {
+    auto data = mesh(p, t, r);
+    auto locks = read<Id>(fixed);
+    Repair q;
+    {
+      py::gil_scoped_release release;
+      q = optimize(data, locks, target, passes, visits, floor);
+    }
+    return py::make_tuple(array(q.points), q.visited, q.accepted, q.passes);
+  });
   m.def("extrude",
         [](py::array p, py::array f, py::array d, int n, double growth) {
           auto x = read<double, 3>(p);
