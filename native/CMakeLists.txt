@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(EONMeshNative VERSION 0.1.0 LANGUAGES CXX)
+project(EONMeshNative VERSION 0.2.0 LANGUAGES CXX)
 include(CTest)
 option(EONMESH_PYTHON "Build NumPy bindings" OFF)
 add_library(eonmesh_core STATIC src/core.cpp src/geometry.cpp src/predicates.cpp src/editor.cpp src/mixed.cpp src/adapt.cpp src/transfer.cpp)

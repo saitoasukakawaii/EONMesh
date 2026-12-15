@@ -144,13 +144,14 @@ PYBIND11_MODULE(_eonmesh, m) {
         "conflicts"_a = q.conflicts, "rejected"_a = q.invalid);
   });
   m.def("optimize", [](py::array p, py::array t, py::array r, py::array fixed,
-                       double target, Id passes, Id visits, double floor) {
+                       double target, Id passes, Id visits, double floor,
+                       double angle) {
     auto data = mesh(p, t, r);
     auto locks = read<Id>(fixed);
     Repair q;
     {
       py::gil_scoped_release release;
-      q = optimize(data, locks, target, passes, visits, floor);
+      q = optimize(data, locks, target, passes, visits, floor, angle);
     }
     return py::make_tuple(array(q.points), q.visited, q.accepted, q.passes);
   });

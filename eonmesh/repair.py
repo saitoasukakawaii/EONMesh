@@ -82,12 +82,10 @@ def relocate(points, cells, regions, anatomy, config, *, backend="python"):
     points = base.copy()
     if backend == "native":
         from .native import core
-        if "angle_target_deg" in p:
-            raise ValueError("angle_target_deg requires the Python repair backend")
         fixed = _locked(base, cells, regions, anatomy)
         candidate, visited, accepted, passes = core().optimize(
             base, cells, np.asarray(regions), fixed, p["target"], p["passes"],
-            p["max_moves"], p["min_relative_volume"])
+            p["max_moves"], p["min_relative_volume"], p.get("angle_target_deg", 0.))
         return _verified(base, candidate, cells, regions, anatomy, p, visited, accepted, passes)
     if backend != "python":
         raise ValueError("unknown repair backend")

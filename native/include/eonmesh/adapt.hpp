@@ -28,5 +28,5 @@ struct Repair {
   Id visited = 0, accepted = 0, passes = 0;
 };
 Repair optimize(const Mesh &, const std::vector<Id> &fixed, double target,
-                Id passes, Id max_moves, double volume_floor);
+                Id passes, Id max_moves, double volume_floor, double angle = 0);
 } // namespace eonmesh

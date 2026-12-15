@@ -120,6 +120,17 @@ class NativeAdapt(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.refine_metric(p, t, r, m, marked=[1,1])
 
+    def test_angles(self):
+        from eonmesh.tet_angles import angle_margin
+        from eonmesh.repair import relocate
+        from tests.test_core_geometry import star
+        p, t, r = star()
+        cfg = dict(target=.001, angle_target_deg=30., passes=3)
+        q, _, report = relocate(p, t, r, None, cfg, backend="native")
+        self.assertGreater(report["accepted_moves"], 0)
+        self.assertGreater(angle_margin(q, t).min(), angle_margin(p, t).min())
+        np.testing.assert_array_equal(q[:4], p[:4])
+
     def test_optimization(self):
         from eonmesh.repair import relocate
         p, t = grid(2)

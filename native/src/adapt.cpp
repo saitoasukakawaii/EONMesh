@@ -1,6 +1,7 @@
 #include "eonmesh/adapt.hpp"
 #include "eonmesh/geometry.hpp"
 #include <map>
+#include <numbers>
 #include <numeric>
 #include <set>
 namespace eonmesh {
@@ -51,6 +52,39 @@ std::vector<bool> locks(size_t n, const std::vector<Id> &ids) {
     mask[i] = true;
   }
   return mask;
+}
+// atan2(sin(theta), abs(cos(theta))) measures distance to either
+// singular dihedral limit without subtracting nearly equal angles.
+double margin(const std::vector<Vec> &p, Tet t) {
+  std::array<Vec, 4> normals{};
+  double best = 90;
+  for (int i = 0; i < 4; ++i) {
+    auto f = outward(t, i);
+    auto n = cross(p[f[1]] - p[f[0]], p[f[2]] - p[f[0]]);
+    auto length = std::hypot(n[0], n[1], n[2]);
+    require(length > 0 && std::isfinite(length), "invalid face normal");
+    for (auto &x : n)
+      x /= length;
+    normals[i] = n;
+    for (int j = 0; j < i; ++j) {
+      auto s = cross(n, normals[j]);
+      double theta = std::atan2(std::hypot(s[0], s[1], s[2]),
+                                std::abs(dot(n, normals[j])));
+      require(theta > 0, "unresolved dihedral");
+      best = std::min(best, theta * 180 / std::numbers::pi);
+    }
+  }
+  return best;
+}
+bool dominates(const std::vector<double> &trial,
+               const std::vector<double> &base, double tol) {
+  double delta = 0;
+  for (size_t j = 0; j < base.size(); j++) {
+    delta += trial[j] - base[j];
+    if (delta < -tol * (j + 1))
+      return false;
+  }
+  return true;
 }
 Metrics score(const std::vector<Vec> &p, Tet t) {
   return measure(p[t[0]], p[t[1]], p[t[2]], p[t[3]]);
@@ -258,10 +292,10 @@ Refinement adapt(const Mesh &data, const std::vector<Tensor> &m,
   return out;
 }
 Repair optimize(const Mesh &m, const std::vector<Id> &fixed, double target,
-                Id passes, Id max_moves, double volume_floor) {
+                Id passes, Id max_moves, double volume_floor, double angle) {
   require(target > 0 && target <= 1 && passes >= 1 && passes <= 20 &&
               max_moves > 0 && max_moves <= 100000 && volume_floor > 0 &&
-              volume_floor <= 1,
+              volume_floor <= 1 && angle >= 0 && angle <= 70,
           "invalid optimization controls");
   auto a = analyze(m, true);
   auto locked = locks(m.points.size(), fixed);
@@ -271,6 +305,13 @@ Repair optimize(const Mesh &m, const std::vector<Id> &fixed, double target,
   Repair out{m.points};
   auto &p = out.points;
   auto ratios = a.ratios;
+  std::vector<double> angles;
+  if (angle > 0)
+    for (auto t : m.cells)
+      angles.push_back(margin(p, t));
+  auto severity = [&](double quality, double degrees) {
+    return angle > 0 ? std::min(quality / target, degrees / angle) : quality;
+  };
   for (Id pass = 0; pass < passes && out.visited < max_moves; pass++) {
     std::vector<std::pair<double, Id>> order;
     for (size_t u = 0; u < p.size(); u++)
@@ -283,9 +324,9 @@ Repair optimize(const Mesh &m, const std::vector<Id> &fixed, double target,
             low = 1;
             break;
           }
-          low = std::min(low, ratios[i]);
+          low = std::min(low, severity(ratios[i], angle > 0 ? angles[i] : 0));
         }
-        if (low < target)
+        if (low < (angle > 0 ? 1. : target))
           order.emplace_back(low, u);
       }
     if (order.empty())
@@ -299,12 +340,14 @@ Repair optimize(const Mesh &m, const std::vector<Id> &fixed, double target,
       out.visited++;
       std::vector<Id> star(a.incident.begin() + a.offsets[u],
                            a.incident.begin() + a.offsets[u + 1]);
-      std::vector<double> base;
+      std::vector<double> base, angular;
       std::set<Id> adj;
       Vec weighted{};
       double sum = 0;
       for (auto i : star) {
         base.push_back(ratios[i]);
+        if (angle > 0)
+          angular.push_back(angles[i]);
         double w = 1 / std::pow(std::max(1e-6, ratios[i]), 2);
         Vec center{};
         for (Id v : m.cells[i])
@@ -316,22 +359,25 @@ Repair optimize(const Mesh &m, const std::vector<Id> &fixed, double target,
         weighted = weighted + center * (w / 3);
       }
       std::sort(base.begin(), base.end());
-      if (base[0] >= target)
+      std::sort(angular.begin(), angular.end());
+      if (base[0] >= target && (angle == 0 || angular.front() >= angle))
         continue;
       Vec mean{};
       for (auto i : adj)
         mean = mean + p[i];
       Vec old = p[u], best = old;
-      double bestq = base[0];
+      double bestq = severity(base[0], angle > 0 ? angular.front() : 0);
       for (Vec aim : {mean * (1. / adj.size()), weighted * (1 / sum)})
         for (double step : {1., .5, .25, .125}) {
           p[u] = old + (aim - old) * step;
-          std::vector<double> trial;
+          std::vector<double> trial, degrees;
           for (auto i : star) {
             try {
               auto q = score(p, m.cells[i]);
               if (q.volume < volume_floor * a.volumes[i])
                 break;
+              if (angle > 0)
+                degrees.push_back(margin(p, m.cells[i]));
               trial.push_back(q.ratio);
             } catch (const std::invalid_argument &) {
               break;
@@ -340,22 +386,22 @@ Repair optimize(const Mesh &m, const std::vector<Id> &fixed, double target,
           if (trial.size() != base.size())
             continue;
           std::sort(trial.begin(), trial.end());
-          double delta = 0;
-          bool dominates = true;
-          for (size_t j = 0; j < base.size(); j++) {
-            delta += trial[j] - base[j];
-            if (delta < -1e-14 * (j + 1))
-              dominates = false;
-          }
-          if (dominates && trial[0] > bestq + 1e-12) {
+          std::sort(degrees.begin(), degrees.end());
+          double quality =
+              severity(trial.front(), angle > 0 ? degrees.front() : 0);
+          if (quality > bestq + 1e-12 && dominates(trial, base, 1e-14) &&
+              dominates(degrees, angular, 1e-12)) {
             best = p[u];
-            bestq = trial[0];
+            bestq = quality;
           }
         }
       p[u] = best;
       if (best != old) {
         for (auto i : star)
           ratios[i] = score(p, m.cells[i]).ratio;
+        if (angle > 0)
+          for (auto i : star)
+            angles[i] = margin(p, m.cells[i]);
         out.accepted++;
       }
     }

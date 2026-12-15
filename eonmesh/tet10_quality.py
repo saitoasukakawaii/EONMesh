@@ -60,7 +60,6 @@ def jacobian_audit(points, cells, *, relative_floor=1e-10, backend="python"):
                 exact_arithmetic_certificate=False)
 
 
-
 def _bounds(p, t, relative_floor):
     low, high, sampled = (np.empty(len(t)) for _ in range(3))
     status = np.empty(len(t), dtype=np.int8)
