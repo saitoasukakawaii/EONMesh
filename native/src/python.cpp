@@ -3,6 +3,7 @@
 #include "eonmesh/editor.hpp"
 #include "eonmesh/geometry.hpp"
 #include "eonmesh/mixed.hpp"
+#include "eonmesh/parallel.hpp"
 #include "eonmesh/transfer.hpp"
 #include <cstring>
 #include <pybind11/numpy.h>
@@ -45,6 +46,7 @@ auto array(const std::vector<std::array<T, N>> &v) {
   return a;
 }
 PYBIND11_MODULE(_eonmesh, m) {
+  m.def("max_threads", &max_threads);
   m.def("intersection_volume", &intersection_volume);
   m.def("nested", [](py::array p, py::array t, py::array r, py::array q,
                      py::array c, py::array s, py::array parent) {

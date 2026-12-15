@@ -1,4 +1,5 @@
 #include "eonmesh/geometry.hpp"
+#include "eonmesh/parallel.hpp"
 #include <numeric>
 namespace eonmesh {
 namespace {
@@ -121,10 +122,9 @@ Vec Surface::nearest(Vec x) const {
   return y;
 }
 std::vector<Vec> Surface::project(const std::vector<Vec> &points) const {
-  std::vector<Vec> out;
-  out.reserve(points.size());
-  for (auto x : points)
-    out.push_back(nearest(x));
+  std::vector<Vec> out(points.size());
+  detail::indexed(points.size(),
+                  [&](size_t i) { out[i] = nearest(points[i]); });
   return out;
 }
 void Surface::collide(Id id, Id i, const Box &b,
