@@ -27,7 +27,7 @@ def _grad(l):
     return np.concatenate((corner, edge), axis=1)
 
 
-def jacobian_audit(points, cells, *, relative_floor=1e-10):
+def jacobian_audit(points, cells, *, relative_floor=1e-10, backend="python"):
     """Classify positive, nonpositive-sampled, or unresolved Tet10 geometry.
 
     The determinant is cubic in barycentric coordinates. Strictly positive
@@ -45,6 +45,23 @@ def jacobian_audit(points, cells, *, relative_floor=1e-10):
             or type(relative_floor) not in (int, float) or not 0 < relative_floor < 1):
         raise ValueError("invalid Tet10 geometry or tolerance")
     p = p.astype(float, copy=False)
+    if backend == "native":
+        from .native import core
+        low, high, sampled, status = core().tet10(p, t, relative_floor)
+    elif backend == "python":
+        low, high, sampled, status = _bounds(p, t, relative_floor)
+    else:
+        raise ValueError("unknown Tet10 backend")
+    return dict(status=status, min_bernstein_scaled=low, max_bernstein_scaled=high,
+                min_sampled_scaled=sampled, relative_floor=float(relative_floor),
+                all_positive=bool(np.all(status == 1)),
+                sampled_nonpositive=int(np.count_nonzero(status == -1)),
+                unresolved=int(np.count_nonzero(status == 0)),
+                exact_arithmetic_certificate=False)
+
+
+
+def _bounds(p, t, relative_floor):
     low, high, sampled = (np.empty(len(t)) for _ in range(3))
     status = np.empty(len(t), dtype=np.int8)
     g = _grad(_LATTICE)
@@ -71,9 +88,4 @@ def jacobian_audit(points, cells, *, relative_floor=1e-10):
         # rather than accepted; +1 is the sufficient Bernstein gate.
         status[begin:end] = np.where(s <= 0, -1,
                                      np.where(lo > relative_floor, 1, 0))
-    return dict(status=status, min_bernstein_scaled=low, max_bernstein_scaled=high,
-                min_sampled_scaled=sampled, relative_floor=float(relative_floor),
-                all_positive=bool(np.all(status == 1)),
-                sampled_nonpositive=int(np.count_nonzero(status == -1)),
-                unresolved=int(np.count_nonzero(status == 0)),
-                exact_arithmetic_certificate=False)
+    return low, high, sampled, status

@@ -30,3 +30,16 @@ def editor(points, cells, regions, *, protected_nodes=(), tags=None, max_star=40
     if tags is not None and not len(labels):
         raise ValueError("empty tag vector")
     return core().Editor(p, t, r, ids(protected_nodes), labels, max_star)
+
+
+def extrude(points, faces, inward, *, layers, growth=1.):
+    """Sweep outward wall triangles along full wall-to-core displacement vectors."""
+    from .layers import fractions
+    fractions(layers, growth)
+    p, f, d = map(np.asarray, (points, faces, inward))
+    return core().extrude(p, f, d, layers, growth)
+
+
+def elevate(points, cells, regions):
+    """Add one shared straight midside node per edge, retaining input cell order."""
+    return core().elevate(*map(np.asarray, (points, cells, regions)))

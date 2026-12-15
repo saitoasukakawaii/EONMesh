@@ -1,6 +1,7 @@
 #include "eonmesh/core.hpp"
 #include "eonmesh/editor.hpp"
 #include "eonmesh/geometry.hpp"
+#include "eonmesh/mixed.hpp"
 #include <cstring>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -42,6 +43,70 @@ auto array(const std::vector<std::array<T, N>> &v) {
   return a;
 }
 PYBIND11_MODULE(_eonmesh, m) {
+  m.def("extrude",
+        [](py::array p, py::array f, py::array d, int n, double growth) {
+          auto x = read<double, 3>(p);
+          auto faces = read<Id, 3>(f);
+          auto lift = read<double, 3>(d);
+          LayerMesh mesh;
+          {
+            py::gil_scoped_release release;
+            mesh = extrude(x, faces, lift, n, growth);
+          }
+          return py::make_tuple(array(mesh.points), array(mesh.wedges));
+        });
+  m.def("mixed", [](py::array p, py::array t, py::array w, py::array y) {
+    auto x = read<double, 3>(p);
+    auto tet = read<Id, 4>(t);
+    auto wedge = read<Id, 6>(w);
+    auto pyramid = read<Id, 5>(y);
+    MixedAudit a;
+    {
+      py::gil_scoped_release release;
+      a = mixed(x, tet, wedge, pyramid);
+    }
+    py::dict minima;
+    if (!tet.empty())
+      minima["tet4_mean_ratio"] = a.tet;
+    if (!wedge.empty())
+      minima["wedge6_jacobian"] = a.wedge;
+    if (!pyramid.empty())
+      minima["pyramid5_reduced_scaled_jacobian"] = a.pyramid;
+    py::tuple rows(a.faces.size());
+    size_t j = 0;
+    for (auto &f : a.faces)
+      rows[j++] =
+          py::make_tuple(py::tuple(py::cast(f.nodes)), f.owner, f.neighbor);
+    return py::dict("volumes"_a = array(a.volumes), "minima"_a = minima,
+                    "faces"_a = rows);
+  });
+  m.def("elevate", [](py::array p, py::array t, py::array r) {
+    auto data = mesh(p, t, r);
+    QuadraticMesh q;
+    {
+      py::gil_scoped_release release;
+      q = elevate(data);
+    }
+    return py::make_tuple(array(q.points), array(q.cells));
+  });
+  m.def("tet10", [](py::array p, py::array c, double floor) {
+    auto x = read<double, 3>(p);
+    auto cells = read<Id, 10>(c);
+    std::vector<Bounds> bounds;
+    {
+      py::gil_scoped_release release;
+      bounds = tet10(x, cells, floor);
+    }
+    std::vector<double> lo, hi, sample;
+    std::vector<int8_t> status;
+    for (auto b : bounds) {
+      lo.push_back(b.lower);
+      hi.push_back(b.upper);
+      sample.push_back(b.sampled);
+      status.push_back(b.status);
+    }
+    return py::make_tuple(array(lo), array(hi), array(sample), array(status));
+  });
   py::class_<Editor>(m, "Editor")
       .def(py::init([](py::array p, py::array t, py::array r, py::array locks,
                        py::array tags, size_t budget) {
