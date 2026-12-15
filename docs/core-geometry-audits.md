@@ -258,3 +258,46 @@ The native integration fixture above uses a synthetic 50% radius stenosis.
 Its polygonal frusta give independent expected volumes and patch areas
 for joined FSI import and 1/2/4-rank partition readback. No patient-data
 qualification or flow solution is implied.
+
+### CORE-07H — curved single-branch Tet4 sweeps
+
+Use registered planar rings in metres directly, or supply a sampled
+centerline and local two-dimensional profiles. The frame starts from
+the projection of initial_axis onto the first normal plane. Endpoint
+tangents use the nearest edge. Interior tangents bisect consecutive
+unit edges. Each step applies the minimal rotation between tangents.
+
+```python
+import numpy as np
+from eonmesh.curved_vessel import sweep_sections, curved_vessel
+from eonmesh.transition_msh import write_transition_msh
+
+k = np.arange(6)
+centers = .001*np.column_stack((.08*k*k, .2*np.sin(k), k))
+t = np.arange(10)*2*np.pi/10
+profiles = .001*np.array([np.column_stack(((1+.05*i)*np.cos(t),
+                                           (.9-.04*i)*np.sin(t))) for i in k])
+rings = sweep_sections(centers, profiles, initial_axis=[1,0,0])
+mesh, quality = curved_vessel(rings, centers=centers, wall_fraction=.25)
+write_transition_msh("curved", **mesh)
+```
+
+Use equal sample counts in corresponding order, counterclockwise when
+viewed from downstream. Each polygon must make one star-shaped turn
+around its center (default vertex mean). Each section plane must separate
+all previous and following rings, including the optional outer wall.
+This conservative restriction can reject tight bends. No branch junctions
+or global self-intersection certificate are provided.
+
+Warped side faces use a shared triangulation throughout each slab.
+Two opposite vertex orders are scored by the lowest tetrahedral mean
+ratio. Zero in slab_scores denotes an invalid split. Both failing rejects
+the slab. Set min_mean_ratio for an additional acceptance threshold.
+core_fraction defaults to 0.7. wall_fraction defaults to zero and scales
+radial vectors. Output contains only Tet4 cells, capped at 50,000.
+CORE-07G remains the mixed-cell option for homothetic parallel rings.
+
+The native test uses an independently specified faceted quarter torus
+with a 12 mm bend radius, 2 mm lumen radius and 20% radial wall. It
+compares joined volumes and patch areas against polygonal sector and
+trapezoid formulas before checking the 1/2/4-rank partitions.

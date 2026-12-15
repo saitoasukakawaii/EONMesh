@@ -10,6 +10,7 @@ import numpy as np
 from eonmesh.bundle import build, check
 from eonmesh.transition_msh import write_transition_msh
 from eonmesh.vessel_transition import vessel_transition
+from eonmesh.curved_vessel import curved_vessel
 
 
 def verify(reader, bundle, output, mode, quality):
@@ -109,6 +110,36 @@ def make_stenosis_case(directory):
                          for tag,(num,value) in patches.items()})
 
 
+def make_bend_case(directory):
+    """Faceted quarter torus with independent sector volume and trapezoid areas."""
+    n, steps = 12, 12
+    radius, tube = .012, .002
+    delta = math.pi/(2*steps)
+    angles = np.arange(steps+1)*delta
+    radial = np.column_stack((np.cos(angles), np.sin(angles), np.zeros_like(angles)))
+    phase = np.arange(n)*2*np.pi/n
+    centers = radius*radial
+    rings = centers[:,None] + tube*(-radial[:,None]*np.cos(phase)[None,:,None]
+                                    + np.sin(phase)[None,:,None]*[0,0,1])
+    mesh, _ = curved_vessel(rings, centers=centers, wall_fraction=.2)
+    write_transition_msh(directory, **mesh)
+    cap = .5*n*tube**2*math.sin(2*math.pi/n)
+    volume = cap*radius*steps*math.sin(delta)
+    # Opposite edges of each outer trapezoid are azimuthal chords.
+    rho = radius - 1.2*tube*np.cos(phase)
+    height = np.hypot(np.diff(rho, append=rho[0])*math.cos(delta/2),
+                      1.2*tube*np.diff(np.sin(phase), append=0.))
+    exterior = steps*math.sin(delta/2)*float(((rho+np.roll(rho,-1))*height).sum())
+    count = n*steps
+    patches = {1:(3*n,cap), 2:(3*n,cap), 11:(2*n,.44*cap), 12:(2*n,.44*cap),
+               14:(2*count,exterior)}
+    return dict(points=(3*n+1)*(steps+1), tetrahedra=15*count, exterior_faces=10*n+2*count,
+                regions={"10":dict(tetrahedra=9*count, volume={"sum":volume}),
+                         "20":dict(tetrahedra=6*count, volume={"sum":.44*volume})},
+                patches={str(tag):dict(triangles=num, area_m2=value)
+                         for tag,(num,value) in patches.items()})
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("reader",type=Path)
@@ -137,6 +168,9 @@ def main():
     stenosis = a.output / "stenosis"
     expected = make_stenosis_case(stenosis)
     verify(a.reader, stenosis, a.output / "stenosis-native", "fsi", expected)
+    bend = a.output / "bend"
+    expected = make_bend_case(bend)
+    verify(a.reader, bend, a.output / "bend-native", "fsi", expected)
     if a.pde_bundle:
         verify(a.reader,a.pde_bundle,a.output/"pde-native","fsi",check(a.pde_bundle))
     print("CFD/FSI mesh ingestion and native partition readback passed; no physical solve claimed.")
