@@ -687,3 +687,50 @@ eligible wall edges count toward convergence. Repeat on the returned
 points, tets, regions and boundary if needed. The pass preserves planar
 facets and regional volumes. It does not project to a curved surface,
 create prismatic layers or estimate flow-dependent wall resolution.
+
+### CORE-07S — projected wall nodes and Wedge6 layer selection
+
+For a known cylinder, project only newly inserted wall points. The
+default pass still bisects edges without projection. Coordinates,
+radius and displacement limits use metres.
+
+```python
+from eonmesh.wall_refinement import cylinder_projector, refine_wall
+
+project = cylinder_projector([0,0,0], [0,0,1], .002)
+mesh, report = refine_wall(points, tets, regions, exterior,
+                           target_size=.0013, max_edges=8, min_height=.0004,
+                           project=project, max_displacement=.00012)
+```
+
+A custom projector accepts one midpoint and returns one finite 3-vector.
+Provide a registered reference surface. Displacements must be within
+max_displacement and strictly below half the edge length. In addition
+to child quality, the pass checks wall triangle orientation and actual
+normal heights on both sides, including adjacent unsplit triangles.
+These local checks do not exclude distant surface intersections.
+
+Projected triangles remain piecewise planar. Area and regional volumes
+can change. Each incident fluid wall triangle contributes the dot product
+of its outward area vector and midpoint displacement divided by three
+to swept_volume_m3. The measured fluid gain must equal this signed sum.
+FSI solid volume must change by the opposite amount. area_change_m2
+records the surface change. Convergence refers to edge lengths only.
+
+For registered, parallel rings, select a single core radius fraction
+from up to 16 distinct candidates without moving the lumen or outer wall.
+
+```python
+from eonmesh.vessel_transition import optimize_vessel_transition
+
+mixed, trial = optimize_vessel_transition(
+    sections, core_fractions=[.55,.65,.7,.8], wall_fraction=.2,
+    min_tet_ratio=.01, min_pyramid_jacobian=.01)
+```
+
+Each valid mixed mesh must meet the Tet4 mean ratio and Pyramid5 reduced
+scaled Jacobian floors. Maximize the worst fluid prism's minimum mapping
+Jacobian divided by its cubed vertex diameter. Ties retain the first
+candidate. The trials list records scores or rejection reasons. This
+dimensionless shape criterion does not measure flow error or wall y+.
+The mixed sweep and projected Tet4 pass are separate operations.
