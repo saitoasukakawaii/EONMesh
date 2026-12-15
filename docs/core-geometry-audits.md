@@ -413,8 +413,8 @@ inlet up to each split. No snapping or interpolation is performed.
 Reconvergence, cycles, missing terminals and nonbinary splits fail.
 The estimated graph junction must be within radius metres of the
 corresponding path split. The report includes the two positions and
-their offset. This is a consistency check, not an audit of the entire
-path against the lumen wall. Independently resampled paths may require
+their offset. CORE-07M separately checks the full path against the
+lumen before refinement. Independently resampled paths may require
 an explicit tree through CORE-07J.
 
 The native tree test uses synthetic LPS/mm paths in shuffled order and
@@ -460,3 +460,28 @@ with explicit nested groups. For example, (101,102,103) denotes a
 single three-way split. Each daughter contributes one distance field
 to the fluid junction estimate. A synthetic three-outlet cross with
 uneven sampling is included in the native partition readback workflow.
+
+### CORE-07M — continuous lumen coverage before refinement
+
+For both prefix modes, refine_from_centerlines checks every segment
+against the input fluid Tet4 mesh. A bounding box hierarchy selects
+candidate cells. Clipping a segment against four oriented half-spaces
+gives an interval per intersected cell. Their union must cover the
+whole segment. Integer plane evaluations and rational interval endpoints
+use the binary64 coordinates after conversion to metres. Even a small
+gap or an isolated contact with the wall or solid interface fails.
+Internal fluid faces and edges are traversable.
+
+Only the initial point may touch the inlet and only the final point
+may touch its matched outlet. An endpoint just inside the lumen may
+still match a cap within match_tolerance. This tolerance never extends
+the fluid domain. Boundary and coverage errors identify the outlet
+and zero-based segment. The limits are 100,000 segments and 2,000,000
+candidate segment-cell pairs across all paths, counting shared trunks
+for each path.
+
+The lumen_audit report records checked_segments, segments_by_outlet,
+candidate_pairs and continuous_tet4_coverage. The synthetic tree and
+trifurcation readback cases check eight and nine segments respectively.
+This checks the input polyline only. It makes no guarantee about radius
+clearance, curved interpolants, image registration or flow accuracy.
