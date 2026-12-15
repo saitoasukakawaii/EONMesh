@@ -207,3 +207,70 @@ class SurfaceLayerTests(unittest.TestCase):
             manifest_path.write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, "feedback original wall or fixed port"):
                 check(out)
+
+
+    @unittest.skipUnless(find_spec("tetgen") and find_spec("igl"),
+                         "requires TetGen and CGAL")
+    def test_real_nonzero_feedback_and_complete_swept_shell_readback(self):
+        from unittest.mock import patch
+        from eonmesh.bundle import _hash
+
+        cfg = load_json(EXAMPLES / "surface-fsi.json")
+        g = cfg["geometry"]
+        g["path"] = str(EXAMPLES / "lumen.obj")
+        # This 2.2 mm offset exceeds the octagonal tube radius. The
+        # actual source face orientation gate must reject the first
+        # core, rather than accepting a fabricated backend response.
+        # Ratio one propagates the reduction over this connected wall:
+        # 2.2 * .07 = .154 mm, close to the validated .15 mm fixture.
+        g["boundary_layer"] = {
+            "thickness": 2.2, "layers": 2, "growth": 1.2,
+            "max_neighbor_ratio": 1.,
+            "feedback_guard": {"shrink_factor": .07, "min_fraction": .05,
+                               "max_retries": 0, "swept_shell_guard": True},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            recipe = root / "recipe.json"
+            recipe.write_text(json.dumps(cfg))
+            blocked = root / "blocked"
+            with self.assertRaisesRegex(ValueError, "retry budget exhausted"):
+                build(recipe, blocked)
+            self.assertFalse(blocked.exists())
+            g["boundary_layer"]["feedback_guard"]["max_retries"] = 1
+            recipe.write_text(json.dumps(cfg))
+            out = root / "mesh"
+            result = build(recipe, out)
+            with patch("eonmesh.layer_feedback.repair_core", side_effect=AssertionError("search rerun")), \
+                    patch("eonmesh.surface._tetgen", side_effect=AssertionError("mesher rerun")):
+                self.assertEqual(result, check(out))
+            report = load_json(out / "prisms.json")
+            receipt = report["prescribed_layer_thickness"]
+            feedback = receipt["feedback_guard"]
+            self.assertEqual(feedback["retries"], 1)
+            self.assertEqual(feedback["operations"][0]["kind"], "orientation")
+            self.assertAlmostEqual(feedback["min_effective_thickness"], .154)
+            self.assertAlmostEqual(feedback["max_effective_thickness"], .154)
+            self.assertTrue(receipt["automatic_thickness_reduction"])
+            self.assertTrue(receipt["effective_thickness_verified"])
+            self.assertTrue(receipt["swept_shell_audit"]["discrete_shell_contact_checked"])
+            self.assertTrue(receipt["swept_shell_audit"]["actual_wedge_faces_verified"])
+            self.assertEqual(receipt["swept_shell_audit"]["layer_shells"], 2)
+            self.assertTrue(receipt["original_fill_audit"]["original_fill_verified"])
+            self.assertGreater(report["min_wedge_jacobian_m3"], 0.)
+            # A rehashed altered nonzero operation witness must fail
+            # geometric replay, before the final report is trusted.
+            archive = out / "fluid_prisms.npz"
+            with np.load(archive, allow_pickle=False) as stored:
+                data = {k: stored[k] for k in stored.files}
+            record = json.loads(data["feedback_receipt"].tobytes().decode("utf-8"))
+            witness = record["operations"][0]["triangles"]
+            witness[0] = (witness[0]+1) % len(data["feedback_faces"])
+            data["feedback_receipt"] = np.frombuffer(json.dumps(record).encode("utf-8"), dtype=np.uint8)
+            np.savez_compressed(archive, **data)
+            manifest_path = out / "manifest.json"
+            manifest = load_json(manifest_path)
+            manifest["sha256"][archive.name] = _hash(archive)
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "recorded orientation witness differs"):
+                check(out)
