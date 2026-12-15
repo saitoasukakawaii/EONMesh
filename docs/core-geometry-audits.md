@@ -340,3 +340,42 @@ an anatomical landmark or generate a missing branch from centerlines.
 The full surface test uses the synthetic Y fixture with two wall layers.
 A separate native CFD import test uses a three-port orthogonal duct
 with known volume and patch areas for 1/2/4-rank partition checks.
+
+### CORE-07J — multiple junctions from an explicit outlet tree
+
+Pass `outlet_tree=(101, (102, 103))` to either CORE-07I function for
+a first division toward 101 and a downstream division toward 102 and
+103. Each pair is a binary junction. Lists work for JSON input. Each
+outlet must appear exactly once. The default remains (101, 102).
+
+```python
+from eonmesh.bifurcation import refine_junction
+from eonmesh.transition_msh import write_transition_msh
+
+mesh, report = refine_junction(points, tets, regions, exterior,
+    radius=.003, max_edges=4, outlet_tree=(101, (102, 103)))
+write_transition_msh("tree-exchange", **mesh)
+```
+
+For an open surface, assign_tree_ports selects the nearest inlet and
+numbers all outlets from 101 in increasing order along outlet_axis.
+Tied projections require a different axis. For existing meshes use the
+actual integer outlet tags (at least 100). Supply the anatomical tree
+explicitly. The algorithm does not infer branching from outlet order.
+
+Each junction minimizes the sum of graph distances from the inlet and
+the nearest outlet of each daughter subtree. Coincident estimates and
+parents that are no closer to the inlet than their children are rejected.
+Overlapping graph balls assign cells to the nearest junction. Only
+complete edge stars in a single assigned area may split. max_edges is
+per junction. Failure to refine any requested junction rejects the call.
+Inspect report["junctions"] for downstream tags, estimated positions,
+marked counts and accepted split counts. Each split references a
+zero-based junction_index. The original junction_m key remains for a
+single junction. Depth is limited to 64 and the product of input cell
+count and outlet count to four million.
+
+The synthetic two-level test has a 96 cubic millimetre lumen with four
+4 square millimetre caps. The surface test caps and tetrahedralizes its
+open wall. A separate native test imports the refined structured Tet4
+mesh and checks all tags, volumes and areas at 1, 2 and 4 partitions.
