@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import FLUID, number
+from .config import FLUID, is_outlet, number
 from .domains import label_faces
 from .quality import _tet_face_order, analyze
 
@@ -51,7 +51,7 @@ def _outlets(tree):
     def visit(node, depth):
         if depth > 64:
             raise ValueError("outlet tree too deep")
-        if type(node) is int and 100 <= node <= 2147483647:
+        if type(node) is int and is_outlet(node):
             if node in leaves:
                 raise ValueError("duplicate outlet in tree")
             leaves.add(node)
@@ -59,7 +59,7 @@ def _outlets(tree):
             visit(node[0], depth+1)
             visit(node[1], depth+1)
         else:
-            raise ValueError("expected a binary outlet tree with integer tags >= 100")
+            raise ValueError("expected a binary outlet tree with integer tags 2 or >= 100")
     visit(tree, 0)
     if len(leaves) < 2:
         raise ValueError("expected at least two outlets")

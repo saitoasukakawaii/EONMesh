@@ -360,7 +360,7 @@ write_transition_msh("tree-exchange", **mesh)
 For an open surface, assign_tree_ports selects the nearest inlet and
 numbers all outlets from 101 in increasing order along outlet_axis.
 Tied projections require a different axis. For existing meshes use the
-actual integer outlet tags (at least 100). Supply the anatomical tree
+actual integer outlet tags (2 or at least 100). Supply the anatomical tree
 explicitly. The algorithm does not infer branching from outlet order.
 
 Each junction minimizes the sum of graph distances from the inlet and
@@ -379,3 +379,45 @@ The synthetic two-level test has a 96 cubic millimetre lumen with four
 4 square millimetre caps. The surface test caps and tetrahedralizes its
 open wall. A separate native test imports the refined structured Tet4
 mesh and checks all tags, volumes and areas at 1, 2 and 4 partitions.
+
+### CORE-07K — infer a binary outlet tree from registered paths
+
+```python
+import json
+from pathlib import Path
+from eonmesh.centerline_tree import refine_from_centerlines
+from eonmesh.transition_msh import write_transition_msh
+
+paths = json.loads(Path("paths.json").read_text(encoding="utf8"))
+mesh, report = refine_from_centerlines(
+    points, tets, regions, exterior, paths,
+    radius=.003, match_tolerance=.0002, max_edges=4)
+write_transition_msh("inferred-tree", **mesh)
+print(report["outlet_tree"], report["path_matches"])
+```
+
+Use the same tagged SI Tet4 inputs as CORE-07J. Outlet 2 and IDs from
+100 through 2147483647 are accepted. Supply either EONMesh Lines (from
+`eonmesh.centerline.read` or `extract`) or a decoded EONMedImage paths
+document with coordinate_system LPS, units mm and a paths list containing
+points and positive radii_mm. Register the mesh to the same LPS frame
+before import. Only the millimetre-to-metre conversion is automatic.
+The radius samples are validated on medical input but do not set mesh size.
+
+Each inlet and outlet endpoint must be within match_tolerance metres of
+exactly one area-weighted cap centroid. Choose the tolerance from the
+sampling resolution and port separation. Each cap must be connected.
+Existing Lines outlet IDs must agree with the matched labels. Path order
+is immaterial. Shared samples must have identical coordinates from the
+inlet up to each split. No snapping or interpolation is performed.
+Reconvergence, cycles, missing terminals and nonbinary splits fail.
+The estimated graph junction must be within radius metres of the
+corresponding path split. The report includes the two positions and
+their offset. This is a consistency check, not an audit of the entire
+path against the lumen wall. Independently resampled paths may require
+an explicit tree through CORE-07J.
+
+The native tree test uses synthetic LPS/mm paths in shuffled order and
+compares the inferred refinement against explicit topology before MSH
+export. Its artifact includes tree-inference.json. It does not exercise
+patient image segmentation or a physical flow solve.
