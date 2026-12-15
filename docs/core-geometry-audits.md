@@ -162,3 +162,38 @@ Tet4, Wedge6, Pyramid5 order. Use an unused path on a filesystem with
 hard links. The writer audits connectivity and reads back the staged
 VTU before publication. Coordinates retain their input units. Boundary
 tags, restart fields and solver bundles are outside this export.
+
+### CORE-07E — labelled Gmsh 2.2 ASCII exchange
+
+Use the CORE-07B example points in metres and the original connectivity.
+Supply each exterior face once in either cyclic direction. The example
+uses distinct demonstration IDs. Replace these with the physical groups
+of the actual problem before configuring a solver.
+
+```python
+from eonmesh.transition_msh import write_transition_msh
+
+faces = [(0,1,2), (3,4,5), (1,2,5,4), (0,2,5,3), (1,4,6),
+         (3,4,6), (0,3,6), (1,6,7), (0,6,7), (0,1,7)]
+counts = write_transition_msh(
+    "exchange", points, tets=[[0,1,6,7]], wedges=[[0,1,2,3,4,5]],
+    pyramids=[[0,1,4,3,6]], regions=[10,20,10],
+    boundary=[(face, 100+i) for i, face in enumerate(faces)])
+assert counts == {"fluid.msh": 3, "solid.msh": 3}
+```
+
+- `mixed.msh` keeps Tet4, Prism6 and Pyramid5 (types 4, 6, 7), exterior
+  triangles and quads, and one fluid-oriented copy of each material
+  interface (tag 3). Use a mixed-capable consumer.
+- `fluid.msh` (10) and `solid.msh` (20) are written for the regions
+  present. They target the EONSim Tet4 ASCII input subset, types 2 and 4.
+  Each domain has dense one-based local IDs. Match traces by coordinates.
+  With both regions present, reserve fluid tag 3 and solid tag 13 for
+  the derived interface. Each side faces out of its own domain.
+- Each quad must be planar within the CORE-07C tolerance. Pulling from
+  the smallest global node ID makes the diagonal independent of local
+  face orientation. Each child must have positive volume. Each parent
+  volume must agree with its children within relative tolerance 1e-10.
+  Reconstructed oriented faces must exactly match the tagged triangles.
+  The output directory must be new. No conversion of units, field
+  interpolation, solver case configuration or physical solve is performed.
