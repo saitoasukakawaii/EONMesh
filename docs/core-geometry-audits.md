@@ -290,9 +290,9 @@ This conservative restriction can reject tight bends. No branch junctions
 or global self-intersection certificate are provided.
 
 Warped side faces use a shared triangulation throughout each slab.
-Two opposite vertex orders are scored by the lowest tetrahedral mean
-ratio. Zero in slab_scores denotes an invalid split. Both failing rejects
-the slab. Set min_mean_ratio for an additional acceptance threshold.
+The slab_scores entries give the lowest Tet4 mean ratio for radial-first
+ordering, its reverse, angular-first ordering and its reverse. Zero denotes
+an invalid split. If all four fail, the slab is rejected. Set min_mean_ratio for an additional acceptance threshold.
 core_fraction defaults to 0.7. wall_fraction defaults to zero and scales
 radial vectors. Output contains only Tet4 cells, capped at 50,000.
 CORE-07G remains the mixed-cell option for homothetic parallel rings.

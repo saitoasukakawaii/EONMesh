@@ -65,10 +65,10 @@ def _check_rings(offsets, centers, outer):
             raise ValueError("section planes do not separate ordered rings")
 
 
-def _split(faces, width, reverse):
+def _split(faces, width, reverse, priority):
     # A single vertex order for the whole slab induces one diagonal
     # on every shared side. Correct permutation parity, never geometry.
-    order = np.argsort(faces, axis=1)
+    order = np.argsort(priority[faces], axis=1)
     if reverse:
         order = order[:, ::-1]
     a, b, c = np.take_along_axis(faces, order, axis=1).T
@@ -113,7 +113,11 @@ def curved_vessel(sections, *, centers=None, core_fraction=.7, wall_fraction=0.,
     tags = np.full(3*len(faces), FLUID)
     tags[9*n:] = SOLID
     regions = np.tile(tags, m-1)
-    splits = [_split(faces, width, reverse) for reverse in (False, True)]
+    radial = np.arange(width)
+    angular = radial.copy()
+    angular[1:] = 1 + np.arange(width-1).reshape(-1,n).T.ravel().argsort()
+    splits = [_split(faces, width, reverse, priority)
+              for priority in (radial, angular) for reverse in (False, True)]
     cells, scores = [], []
     for k in range(m-1):
         choices = []

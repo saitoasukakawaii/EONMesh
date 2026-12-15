@@ -49,6 +49,20 @@ class CurvedVesselTests(unittest.TestCase):
         self.assertTrue(np.all(v > 0))
         self.assertAlmostEqual(v.sum()*1e9, 5*.9*np.sin(np.pi/5)*3)
 
+    def test_angular_order_recovers_abrupt_profile_change(self):
+        t = np.arange(7)*2*np.pi/7
+        z = np.arange(5)
+        c = np.column_stack((.022*z*z, .1*np.sin(z), z))*.001
+        rx = [1.157,.804,1.076,.875,1.143]
+        ry = [.753,.830,.893,.930,.734]
+        q = .001*np.array([np.column_stack((x*np.cos(t), y*np.sin(t)))
+                           for x,y in zip(rx, ry)])
+        s = sweep_sections(c, q, [1,0,0])
+        _, report = curved_vessel(s, centers=c, core_fraction=.627, wall_fraction=.221)
+        scores = report["slab_scores"][-1]
+        self.assertEqual(scores[:2], [0.,0.])
+        self.assertGreater(max(scores[2:]), 0.)
+
     def test_reject_frame_degeneracy(self):
         for c, axis in ((self.c[[0,0,2]], [1,0,0]), (self.c[[0,1,0]], [1,0,0]),
                         (self.c[:3], self.c[1]-self.c[0])):
