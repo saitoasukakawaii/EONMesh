@@ -650,3 +650,40 @@ identify a dip missing from the input samples or establish an anatomical
 diagnosis. A monotone taper receives ordinary diameter sizing. The native
 synthetic check uses a 2 mm wide duct reduced from 2 mm to 1.2 mm high
 over one millimetre with a linear ramp on either side.
+
+### CORE-07R — conforming wall and fluid-solid interface refinement
+
+Use a separate bounded pass on a labelled linear Tet4 mesh. All lengths
+are in metres. The default lumen and junction passes still protect walls.
+
+```python
+from eonmesh.wall_refinement import refine_wall
+
+mesh, report = refine_wall(points, tets, regions, exterior,
+                           target_size=.0012, max_edges=8, max_cells=50000,
+                           min_quality=.5, min_height=.0009)
+```
+
+Supply exterior triangle tags as a mapping or a sequence of pairs.
+CFD wall children inherit tag 3. With solid region 20, the interface
+is derived from shared fluid and solid triangles. Supply only exterior
+tags (fluid caps and solid ends and outer wall). The returned mesh
+can be passed to write_transition_msh. The two domain views use tags
+3 and 13 with opposite normals and a bijective shared node mapping.
+All edges incident on other exterior patches stay fixed, including
+port rims. A CFD input must use the standard fluid labels.
+
+Oversized wall edges are tried longest first, breaking ties by node IDs.
+A split adds one midpoint and one tetrahedron per incident cell. The
+whole star must fit the cell budget and all children must satisfy the
+mean-ratio floor. Stars sharing a cell wait for a later pass. The
+min_height floor applies to both input and output perpendicular
+distances from wall triangles to opposite tetrahedron vertices, on
+both sides in FSI. Splitting a neighboring edge may halve this distance
+even when the wall triangle itself remains intact.
+
+Inspect before and after, splits, skipped and final_oversized. Only
+eligible wall edges count toward convergence. Repeat on the returned
+points, tets, regions and boundary if needed. The pass preserves planar
+facets and regional volumes. It does not project to a curved surface,
+create prismatic layers or estimate flow-dependent wall resolution.

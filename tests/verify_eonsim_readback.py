@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from eonmesh.bundle import build, check
+from eonmesh.wall_refinement import refine_wall
+from wall_case import square_tube
 from eonmesh.bifurcation import refine_junction
 from branch_case import duct, tree_paths, cross_paths, narrowed_tree
 from eonmesh.centerline_tree import refine_from_centerlines
@@ -165,6 +167,21 @@ def main():
         verify(a.reader,bundle,a.output/(mode+"-native"),mode,q)
         if mode=="fsi":
             verify(a.reader,bundle,a.output/"solid-readback","solid",q)
+    wall = a.output / "wall-refined"
+    mesh, info = refine_wall(*square_tube(), target_size=.0012, max_edges=8,
+                             min_height=.0009, min_quality=.5)
+    assert info["after"]["interface_nodes"] == 48 and info["after"]["wall_faces"] == 80
+    (a.output/"wall-refined.json").write_text(json.dumps(info, allow_nan=False), encoding="utf8")
+    write_transition_msh(wall, **mesh)
+    # Four 1 mm axial intervals. Eight diagonal splits each add two
+    # tetrahedra per material. Exterior patches retain the original grid.
+    patches = {1:(8,4), 2:(8,4), 11:(24,12), 12:(24,12), 14:(128,64)}
+    expected = dict(points=133, tetrahedra=416, exterior_faces=192,
+                    regions={"10":dict(tetrahedra=112, volume={"sum":16e-9}),
+                             "20":dict(tetrahedra=304, volume={"sum":48e-9})},
+                    patches={str(k):dict(triangles=n, area_m2=area*1e-6)
+                             for k,(n,area) in patches.items()})
+    verify(a.reader, wall, a.output / "wall-refined-native", "fsi", expected)
     transition = a.output / "transition"
     expected = make_transition_case(transition)
     verify(a.reader, transition, a.output / "transition-native", "fsi", expected)
