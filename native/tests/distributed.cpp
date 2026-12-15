@@ -32,6 +32,76 @@ template <class F> void reject(F fn) {
   }
   throw std::runtime_error("invalid collective accepted");
 }
+// Six Freudenthal tetrahedra per cube. Every body diagonal is an independent
+// interior edge, including cubes touching the outer wall. Use sparse 64-bit
+// IDs.
+void lattice(int rank, int size) {
+  constexpr Id n = 8, stride = n + 1, base = Id(1) << 34;
+  auto id = [](Id i, Id j, Id k) {
+    return base + 3 * (i + stride * (j + stride * k));
+  };
+  auto xyz = [](Id node) {
+    Id s = (node - base) / 3;
+    return Vec{double(s % stride), double(s / stride % stride),
+               double(s / stride / stride)};
+  };
+  Shard data;
+  std::vector<Edge> batch;
+  Id index = 0;
+  for (Id k = 0; k < n; ++k)
+    for (Id j = 0; j < n; ++j)
+      for (Id i = 0; i < n; ++i) {
+        Id lo = id(i, j, k), hi = id(i + 1, j + 1, k + 1);
+        if (!rank)
+          batch.push_back({lo, hi});
+        Face steps{3, 3 * stride, 3 * stride * stride};
+        do {
+          auto number = index++;
+          if (number % size != rank)
+            continue;
+          Cell c{};
+          c.id = base + number;
+          c.nodes = {lo, lo + steps[0], hi - steps[2], hi};
+          c.region = i < n / 2 ? 10 : 20;
+          c.average = c.region == 10 ? 1. : 3.;
+          c.cost = c.average;
+          for (int h = 0; h < 4; h++)
+            c.xyz[h] = xyz(c.nodes[h]);
+          if (dot(c.xyz[1] - c.xyz[0],
+                  cross(c.xyz[2] - c.xyz[0], c.xyz[3] - c.xyz[0])) < 0) {
+            std::swap(c.xyz[1], c.xyz[2]);
+            std::swap(c.nodes[1], c.nodes[2]);
+          }
+          for (int h = 0; h < 4; h++) {
+            auto f = outward(c.nodes, h);
+            for (int axis = 0; axis < 3; axis++)
+              for (int end : {0, int(n)})
+                if (std::all_of(f.begin(), f.end(),
+                                [&](Id v) { return xyz(v)[axis] == end; }))
+                  c.tags[h] = 1 + 2 * axis + (end != 0);
+          }
+          data.push_back(c);
+        } while (std::next_permutation(steps.begin(), steps.end()));
+      }
+  auto comm = MPI_COMM_WORLD;
+  auto next = refine(comm, data, batch);
+  auto out = rebalance(comm, next.local);
+  auto mesh = topology(comm, out.local);
+  require(mesh.cells == 12 * n * n * n &&
+              mesh.nodes == stride * stride * stride + n * n * n &&
+              mesh.interfaces == 2 * n * n && mesh.exterior == 12 * n * n,
+          "lattice counts");
+  double sum = 0, integral;
+  for (auto &c : out.local) {
+    auto x = c.xyz;
+    sum += dot(x[1] - x[0], cross(x[2] - x[0], x[3] - x[0])) * c.average / 6;
+  }
+  MPI_Allreduce(&sum, &integral, 1, MPI_DOUBLE, MPI_SUM, comm);
+  require(std::abs(integral - 2 * n * n * n) < 1e-9, "lattice integral");
+  if (!rank)
+    std::cout << "lattice cells=" << mesh.cells << " integral=" << integral
+              << "\n";
+}
 void run(int rank, int size) {
   auto comm = MPI_COMM_WORLD;
   auto a = shard(rank, size, false);
@@ -131,6 +201,7 @@ int main(int argc, char **argv) {
   MPI_Comm_size(MPI_COMM_WORLD, &size);
   try {
     run(rank, size);
+    lattice(rank, size);
   } catch (const std::exception &e) {
     std::cerr << rank << " " << e.what() << "\n";
     MPI_Abort(MPI_COMM_WORLD, 1);

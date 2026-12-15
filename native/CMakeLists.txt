@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(EONMeshNative VERSION 0.3.0 LANGUAGES CXX)
 include(CTest)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 option(EONMESH_OPENMP "Parallelize independent geometry loops" OFF)
 option(EONMESH_MPI "Build MPI topology and adaptation library" OFF)
 option(EONMESH_PYTHON "Build NumPy bindings" OFF)
@@ -9,11 +11,15 @@ find_path(GMP_INCLUDE_DIR gmpxx.h REQUIRED)
 find_library(GMP_LIBRARY gmp REQUIRED)
 find_library(GMPXX_LIBRARY gmpxx REQUIRED)
 target_include_directories(eonmesh_core PRIVATE ${GMP_INCLUDE_DIR})
-target_link_libraries(eonmesh_core PRIVATE ${GMPXX_LIBRARY} ${GMP_LIBRARY})
+target_link_libraries(eonmesh_core PRIVATE
+  "$<BUILD_INTERFACE:${GMPXX_LIBRARY}>" "$<BUILD_INTERFACE:${GMP_LIBRARY}>"
+  "$<INSTALL_INTERFACE:gmpxx>" "$<INSTALL_INTERFACE:gmp>")
 add_library(EONMesh::core ALIAS eonmesh_core)
 target_compile_features(eonmesh_core PUBLIC cxx_std_20)
 set_target_properties(eonmesh_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(eonmesh_core PUBLIC include)
+target_include_directories(eonmesh_core PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 if(EONMESH_OPENMP)
   find_package(OpenMP REQUIRED COMPONENTS CXX)
   target_link_libraries(eonmesh_core PUBLIC OpenMP::OpenMP_CXX)
@@ -60,3 +66,20 @@ if(BUILD_TESTING)
     endforeach()
   endif()
 endif()
+
+set_target_properties(eonmesh_core PROPERTIES EXPORT_NAME core)
+install(TARGETS eonmesh_core EXPORT EONMeshTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+if(EONMESH_MPI)
+  set_target_properties(eonmesh_mpi PROPERTIES EXPORT_NAME mpi)
+  install(TARGETS eonmesh_mpi EXPORT EONMeshTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  install(FILES include/eonmesh/distributed.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/eonmesh)
+endif()
+install(DIRECTORY include/eonmesh DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+  FILES_MATCHING PATTERN "*.hpp" PATTERN "distributed.hpp" EXCLUDE)
+set(config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/EONMesh")
+configure_package_config_file(cmake/EONMeshConfig.cmake.in EONMeshConfig.cmake
+  INSTALL_DESTINATION "${config_dir}")
+write_basic_package_version_file(EONMeshConfigVersion.cmake COMPATIBILITY SameMinorVersion)
+install(EXPORT EONMeshTargets NAMESPACE EONMesh:: DESTINATION "${config_dir}")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/EONMeshConfig.cmake"
+  "${CMAKE_CURRENT_BINARY_DIR}/EONMeshConfigVersion.cmake" DESTINATION "${config_dir}")
