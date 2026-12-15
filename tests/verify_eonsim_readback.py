@@ -9,7 +9,7 @@ import numpy as np
 
 from eonmesh.bundle import build, check
 from eonmesh.bifurcation import refine_junction
-from branch_case import duct, tree_paths, cross_paths
+from branch_case import duct, tree_paths, cross_paths, narrowed_tree
 from eonmesh.centerline_tree import refine_from_centerlines
 from eonmesh.transition_msh import write_transition_msh
 from eonmesh.vessel_transition import vessel_transition
@@ -205,6 +205,23 @@ def main():
     expected = dict(points=225+len(stats["splits"]), tetrahedra=count, exterior_faces=400,
                     regions={"10":dict(tetrahedra=count, volume={"sum":96e-9})}, patches=patches)
     verify(a.reader, tree, a.output / "tree-native", "cfd", expected)
+    narrowed = a.output / "narrowed"
+    data, paths = narrowed_tree()
+    mesh, info = refine_from_centerlines(
+        *data, paths, radius=.002, match_tolerance=.0001, radius_tolerance=0.,
+        max_edges=4, min_quality=.55, adaptation=dict(scope="lumen", max_passes=1),
+        sizing=dict(min_size=.0001, max_size=.002, samples_per_diameter=4,
+                    narrowing=dict(window=.004, min_drop=.3, factor=.5)))
+    assert info["lumen"]["split_count"] == 4 and info["lumen"]["final_min_mean_ratio"] >= .55
+    assert info["sizing"]["narrowings"][0]["outlet"] == 103
+    (a.output/"narrowed.json").write_text(json.dumps(info, allow_nan=False), encoding="utf8")
+    write_transition_msh(narrowed, **mesh)
+    # Each side loses 1.6 mm². The top and bottom each gain two inclined ramps.
+    wall = 184 - 3.2 + 8*(math.sqrt(1.16)-1)
+    patches = dict(patches, **{"3":dict(domain="fluid", triangles=368, area_m2=wall*1e-6)})
+    expected = dict(points=229, tetrahedra=600, exterior_faces=400,
+                    regions={"10":dict(tetrahedra=600, volume={"sum":92.8e-9})}, patches=patches)
+    verify(a.reader, narrowed, a.output / "narrowed-native", "cfd", expected)
     cross = a.output / "trifurcation"
     inferred, auto = refine_from_centerlines(
         *duct(cross=True), cross_paths(), radius=.003, match_tolerance=.0001,

@@ -1,7 +1,41 @@
 """Graded isotropic sizes for the protected junction refinement pass."""
+from collections import deque
+
 import numpy as np
 
 from .config import keys, number
+
+
+def _upstream_max(distance, radii, window):
+    """Rolling maximum over a physical arc-length window, including this knot."""
+    result = np.empty_like(radii)
+    active = deque()
+    for i, r in enumerate(radii):
+        while active and distance[i]-distance[active[0]] > window:
+            active.popleft()
+        while active and radii[active[-1]] <= r:
+            active.pop()
+        active.append(i)
+        result[i] = radii[active[0]]
+    return result
+
+
+def _narrowings(tag, lengths, radii, options):
+    distance = np.r_[0., np.cumsum(lengths)]
+    window, threshold, factor = options
+    left = _upstream_max(distance, radii, window)
+    right = _upstream_max(-distance[::-1], radii[::-1], window)[::-1]
+    reference = np.minimum(left, right)
+    drop = (reference-radii)/reference
+    selected = drop >= threshold
+    changes = np.flatnonzero(np.diff(np.r_[False, selected, False]))
+    events = []
+    for first, end in changes.reshape(-1, 2):
+        i = int(first + np.argmax(drop[first:end]))
+        events.append(dict(outlet=int(tag), first=int(first), last=int(end-1), peak=i,
+                           arc_m=float(distance[i]), radius_m=float(radii[i]),
+                           reference_m=float(reference[i]), relative_drop=float(drop[i])))
+    return np.where(selected, factor, 1.), events
 
 
 class CenterlineSizing:
@@ -9,7 +43,14 @@ class CenterlineSizing:
 
     def __init__(self, paths, radii, locations, options):
         keys(options, ("min_size", "max_size", "samples_per_diameter"),
-             ("growth", "max_turn", "junction_factor"))
+             ("growth", "max_turn", "junction_factor", "narrowing"))
+        narrowing = options.get("narrowing")
+        events = []
+        if narrowing is not None:
+            keys(narrowing, ("window", "min_drop", "factor"))
+            narrowing = tuple(number(narrowing[key], key) for key in ("window", "min_drop", "factor"))
+            if narrowing[1] >= 1 or narrowing[2] > 1:
+                raise ValueError("invalid narrowing controls")
         self.minimum = number(options["min_size"], "min_size")
         self.maximum = number(options["max_size"], "max_size")
         samples = number(options["samples_per_diameter"], "samples_per_diameter")
@@ -34,6 +75,10 @@ class CenterlineSizing:
             np.divide(turn*.5*(length[:-1]+length[1:]), angle, out=limit, where=angle > 0)
             target = 2.*radii[tag]/samples
             target[1:-1] = np.minimum(target[1:-1], limit)
+            if narrowing is not None:
+                weights, found = _narrowings(tag, length, radii[tag], narrowing)
+                events.extend(found)
+                target *= weights
             target = np.clip(target, self.minimum, self.maximum)
             starts.append(path[:-1])
             ends.append(path[1:])
@@ -53,6 +98,10 @@ class CenterlineSizing:
                            samples_per_diameter=samples, growth=self.growth,
                            max_turn_rad=turn, junction_factor=factor,
                            junction_sizes_m=self.junction_sizes.tolist())
+
+        if narrowing is not None:
+            self.report.update(narrowings=events, narrowing_window_m=narrowing[0],
+                               narrowing_min_drop=narrowing[1], narrowing_factor=narrowing[2])
 
     def _base(self, points):
         # Minimize h0 + slope*s + growth*distance(x, start+s*unit)

@@ -606,3 +606,47 @@ Each split has a zero-based pass_index and cell indices local to that
 pass input. Point IDs persist across passes. Per-junction split counts
 are cumulative. Omitting adaptation retains the original one-pass API
 and failure behavior.
+
+### CORE-07Q — whole-lumen passes and sampled radius dips
+
+Set `scope="lumen"` in adaptation to include every fluid tetrahedron
+in one refinement group. The default `"junctions"` retains the previous
+local neighborhoods. Both use the registered outlet tree. The search
+radius still bounds the junction registration error.
+
+```python
+mesh, report = refine_from_centerlines(
+    points, tets, regions, exterior, paths,
+    radius=.002, match_tolerance=.0001, radius_tolerance=0.,
+    max_edges=16, min_quality=.2,
+    sizing=dict(min_size=.0001, max_size=.002, samples_per_diameter=4,
+                narrowing=dict(window=.004, min_drop=.3, factor=.5)),
+    adaptation=dict(scope="lumen", max_passes=4, max_cells=12000))
+```
+
+In lumen mode max_edges applies globally per pass. Complete fluid stars
+may cross junction neighborhoods. Exterior and interface edges are
+protected. Each candidate must fit the remaining cell budget and pass
+child quality and volume checks before it can exclude overlapping stars.
+The floor applies to new children. An existing poor cell may remain.
+Inspect report["lumen"] for global counts and initial and final minimum
+fluid mean ratios. Junction entries describe locations only. Global splits
+omit junction_index. The final convergence audit includes all eligible
+interior fluid edges. Surface resolution and solid cells stay fixed.
+
+The optional narrowing setting works in either scope. At each path knot,
+find the maximum sampled radius on each side within window metres of arc
+length, including the knot itself. Use the smaller maximum as reference.
+If the relative radius drop reaches min_drop (between zero and one,
+exclusive), multiply the local target by factor in (0,1] before clamping.
+A factor of one records events without extra reduction. Consecutive
+qualifying samples form one event. report["sizing"]["narrowings"] records
+the outlet, zero-based first and last sample, peak drop sample and its
+arc length, radius, reference and relative drop. Shared trunks appear
+once per matching path.
+
+This is a sampling-dependent indicator for mesh sizing. It cannot
+identify a dip missing from the input samples or establish an anatomical
+diagnosis. A monotone taper receives ordinary diameter sizing. The native
+synthetic check uses a 2 mm wide duct reduced from 2 mm to 1.2 mm high
+over one millimetre with a linear ramp on either side.

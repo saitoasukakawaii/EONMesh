@@ -167,7 +167,7 @@ def bifurcation_mesh(path, *, inlet_hint, outlet_axis, max_volume, junction_radi
 
 
 def _junction_pass(p, t, r, owner, marked, n, max_edges, min_quality, sizing,
-                   limit, cell_limit, audit_only):
+                   limit, cell_limit, audit_only, lumen):
     from .refine import refine, evaluate_star
 
     counts = [0]*n
@@ -175,7 +175,7 @@ def _junction_pass(p, t, r, owner, marked, n, max_edges, min_quality, sizing,
     targets = {}
     peak = 0.
     space = cell_limit - len(t)
-    budget_skips = 0
+    budget_skips = quality_skips = 0
     demand = [0]*n
     eligible = [0]*n
 
@@ -203,7 +203,7 @@ def _junction_pass(p, t, r, owner, marked, n, max_edges, min_quality, sizing,
         return sorted(targets, key=lambda e: (-targets[e][1], e))
 
     def local_stars(tasks):
-        nonlocal space, budget_skips
+        nonlocal space, budget_skips, quality_skips
         accepted = []
         for task in tasks:
             ids = task[1]
@@ -218,38 +218,45 @@ def _junction_pass(p, t, r, owner, marked, n, max_edges, min_quality, sizing,
                 space -= len(ids)
                 counts[j] += 1
                 accepted.append(result)
+            else:
+                quality_skips += 1
         return accepted
 
     q, cells, regions, history = refine(
-        p, t, r, marked, dict(max_edges=max_edges if n==1 and sizing is None else len(t),
+        p, t, r, marked, dict(max_edges=max_edges if lumen or (n==1 and sizing is None) else len(t),
                               min_quality=min_quality, edge_policy="interior"), evaluator=local_stars,
-        rank_edges=rank_edges if sizing is not None else None)
+        rank_edges=rank_edges if sizing is not None else None,
+        check_before_reserving=lumen)
     if sizing is not None and not all(eligible):
         raise ValueError("no eligible junction star for sizing")
     for split in history:
         if sizing is not None:
             size, ratio = targets[tuple(split["edge"])]
             split.update(target_size_m=size, length_over_target=ratio)
-        split["junction_index"] = int(owner[split["cells"][0]])
+        if not lumen:
+            split["junction_index"] = int(owner[split["cells"][0]])
     stats = dict(eligible_edges=sum(eligible), oversized_edges=sum(demand),
-                 max_length_over_target=peak, budget_skips=budget_skips)
+                 max_length_over_target=peak, budget_skips=budget_skips, quality_skips=quality_skips)
     return q, cells, regions, history, counts, eligible, demand, stats
 
 
 def _controls(options, initial, sizing):
     if options is None:
         # Retain the original fail-on-overflow behavior for single passes.
-        return 1, 2*initial, 1.
+        return 1, 2*initial, 1., "junctions"
     if sizing is None:
         raise ValueError("adaptation requires centerline sizing")
-    keys(options, ("max_passes",), ("max_cells", "relative_tolerance"))
+    keys(options, ("max_passes",), ("max_cells", "relative_tolerance", "scope"))
+    scope = options.get("scope", "junctions")
+    if type(scope) is not str or scope not in ("junctions", "lumen"):
+        raise ValueError("invalid adaptation scope")
     passes = options["max_passes"]
     cells = options.get("max_cells", 50000)
     tol = number(options.get("relative_tolerance", 0.), "relative_tolerance", positive=False)
     if (type(passes) is not int or not 1 <= passes <= 32 or type(cells) is not int
             or not initial <= cells <= 50000 or not 0 <= tol < 1):
         raise ValueError("invalid junction adaptation controls")
-    return passes, cells, 1.+tol
+    return passes, cells, 1.+tol, scope
 
 
 def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, min_quality=.01,
@@ -276,7 +283,15 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
     reports, owner, marked = _junctions(p, t, r, before, tags, radius, outlet_tree)
     if type(max_edges) is not int or not 1 <= max_edges <= 100000:
         raise ValueError("invalid per-junction edge budget")
-    passes, cell_limit, limit = _controls(adaptation, len(t), sizing)
+    passes, cell_limit, limit, scope = _controls(adaptation, len(t), sizing)
+    lumen = scope == "lumen"
+    groups = reports
+    if lumen:
+        # A star spanning the original junction neighborhoods is eligible
+        # as long as all incident cells are fluid and the edge is interior.
+        owner = np.where(r == FLUID, 0, -1)
+        marked = np.flatnonzero(owner >= 0)
+        groups = [dict()]
     q, cells, regions = p, t, r
     history, rounds = [], []
     current = marked
@@ -284,16 +299,16 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
         audit_only = index == passes or len(cells) == cell_limit
         start_count = len(cells)
         q, cells, regions, splits, counts, eligible, demand, stats = _junction_pass(
-            q, cells, regions, owner, current, len(reports), max_edges, min_quality,
-            sizing, limit, cell_limit, audit_only)
+            q, cells, regions, owner, current, len(groups), max_edges, min_quality,
+            sizing, limit, cell_limit, audit_only, lumen)
         if index == 0:
             if sizing is not None:
                 sizing.report.update(eligible_edges=sum(eligible), oversized_edges=sum(demand))
-            for j, item in enumerate(reports):
+            for j, item in enumerate(groups):
                 if sizing is not None:
                     item.update(eligible_edges=eligible[j], oversized_edges=demand[j])
                 item.update(marked_cells=int(np.count_nonzero(owner == j)), split_count=0)
-        for item, count in zip(reports, counts):
+        for item, count in zip(groups, counts):
             item["split_count"] += count
         if adaptation is None:
             if any(not count and (sizing is None or demand[j]) for j, count in enumerate(counts)):
@@ -339,9 +354,13 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
     if sizing is not None:
         report["sizing"] = sizing.report
     if adaptation is not None:
-        report["adaptation"] = dict(max_passes=passes, max_cells=cell_limit,
+        report["adaptation"] = dict(scope=scope, max_passes=passes, max_cells=cell_limit,
                                     ratio_limit=limit, passes=rounds, final=stats,
                                     stop_reason=reason, converged=reason == "converged")
+    if lumen:
+        report["lumen"] = dict(groups[0], max_edges_per_pass=max_edges,
+                               initial_min_mean_ratio=float(before.mean_ratio[r == FLUID].min()),
+                               final_min_mean_ratio=float(after.mean_ratio[regions == FLUID].min()))
     if len(reports) == 1:
         report["junction_m"] = reports[0]["junction_m"]
     return mesh, report
