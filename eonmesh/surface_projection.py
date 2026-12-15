@@ -11,21 +11,28 @@ class TriangleProjector:
     """Project onto triangle interiors, edges or vertices using a box hierarchy."""
 
     @classmethod
-    def from_stl(cls, path, *, units):
+    def from_stl(cls, path, *, units, backend="python"):
         from .surface_prep import _read
 
         if Path(path).suffix.lower() != ".stl" or type(units) is not str or units not in SCALES:
             raise ValueError("expected an STL path and explicit m, cm, mm or um units")
         points, faces, _ = _read(path, None)
-        return cls(points*SCALES[units], faces)
+        return cls(points*SCALES[units], faces, backend=backend)
 
-    def __init__(self, points, faces):
+    def __init__(self, points, faces, *, backend="python"):
         p, f = map(np.asarray, (points, faces))
         if (p.ndim != 2 or p.shape[1] != 3 or p.dtype.kind not in "iuf"
                 or not np.isfinite(p).all() or f.ndim != 2 or f.shape[1] != 3
                 or not 1 <= len(f) <= 1000000 or f.dtype.kind not in "iu"
                 or f.min() < 0 or f.max() >= len(p)):
             raise ValueError("invalid triangle reference")
+        self._native = None
+        if backend == "native":
+            from .native import core
+            self._native = core().Surface(p, f)
+            return
+        if backend != "python":
+            raise ValueError("unknown projection backend")
         self.xyz = p.astype(float, copy=False)[f]
         edges = np.roll(self.xyz, -1, axis=1)-self.xyz
         normal = np.cross(edges[:,0], edges[:,1])
@@ -57,6 +64,8 @@ class TriangleProjector:
         if x.shape != (3,) or x.dtype.kind not in "iuf" or not np.isfinite(x).all():
             raise ValueError("expected a finite 3D projection query")
         x = x.astype(float, copy=False)
+        if self._native is not None:
+            return self._native.project(x[None, :])[0]
         best, result = (np.inf, len(self.xyz)), None
         stack = [(0., self.tree)]
         while stack:
@@ -85,6 +94,10 @@ def sampled_error(points, faces, project):
     groups = (points[np.unique(faces)], points[edges].mean(axis=1), points[faces].mean(axis=1))
     maxima = {}
     for name, group in zip(("vertices", "edge_midpoints", "centroids"), groups):
+        if isinstance(project, TriangleProjector) and project._native is not None:
+            y = project._native.project(group)
+            maxima[name] = float(np.linalg.norm(y-group, axis=1).max(initial=0.))
+            continue
         peak = 0.
         for x in group:
             y = np.asarray(project(x.copy()))

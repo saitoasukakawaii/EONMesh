@@ -1,4 +1,5 @@
 #include "eonmesh/core.hpp"
+#include "eonmesh/geometry.hpp"
 #include <cstring>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -39,6 +40,37 @@ auto array(const std::vector<std::array<T, N>> &v) {
   return a;
 }
 PYBIND11_MODULE(_eonmesh, m) {
+  m.def("orient3d", &orient3d);
+  m.def("insphere", &insphere);
+  m.def("intersects", &intersects);
+  py::class_<Surface>(m, "Surface")
+      .def(py::init([](py::array p, py::array f) {
+        auto xyz = read<double, 3>(p);
+        auto faces = read<Id, 3>(f);
+        py::gil_scoped_release release;
+        return Surface(xyz, std::move(faces));
+      }))
+      .def("project",
+           [](const Surface &s, py::array p) {
+             auto xyz = read<double, 3>(p);
+             std::vector<Vec> y;
+             {
+               py::gil_scoped_release release;
+               y = s.project(xyz);
+             }
+             return array(y);
+           })
+      .def(
+          "collisions",
+          [](const Surface &s, size_t limit) {
+            std::vector<std::array<Id, 2>> pairs;
+            {
+              py::gil_scoped_release release;
+              pairs = s.collisions(limit);
+            }
+            return array(pairs);
+          },
+          py::arg("limit") = 100000);
   m.def("analyze", [](py::array p, py::array t, py::array r, bool topology,
                       double floor) {
     auto data = mesh(p, t, r);
