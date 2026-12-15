@@ -12,6 +12,8 @@
 
 [CPP-21～35 混合网格、自适应和场映射](docs/native-workflow.md) · 原生扩展 0.2.0 支持 Wedge6 分层、Pyramid5、Tet10、度量细化、节点优化、守恒映射和共形流固界面传力。安装后运行 `python -m tests.verify_cpp_fsi` 验证狭窄管交接流程。
 
+[CPP-36～45 并行与 SDK](docs/native-parallel.md) · 原生扩展 0.3.0 新增 OpenMP、MPI 跨分区细化和负载迁移，以及 EONSim、EONMedImage 和 EONStudio 接口。
+
 ## 从本地工作台开始
 
 在 Linux 或 WSL 的仓库根目录安装。完整环境已在 Linux x86-64、Python 3.12 上验证。Gmsh 可能需要先安装系统库 `libglu1-mesa`。
