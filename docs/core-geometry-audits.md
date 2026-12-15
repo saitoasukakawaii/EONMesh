@@ -7,7 +7,7 @@ constitutive solvers, time integrators, or FSI Newton corrections.
 | --- | --- | --- |
 | CORE-05 | Discrete tagged triangular surface seams, sharp edges and corner/feature vertices | Connect feature constraints to OCC surface projection and general surface remeshing; prove CAD/trim fidelity |
 | CORE-06 | Complete oriented Wedge6 layer columns; verify straightness, relative growth and generated thickness | Robust layer generation on curved branches, variable thickness, collision-aware local layer termination |
-| CORE-07 | Pyramid5 reduced Jacobian and integrated-volume audit | Conforming Tet/Prism/Pyramid/Hex generation, mixed face incidence and solver exchange |
+| CORE-07 | Pyramid5 quality and bounded Tet4/Wedge6/Pyramid5 face incidence | Conforming generation, Hex support and solver exchange |
 | CORE-08 | Tet10 cubic determinant Bernstein gate with positive/failed/unresolved classification | Curved-node generation/projection, subdivision of unresolved cells, high-order mixed and curved geometry IO |
 | CORE-09 | Deterministic cavity conflict coloring on supplied global IDs across owner ranks | MPI proposal exchange, ownership, atomic cavity commit, ghost updates, rollback |
 | CORE-10 | Bounded blocks for Tet4 angles, Pyramid5 and Tet10 Jacobians; existing mesh-size guards | Measured million/ten-million-cell wall time, memory and distributed scalability |
@@ -60,3 +60,31 @@ Ten regression tests exercise feature seams/folds, layer chains,
 Pyramid5 volume and inverted mapping, Tet10 affine/curved/invalid and
 unresolved classification, cross-rank cavity conflicts, anatomy quality
 and CLI readback. No test result is claimed before CI completes.
+
+### CORE-07B — audit an existing transition
+
+```python
+from eonmesh.mixed_transition import audit_transition
+
+points = [[0,0,0], [1,0,0], [0,1,0], [0,0,1], [1,0,1], [0,1,1],
+          [.5,-1,.5], [.5,-.5,-.5]]
+result = audit_transition(points, tets=[[0,1,6,7]], wedges=[[0,1,2,3,4,5]],
+                          pyramids=[[0,1,4,3,6]])
+```
+
+This example joins a wedge side to the pyramid base and a pyramid side
+to a tetrahedron. Volumes in block order are 1/8, 1/2 and 1/3. The
+Wedge6 minimum determinant has volume units. Tet4 mean ratio and Pyramid5
+reduced scaled determinant are dimensionless. Compare each metric only
+within its own cell family.
+
+Use zero-based IDs and omit unused blocks. The reference implementation
+accepts one face-connected component with at most 50,000 cells. Each
+entry of `result["faces"]` gives the outward node cycle, owner ID and
+neighbor ID (-1 for exterior), with cells numbered in Tet4, Wedge6,
+Pyramid5 order. Interior cycles must be opposite, exterior edges must
+pair in opposite directions, and no triangle may use three nodes of
+a quadrilateral. This is a node-incidence check. It cannot detect all
+geometric intersections, coincident nodes with different IDs, or an
+incorrect prescribed exterior. Generation, bundle formats and solver
+export are unchanged.
