@@ -421,3 +421,42 @@ The native tree test uses synthetic LPS/mm paths in shuffled order and
 compares the inferred refinement against explicit topology before MSH
 export. Its artifact includes tree-inference.json. It does not exercise
 patient image segmentation or a physical flow solve.
+
+### CORE-07L — independently sampled paths and multifurcations
+
+Exact shared samples and binary branches remain the defaults. For
+independently sampled paths, specify a positive prefix_tolerance in
+metres. Enable higher-order splits separately when the anatomy supports
+them. The example values below describe the synthetic cross fixture.
+
+```python
+from eonmesh.centerline_tree import refine_from_centerlines
+
+mesh, report = refine_from_centerlines(
+    points, tets, regions, exterior, paths,
+    match_tolerance=.0001, prefix_tolerance=.00005,
+    allow_multifurcation=True, radius=.003, max_edges=4)
+```
+
+The endpoint tolerance still applies to every path at both caps.
+The prefix test uses physical distance along each polyline from its own
+inlet. Linear interpolation at the union of arc-length knots locates
+the first separation beyond the tolerance. Subsequent equal-distance
+re-entry and identical downstream samples are rejected. This cannot
+exclude arbitrary crossings at unequal distances between samples.
+
+Within each group, separations up to twice the tolerance in arc length
+after the earliest separation are treated as one event. Later separations
+identify daughter groups. Inconsistent groupings fail. The estimated
+split is the mean position at earliest separation. Too large a tolerance
+can merge nearby junctions, especially when multifurcations are enabled.
+Inspect the inferred outlet_tree and junction offsets. Sampling that
+substantially changes arc length can require the explicit tree API.
+The tolerant path handles at most 128 outlets and limits total input
+samples times (outlets minus one) to four million.
+
+Both refine_junction and bifurcation_mesh accept allow_multifurcation
+with explicit nested groups. For example, (101,102,103) denotes a
+single three-way split. Each daughter contributes one distance field
+to the fluid junction estimate. A synthetic three-outlet cross with
+uneven sampling is included in the native partition readback workflow.
