@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from eonmesh.bundle import build, check
+from eonmesh.bifurcation import refine_junction
+from branch_case import duct
 from eonmesh.transition_msh import write_transition_msh
 from eonmesh.vessel_transition import vessel_transition
 from eonmesh.curved_vessel import curved_vessel
@@ -171,6 +173,17 @@ def main():
     bend = a.output / "bend"
     expected = make_bend_case(bend)
     verify(a.reader, bend, a.output / "bend-native", "fsi", expected)
+    branch = a.output / "junction"
+    mesh, stats = refine_junction(*duct(), radius=.002, max_edges=10)
+    write_transition_msh(branch, **mesh)
+    # 56 cubic millimetres, three 2x2 mm caps, exterior area 120 mm^2.
+    patches = {str(k):dict(domain="fluid", triangles=8, area_m2=4e-6)
+               for k in (1,101,102)}
+    patches["3"] = dict(domain="fluid", triangles=216, area_m2=108e-6)
+    count = 336 + sum(len(entry["cells"]) for entry in stats["splits"])
+    expected = dict(points=135+len(stats["splits"]), tetrahedra=count, exterior_faces=240,
+                    regions={"10":dict(tetrahedra=count, volume={"sum":56e-9})}, patches=patches)
+    verify(a.reader, branch, a.output / "junction-native", "cfd", expected)
     if a.pde_bundle:
         verify(a.reader,a.pde_bundle,a.output/"pde-native","fsi",check(a.pde_bundle))
     print("CFD/FSI mesh ingestion and native partition readback passed; no physical solve claimed.")
