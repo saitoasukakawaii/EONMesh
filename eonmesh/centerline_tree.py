@@ -6,6 +6,7 @@ from .config import FLUID, is_outlet, number
 from .domains import label_faces
 from .lumen_path import audit_paths
 from .quality import analyze
+from .radius_clearance import audit_clearance
 
 
 def _points(value):
@@ -16,7 +17,17 @@ def _points(value):
     return p.astype(float, copy=False)
 
 
-def _paths(lines):
+def _radii(value, count, scale):
+    r = np.asarray(value)
+    if r.shape != (count,) or r.dtype.kind not in "iuf":
+        raise ValueError("invalid centerline radii")
+    r = r.astype(float, copy=False)*scale
+    if not np.isfinite(r).all() or np.any(r <= 0):
+        raise ValueError("invalid centerline radii")
+    return r
+
+
+def _paths(lines, require_radius):
     if isinstance(lines, dict):
         if (lines.get("coordinate_system") != "LPS" or lines.get("units") != "mm"
                 or not isinstance(lines.get("paths"), list)):
@@ -25,11 +36,7 @@ def _paths(lines):
             if not isinstance(item, dict):
                 raise ValueError("invalid medical path")
             p = _points(item.get("points"))
-            r = np.asarray(item.get("radii_mm"))
-            if (r.shape != (len(p),) or r.dtype.kind not in "iuf"
-                    or not np.isfinite(r).all() or np.any(r <= 0)):
-                raise ValueError("invalid centerline radii")
-            yield None, p*.001
+            yield None, p*.001, _radii(item.get("radii_mm"), len(p), .001)
         return
 
     p = _points(lines.points)
@@ -38,6 +45,7 @@ def _paths(lines):
             or e.min() < 0 or e.max() >= len(p) or tags.shape != (len(e),)
             or tags.dtype.kind not in "iu" or len(np.unique(e)) != len(p)):
         raise ValueError("invalid tagged centerline edges")
+    radii = _radii(getattr(lines, "radius", None), len(p), 1.) if require_radius else None
     groups = {}
     for index, tag in enumerate(tags.tolist()):
         if not is_outlet(tag):
@@ -47,7 +55,8 @@ def _paths(lines):
         edges = e[indices]
         if not np.array_equal(edges[:-1,1], edges[1:,0]):
             raise ValueError("discontinuous centerline")
-        yield tag, p[np.r_[edges[:,0], edges[-1,1]]]
+        ids = np.r_[edges[:,0], edges[-1,1]]
+        yield tag, p[ids], None if radii is None else radii[ids]
 
 
 def _cap_centers(points, cells, regions, exterior):
@@ -87,14 +96,14 @@ def _cap_centers(points, cells, regions, exterior):
     return centers, physical
 
 
-def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation):
-    paths = {}
+def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation, require_radius):
+    paths, radii = {}, {}
     parent, children, terminals = {}, {}, {}
     matches = []
     root = None
     keys = sorted(caps)
     xyz = np.array([caps[k] for k in keys])
-    for i, (label, path) in enumerate(_paths(lines)):
+    for i, (label, path, samples) in enumerate(_paths(lines, require_radius)):
         start = tuple(path[0])
         if root is None:
             root = start
@@ -113,6 +122,7 @@ def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation):
         if tag in paths:
             raise ValueError("multiple paths matched one outlet")
         paths[tag] = path
+        radii[tag] = samples
         matches.append(dict(path_index=i, outlet=tag, distance_m=float(d[hits[0]])))
         if prefix_tolerance:
             continue
@@ -131,7 +141,7 @@ def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation):
     if prefix_tolerance:
         from .prefix_match import infer_prefixes
         tree, locations = infer_prefixes(paths, prefix_tolerance, allow_multifurcation)
-        return tree, matches, locations, paths
+        return tree, matches, locations, paths, radii
     if terminals.keys() & children.keys():
         raise ValueError("centerline ends inside another path")
 
@@ -152,22 +162,28 @@ def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation):
         return tuple(subtree for subtree,_ in branches), leaves
 
     tree, _ = visit(root, 0)
-    return tree, matches, locations, paths
+    return tree, matches, locations, paths, radii
 
 
 def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
                             match_tolerance, max_edges=32, min_quality=.01,
-                            prefix_tolerance=0., allow_multifurcation=False):
+                            prefix_tolerance=0., allow_multifurcation=False,
+                            radius_tolerance=None):
     """Infer an outlet tree from EONMesh Lines or an EONMedImage paths document.
 
     The input mesh, radius and cap matching tolerance use metres. Medical
-    samples are LPS/mm and require a registered LPS mesh.
+    samples are LPS/mm and require a registered LPS mesh. Set radius_tolerance
+    in metres to check continuous wall clearance (zero for strict checking).
     """
     tolerance = number(match_tolerance, "match_tolerance")
     prefix_tolerance = number(prefix_tolerance, "prefix_tolerance", positive=False)
     if prefix_tolerance < 0 or type(allow_multifurcation) is not bool:
         raise ValueError("invalid prefix tolerance or multifurcation option")
     radius = number(radius, "radius")
+    if radius_tolerance is not None:
+        radius_tolerance = number(radius_tolerance, "radius_tolerance", positive=False)
+        if radius_tolerance < 0:
+            raise ValueError("negative radius_tolerance")
     p, t, r = map(np.asarray, (points, tets, regions))
     if t.ndim != 2 or len(t) > 50000:
         raise ValueError("invalid centerline mesh or cell budget")
@@ -175,9 +191,11 @@ def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
     caps, physical = _cap_centers(p, t, r, boundary)
     if len(t)*(len(caps)-1) > 4000000:
         raise ValueError("outlet distance work budget exceeded")
-    tree, matches, locations, paths = _infer(
-        lines, caps, tolerance, prefix_tolerance, allow_multifurcation)
+    tree, matches, locations, paths, radii = _infer(
+        lines, caps, tolerance, prefix_tolerance, allow_multifurcation, radius_tolerance is not None)
     coverage = audit_paths(p, t, r, physical, paths)
+    if radius_tolerance is not None:
+        coverage["radius_clearance"] = audit_clearance(p, physical, paths, radii, radius_tolerance)
     mesh, report = refine_junction(p, t, r, boundary, radius=radius, outlet_tree=tree,
                                    max_edges=max_edges, min_quality=min_quality,
                                    allow_multifurcation=allow_multifurcation)

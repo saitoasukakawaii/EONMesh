@@ -485,3 +485,34 @@ candidate_pairs and continuous_tet4_coverage. The synthetic tree and
 trifurcation readback cases check eight and nine segments respectively.
 This checks the input polyline only. It makes no guarantee about radius
 clearance, curved interpolants, image registration or flow accuracy.
+
+### CORE-07N — optional continuous radius clearance
+
+Pass `radius_tolerance=0.` to `refine_from_centerlines` for a strict
+check before refinement. A nonnegative tolerance in metres permits that
+much radius excess. The default `None` preserves paths without radius
+data and skips this additional check. The CORE-07M path check always
+runs. The existing `radius` argument controls junction refinement only.
+
+At every point along each input segment, the linearly interpolated
+sample radius must be at most the Euclidean distance to the nearest
+fluid wall plus the specified tolerance. EONMedImage radii_mm are
+converted to metres. Tagged Lines require one positive finite radius
+in metres per point. Fluid-solid interfaces count as wall. Inlet and
+outlet cap interiors are open, but their wall rims still count.
+Tangency is accepted. This upper bound cannot detect underestimated
+radii or certify image registration.
+
+The broad phase uses outward-rounded segment bounds expanded by the
+larger endpoint radius, with a limit of two million segment-triangle
+candidates. For each triangle, squared distance to a projected face,
+edge or vertex minus squared effective radius is quadratic. The test
+checks endpoints and interior minima with valid projection and positive
+effective radius. At projection boundaries the smaller feature is also
+tested. Signs use exact integer arithmetic on converted binary64 data.
+
+On success, `report["lumen_audit"]["radius_clearance"]` records
+checked_segments, candidate_pairs, wall_triangles and tolerance_m.
+A violation identifies the outlet, zero-based segment and one offending
+wall triangle. The native tree test uses zero tolerance. The synthetic
+cross uses 11 micrometres for a known 10 micrometre sampling offset.
