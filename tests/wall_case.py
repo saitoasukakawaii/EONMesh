@@ -31,3 +31,9 @@ def square_tube():
             tag = (1 if r[owner] == 10 else 11) + int(z[0] == 4)
         boundary[tuple(sorted(face.tolist()))] = tag
     return p*.001,t,r,boundary
+
+
+def cylinder_rings():
+    phase = np.arange(12)*np.pi/6
+    return np.array([np.column_stack((.002*np.cos(phase), .002*np.sin(phase),
+                                      np.full(12,k*.001))) for k in range(5)])

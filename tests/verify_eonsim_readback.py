@@ -8,13 +8,13 @@ from pathlib import Path
 import numpy as np
 
 from eonmesh.bundle import build, check
-from eonmesh.wall_refinement import refine_wall
-from wall_case import square_tube
+from eonmesh.wall_refinement import refine_wall, cylinder_projector
+from wall_case import square_tube, cylinder_rings
 from eonmesh.bifurcation import refine_junction
 from branch_case import duct, tree_paths, cross_paths, narrowed_tree
 from eonmesh.centerline_tree import refine_from_centerlines
 from eonmesh.transition_msh import write_transition_msh
-from eonmesh.vessel_transition import vessel_transition
+from eonmesh.vessel_transition import optimize_vessel_transition
 from eonmesh.curved_vessel import curved_vessel
 
 
@@ -96,7 +96,10 @@ def make_stenosis_case(directory):
     phase = 2*np.pi*np.arange(n)/n
     rings = np.array([np.column_stack((r*np.cos(phase), r*np.sin(phase), np.full(n,k*dz)))
                       for k,r in enumerate(radii)])
-    mesh, _ = vessel_transition(rings, wall_fraction=.2)
+    mesh, trial = optimize_vessel_transition(
+        rings, core_fractions=[.55,.65,.7,.8], wall_fraction=.2)
+    assert trial["min_fluid_wedge_quality"] >= trial["trials"][2]["min_fluid_wedge_quality"]
+    directory.with_suffix(".json").write_text(json.dumps(trial, allow_nan=False), encoding="utf8")
     write_transition_msh(directory, **mesh)
     # Analytic polygon frusta, independent of the generated cells.
     area = n*math.sin(2*math.pi/n)/2
@@ -182,6 +185,27 @@ def main():
                     patches={str(k):dict(triangles=n, area_m2=area*1e-6)
                              for k,(n,area) in patches.items()})
     verify(a.reader, wall, a.output / "wall-refined-native", "fsi", expected)
+    projected = a.output / "projected"
+    tube, _ = curved_vessel(cylinder_rings(), wall_fraction=.3)
+    mesh, info = refine_wall(
+        tube["points"], tube["tets"], tube["regions"], tube["boundary"],
+        target_size=.0013, max_edges=8, min_height=.0004, max_displacement=.00012,
+        project=cylinder_projector([0,0,0], [0,0,1], .002))
+    assert info["after"]["interface_nodes"] == 68 and len(info["splits"]) == 8
+    (a.output/"projected.json").write_text(json.dumps(info, allow_nan=False), encoding="utf8")
+    write_transition_msh(projected, **mesh)
+    # Each projected diagonal adds one rectangular pyramid to the fluid.
+    chord = 4*math.sin(math.pi/12)
+    gain = 8*chord*2*(1-math.cos(math.pi/12))/3
+    patches = {1:(36,12), 2:(36,12), 11:(24,8.28), 12:(24,8.28), 14:(96,48*1.3*chord)}
+    added = np.concatenate([s["cells"] for s in info["splits"]])
+    counts = tube["regions"][added]
+    expected = dict(points=193, tetrahedra=720+len(added), exterior_faces=216,
+                    regions={"10":dict(tetrahedra=432+sum(counts==10), volume={"sum":(48+gain)*1e-9}),
+                             "20":dict(tetrahedra=288+sum(counts==20), volume={"sum":(33.12-gain)*1e-9})},
+                    patches={str(k):dict(triangles=n, area_m2=area*1e-6)
+                             for k,(n,area) in patches.items()})
+    verify(a.reader, projected, a.output / "projected-native", "fsi", expected)
     transition = a.output / "transition"
     expected = make_transition_case(transition)
     verify(a.reader, transition, a.output / "transition-native", "fsi", expected)

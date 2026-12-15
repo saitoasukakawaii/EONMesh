@@ -104,3 +104,58 @@ def vessel_transition(sections, *, core_fraction=0.7, wall_fraction=0.0):
                 **{name: result[name] for name in ("tets", "wedges", "pyramids")})
     return mesh, dict(core_mean_ratio_candidates=scores, upper_apex=choices,
                       minima=result["audit"]["minima"])
+
+
+def optimize_vessel_transition(sections, *, core_fractions, wall_fraction=0.,
+                               min_tet_ratio=.01, min_pyramid_jacobian=.01):
+    """Choose a registered-ring core fraction by worst fluid Wedge6 quality.
+
+    Score each prism by minimum Jacobian divided by cubed vertex diameter.
+    All candidate meshes use the same lumen and outer wall coordinates.
+    """
+    from .config import number
+    from .wedge_quality import _wedge_metrics
+
+    if not isinstance(core_fractions, (list, tuple)) or not 1 <= len(core_fractions) <= 16:
+        raise ValueError("expected one to sixteen core fractions")
+    fractions = [number(x, "core_fraction") for x in core_fractions]
+    if max(fractions) >= 1 or len(set(fractions)) != len(fractions):
+        raise ValueError("expected distinct core fractions in (0,1)")
+    tet = number(min_tet_ratio, "min_tet_ratio")
+    pyramid = number(min_pyramid_jacobian, "min_pyramid_jacobian")
+    best = None
+    trials = []
+    for fraction in fractions:
+        trial = dict(core_fraction=fraction)
+        trials.append(trial)
+        try:
+            mesh, report = vessel_transition(sections, core_fraction=fraction,
+                                             wall_fraction=wall_fraction)
+        except ValueError as exc:
+            trial["rejected"] = str(exc)
+            continue
+        minima = report["minima"]
+        if (minima["tet4_mean_ratio"] < tet or
+                minima["pyramid5_reduced_scaled_jacobian"] < pyramid):
+            trial["rejected"] = "core quality floor"
+            continue
+        start = len(mesh["tets"])
+        wedges = mesh["wedges"]
+        fluid = mesh["regions"][start:start+len(wedges)] == FLUID
+        cells = np.asarray(wedges)[fluid]
+        points = mesh["points"]
+        det, _ = _wedge_metrics(points, cells)
+        xyz = points[cells]
+        diameter = np.maximum.reduce([np.linalg.norm(xyz[:,i]-xyz[:,j], axis=1)
+                                      for i in range(6) for j in range(i)])
+        score = float(np.min(det / diameter**3))
+        if not np.isfinite(score) or score <= 0:
+            raise ValueError("invalid normalized wedge quality")
+        trial["min_fluid_wedge_quality"] = score
+        if best is None or score > best[0]:
+            best = score, fraction, mesh, report
+    if best is None:
+        raise ValueError(f"no admissible vessel core fraction: {trials[0]['rejected']}")
+    score, fraction, mesh, report = best
+    report.update(core_fraction=fraction, min_fluid_wedge_quality=score, trials=trials)
+    return mesh, report
