@@ -1,10 +1,10 @@
 name: Native mesh core
 on:
   pull_request:
-    paths: ['native/**', 'CMakeLists.txt', 'eonmesh/native.py', 'eonmesh/quality.py', 'eonmesh/surface_projection.py', 'tests/*native.py', '.github/workflows/native-core.yml']
+    paths: ['native/**', 'CMakeLists.txt', 'eonmesh/**', 'tests/*native.py', 'tests/test_cpp.py', 'tests/verify_cpp_fsi.py', '.github/workflows/native-core.yml']
   push:
     branches: [main]
-    paths: ['native/**', 'CMakeLists.txt', 'eonmesh/native.py', 'eonmesh/quality.py', 'eonmesh/surface_projection.py', 'tests/*native.py', '.github/workflows/native-core.yml']
+    paths: ['native/**', 'CMakeLists.txt', 'eonmesh/**', 'tests/*native.py', 'tests/test_cpp.py', 'tests/verify_cpp_fsi.py', '.github/workflows/native-core.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,7 +28,8 @@ jobs:
       - run: |
           python -m pip install . ./native
           python -c "import _eonmesh"
-          python -m unittest -v tests.test_native tests.test_edge_contraction tests.test_surface_projection tests.test_cavity44
+          python -m unittest -v tests.test_native tests.test_cpp tests.test_edge_contraction tests.test_surface_projection tests.test_cavity44
+          python -m tests.verify_cpp_fsi
           python -m tests.benchmark_native --grid 56 --tube 64 --splits 256
       - name: Verify installed packages away from the source directory
         working-directory: ${{ runner.temp }}

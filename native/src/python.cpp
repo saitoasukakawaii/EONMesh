@@ -1,6 +1,9 @@
+#include "eonmesh/adapt.hpp"
 #include "eonmesh/core.hpp"
 #include "eonmesh/editor.hpp"
 #include "eonmesh/geometry.hpp"
+#include "eonmesh/mixed.hpp"
+#include "eonmesh/transfer.hpp"
 #include <cstring>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -42,6 +45,180 @@ auto array(const std::vector<std::array<T, N>> &v) {
   return a;
 }
 PYBIND11_MODULE(_eonmesh, m) {
+  m.def("intersection_volume", &intersection_volume);
+  m.def("nested", [](py::array p, py::array t, py::array r, py::array q,
+                     py::array c, py::array s, py::array parent) {
+    auto old = mesh(p, t, r), next = mesh(q, c, s);
+    auto ids = read<Id>(parent);
+    Interpolation result;
+    {
+      py::gil_scoped_release release;
+      result = nested(old, next, ids);
+    }
+    return py::make_tuple(array(result.nodes), array(result.weights));
+  });
+  m.def("interpolate", [](py::array t, py::array w, py::array a, size_t width) {
+    Interpolation map{read<Id, 4>(t), read<double, 4>(w)};
+    auto v = read<double>(a);
+    Field b;
+    {
+      py::gil_scoped_release release;
+      b = interpolate(map, v, width);
+    }
+    return array(b);
+  });
+  m.def("remap", [](py::array i, py::array j, py::array overlap, py::array av,
+                    py::array bv, py::array ar, py::array br, py::array a,
+                    size_t width, double tol) {
+    auto x = read<Id>(i), y = read<Id>(j), r = read<Id>(ar), s = read<Id>(br);
+    auto w = read<double>(overlap), v = read<double>(av), u = read<double>(bv),
+         values = read<double>(a);
+    Field b;
+    {
+      py::gil_scoped_release release;
+      b = remap(x, y, w, v, u, r, s, values, width, tol);
+    }
+    return array(b);
+  });
+  m.def("match",
+        [](py::array p, py::array f, py::array q, py::array g, double tol) {
+          Trace a{read<double, 3>(p), read<Id, 3>(f)},
+              b{read<double, 3>(q), read<Id, 3>(g)};
+          std::vector<Pair> pairs;
+          {
+            py::gil_scoped_release release;
+            pairs = match(a, b, tol);
+          }
+          return array(pairs);
+        });
+  m.def("transfer_load", [](py::array p, py::array f, py::array q, py::array g,
+                            py::array load, double tol) {
+    Trace a{read<double, 3>(p), read<Id, 3>(f)},
+        b{read<double, 3>(q), read<Id, 3>(g)};
+    auto values = read<double, 3>(load);
+    Exchange out;
+    {
+      py::gil_scoped_release release;
+      out = transfer_load(a, b, values, tol);
+    }
+    return py::make_tuple(array(out.fluid), array(out.solid), array(out.pairs));
+  });
+  m.def("lengths", [](py::array p, py::array m, py::array e) {
+    auto xyz = read<double, 3>(p);
+    auto field = read<double, 9>(m);
+    auto edges = read<Id, 2>(e);
+    std::vector<double> v;
+    {
+      py::gil_scoped_release release;
+      v = lengths(xyz, field, edges);
+    }
+    return array(v);
+  });
+  m.def("gradation", [](py::array m, py::array e, py::array fixed, double limit,
+                        int passes) {
+    auto field = read<double, 9>(m);
+    auto edges = read<Id, 2>(e);
+    auto locks = read<Id>(fixed);
+    Graded g;
+    {
+      py::gil_scoped_release release;
+      g = gradation(std::move(field), edges, locks, limit, passes);
+    }
+    return py::make_tuple(array(g.logs), g.peaks);
+  });
+  m.def("adapt", [](py::array p, py::array t, py::array r, py::array m,
+                    py::array marked, double threshold, Id budget, double floor,
+                    std::string policy) {
+    auto data = mesh(p, t, r);
+    auto field = read<double, 9>(m);
+    auto ids = read<Id>(marked);
+    Refinement q;
+    {
+      py::gil_scoped_release release;
+      q = adapt(data, field, ids, threshold, budget, floor, policy);
+    }
+    return py::dict(
+        "points"_a = array(q.mesh.points), "cells"_a = array(q.mesh.cells),
+        "regions"_a = array(q.mesh.regions), "parent"_a = array(q.parent),
+        "edges"_a = array(q.edges), "lengths"_a = array(q.lengths),
+        "conflicts"_a = q.conflicts, "rejected"_a = q.invalid);
+  });
+  m.def("optimize", [](py::array p, py::array t, py::array r, py::array fixed,
+                       double target, Id passes, Id visits, double floor,
+                       double angle) {
+    auto data = mesh(p, t, r);
+    auto locks = read<Id>(fixed);
+    Repair q;
+    {
+      py::gil_scoped_release release;
+      q = optimize(data, locks, target, passes, visits, floor, angle);
+    }
+    return py::make_tuple(array(q.points), q.visited, q.accepted, q.passes);
+  });
+  m.def("extrude",
+        [](py::array p, py::array f, py::array d, int n, double growth) {
+          auto x = read<double, 3>(p);
+          auto faces = read<Id, 3>(f);
+          auto lift = read<double, 3>(d);
+          LayerMesh mesh;
+          {
+            py::gil_scoped_release release;
+            mesh = extrude(x, faces, lift, n, growth);
+          }
+          return py::make_tuple(array(mesh.points), array(mesh.wedges));
+        });
+  m.def("mixed", [](py::array p, py::array t, py::array w, py::array y) {
+    auto x = read<double, 3>(p);
+    auto tet = read<Id, 4>(t);
+    auto wedge = read<Id, 6>(w);
+    auto pyramid = read<Id, 5>(y);
+    MixedAudit a;
+    {
+      py::gil_scoped_release release;
+      a = mixed(x, tet, wedge, pyramid);
+    }
+    py::dict minima;
+    if (!tet.empty())
+      minima["tet4_mean_ratio"] = a.tet;
+    if (!wedge.empty())
+      minima["wedge6_jacobian"] = a.wedge;
+    if (!pyramid.empty())
+      minima["pyramid5_reduced_scaled_jacobian"] = a.pyramid;
+    py::tuple rows(a.faces.size());
+    size_t j = 0;
+    for (auto &f : a.faces)
+      rows[j++] =
+          py::make_tuple(py::tuple(py::cast(f.nodes)), f.owner, f.neighbor);
+    return py::dict("volumes"_a = array(a.volumes), "minima"_a = minima,
+                    "faces"_a = rows);
+  });
+  m.def("elevate", [](py::array p, py::array t, py::array r) {
+    auto data = mesh(p, t, r);
+    QuadraticMesh q;
+    {
+      py::gil_scoped_release release;
+      q = elevate(data);
+    }
+    return py::make_tuple(array(q.points), array(q.cells));
+  });
+  m.def("tet10", [](py::array p, py::array c, double floor) {
+    auto x = read<double, 3>(p);
+    auto cells = read<Id, 10>(c);
+    std::vector<Bounds> bounds;
+    {
+      py::gil_scoped_release release;
+      bounds = tet10(x, cells, floor);
+    }
+    std::vector<double> lo, hi, sample;
+    std::vector<int8_t> status;
+    for (auto b : bounds) {
+      lo.push_back(b.lower);
+      hi.push_back(b.upper);
+      sample.push_back(b.sampled);
+      status.push_back(b.status);
+    }
+    return py::make_tuple(array(lo), array(hi), array(sample), array(status));
+  });
   py::class_<Editor>(m, "Editor")
       .def(py::init([](py::array p, py::array t, py::array r, py::array locks,
                        py::array tags, size_t budget) {

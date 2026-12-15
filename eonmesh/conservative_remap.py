@@ -225,7 +225,7 @@ class OverlapMap:
                 "target_max_relative_coverage_error":db,
                 "intersections":len(self.volumes),"candidate_pairs":self.candidate_pairs}
 
-    def apply(self, values):
+    def apply(self, values, *, backend="python"):
         """Volume-weighted target P0 averages, with regional signed conservation."""
         report=self.validate()
         a=np.asarray(values)
@@ -234,9 +234,17 @@ class OverlapMap:
             raise ValueError("expected one finite source cell-average field")
         a=a.astype(float)
         tail=(1,)*(a.ndim-1)
-        b=np.zeros((len(self.target_volumes),)+a.shape[1:],dtype=float)
-        np.add.at(b,self.target,a[self.source]*self.volumes.reshape((-1,)+tail))
-        b/=self.target_volumes.reshape((-1,)+tail)
+        if backend == "native":
+            from .native import _remap
+            b = _remap(self.source, self.target, self.volumes, self.source_volumes,
+                       self.target_volumes, self.source_regions, self.target_regions,
+                       a, self.tolerance)
+        elif backend == "python":
+            b=np.zeros((len(self.target_volumes),)+a.shape[1:],dtype=float)
+            np.add.at(b,self.target,a[self.source]*self.volumes.reshape((-1,)+tail))
+            b/=self.target_volumes.reshape((-1,)+tail)
+        else:
+            raise ValueError("unknown transfer backend")
         if not np.isfinite(b).all():
             raise ValueError("nonfinite target cell averages")
         errors={}
@@ -257,16 +265,23 @@ class OverlapMap:
 
 
 def build_map(old_points, old_cells, old_regions, points, cells, regions, *,
-              tolerance=2e-9, max_pairs=1000000):
+              tolerance=2e-9, max_pairs=1000000, backend="python"):
     """Construct a bounded-work overlap map for nonnested Tet4 meshes."""
     tolerance=_tolerance(tolerance)
     if type(max_pairs) is not int or not 1<=max_pairs<=100000000:
         raise ValueError("max_pairs must be an integer in [1,100000000]")
-    # Explicit dependency failure even if no pair is found.
-    try:
-        from scipy.spatial import ConvexHull  # noqa: F401
-    except ImportError as exc:
-        raise RuntimeError("nonnested remap requires eonmesh[dissection] (SciPy)") from exc
+    if backend == "native":
+        from .native import core
+        intersect = core().intersection_volume
+    elif backend == "python":
+        intersect = intersection_volume
+        # Explicit dependency failure even if no pair is found.
+        try:
+            from scipy.spatial import ConvexHull  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError("nonnested remap requires eonmesh[dissection] (SciPy)") from exc
+    else:
+        raise ValueError("unknown overlap backend")
     x,t,r,y,u,s=map(np.asarray,(old_points,old_cells,old_regions,points,cells,regions))
     a,b=analyze(x,t,r),analyze(y,u,s)
     if set(r)!=set(s):
@@ -282,7 +297,7 @@ def build_map(old_points, old_cells, old_regions, points, cells, regions, *,
             count+=1
             if count>max_pairs:
                 raise ValueError("intersection candidate-pair budget exceeded")
-            value=intersection_volume(old[i],v)
+            value=intersect(old[i],v)
             if value==0:
                 continue
             if value>min(a.volumes[i],b.volumes[j])*(1+tolerance):

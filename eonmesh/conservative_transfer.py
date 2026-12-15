@@ -50,23 +50,37 @@ def _field(values, n):
     return a.astype(float)
 
 
-def prolong(values, parent, old_volume, new_volume):
+def prolong(values, parent, old_volume, new_volume, *, backend="python"):
     """Conservative piecewise-constant prolongation to validated children."""
     old_volume, new_volume, parent = _volumes(old_volume, new_volume, parent)
     a = _field(values, len(old_volume))
-    b = a[parent].copy()
+    if backend == "native":
+        from .native import _remap
+        b = _remap(parent, np.arange(len(parent)), new_volume, old_volume, new_volume,
+                   np.ones(len(old_volume), int), np.ones(len(new_volume), int), a, 2e-10)
+    elif backend == "python":
+        b = a[parent].copy()
+    else:
+        raise ValueError("unknown transfer backend")
     _conservation(a, b, old_volume, new_volume, parent)
     return b
 
 
-def restrict(values, parent, old_volume, new_volume):
+def restrict(values, parent, old_volume, new_volume, *, backend="python"):
     """Volume-weighted restriction of refined cell averages to their parents."""
     old_volume, new_volume, parent = _volumes(old_volume, new_volume, parent)
     b = _field(values, len(new_volume))
-    weights = new_volume.reshape((-1,)+(1,)*(b.ndim-1))
-    a = np.zeros((len(old_volume),)+b.shape[1:])
-    np.add.at(a, parent, b*weights)
-    a /= old_volume.reshape((-1,)+(1,)*(b.ndim-1))
+    if backend == "native":
+        from .native import _remap
+        a = _remap(np.arange(len(parent)), parent, new_volume, new_volume, old_volume,
+                   np.ones(len(new_volume), int), np.ones(len(old_volume), int), b, 2e-10)
+    elif backend == "python":
+        weights = new_volume.reshape((-1,)+(1,)*(b.ndim-1))
+        a = np.zeros((len(old_volume),)+b.shape[1:])
+        np.add.at(a, parent, b*weights)
+        a /= old_volume.reshape((-1,)+(1,)*(b.ndim-1))
+    else:
+        raise ValueError("unknown transfer backend")
     _conservation(a, b, old_volume, new_volume, parent)
     return a
 

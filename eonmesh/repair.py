@@ -75,11 +75,20 @@ def verify_geometry(old, new, cells, regions, anatomy, config):
     return a, b, fixed
 
 
-def relocate(points, cells, regions, anatomy, config):
+def relocate(points, cells, regions, anatomy, config, *, backend="python"):
     p = settings(config)
     base = np.asarray(points, dtype=float)
     cells = np.asarray(cells)
     points = base.copy()
+    if backend == "native":
+        from .native import core
+        fixed = _locked(base, cells, regions, anatomy)
+        candidate, visited, accepted, passes = core().optimize(
+            base, cells, np.asarray(regions), fixed, p["target"], p["passes"],
+            p["max_moves"], p["min_relative_volume"], p.get("angle_target_deg", 0.))
+        return _verified(base, candidate, cells, regions, anatomy, p, visited, accepted, passes)
+    if backend != "python":
+        raise ValueError("unknown repair backend")
     initial = analyze(base, cells, regions)
     volumes, ratios = initial.volumes.copy(), initial.mean_ratio.copy()
     angle_target = p.get("angle_target_deg")
@@ -177,6 +186,10 @@ def relocate(points, cells, regions, anatomy, config):
                 changed += 1
         if not changed:
             break
+    return _verified(base, points, cells, regions, anatomy, p, visited, accepted, passes)
+
+
+def _verified(base, points, cells, regions, anatomy, p, visited, accepted, passes):
     a, b, fixed = verify_geometry(base, points, cells, regions, anatomy, p)
     return points, b, {"format": 1, "settings": p, "attempted_moves": visited,
                        "accepted_moves": accepted, "passes_executed": passes,

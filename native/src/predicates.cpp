@@ -1,5 +1,7 @@
 #include "eonmesh/geometry.hpp"
+#include "eonmesh/transfer.hpp"
 #include <gmpxx.h>
+#include <set>
 namespace eonmesh {
 namespace {
 using Q = mpq_class;
@@ -72,5 +74,107 @@ bool intersects(Triangle a, Triangle b) {
     if (separated(crossQ(m, f)))
       return false;
   return true;
+}
+
+// Exact convex polyhedron clipping. All signs, edge cuts and tetrahedral
+// volumes stay rational until the final conversion to physical volume.
+double intersection_volume(Simplex left, Simplex right) {
+  using Polygon = std::vector<Point>;
+  std::array<Point, 4> a, b;
+  for (int i = 0; i < 4; i++) {
+    a[i] = exact(left[i]);
+    b[i] = exact(right[i]);
+  }
+  auto orient = [](const auto &p) {
+    return det(sub(p[1], p[0]), sub(p[2], p[0]), sub(p[3], p[0]));
+  };
+  require(orient(a) != 0 && orient(b) != 0, "degenerate overlap cell");
+  std::vector<Polygon> faces;
+  for (int i = 0; i < 4; i++)
+    faces.push_back({a[(i + 1) % 4], a[(i + 2) % 4], a[(i + 3) % 4]});
+  for (int i = 0; i < 4; i++) {
+    auto origin = b[(i + 1) % 4];
+    auto normal =
+        crossQ(sub(b[(i + 2) % 4], origin), sub(b[(i + 3) % 4], origin));
+    if (dotQ(normal, sub(b[i], origin)) < 0)
+      for (auto &v : normal)
+        v = -v;
+    auto distance = [&](const Point &x) {
+      return dotQ(normal, sub(x, origin));
+    };
+    bool inside = false, outside = false;
+    for (auto &f : faces)
+      for (auto &x : f) {
+        Q d = distance(x);
+        inside |= d > 0;
+        outside |= d < 0;
+      }
+    if (!inside)
+      return 0;
+    if (!outside)
+      continue;
+    std::set<Point> cut;
+    std::vector<Polygon> next;
+    for (auto &f : faces) {
+      Polygon q;
+      for (size_t k = 0; k < f.size(); k++) {
+        auto &x = f[k];
+        auto &y = f[(k + 1) % f.size()];
+        Q u = distance(x), v = distance(y);
+        if (u >= 0)
+          q.push_back(x);
+        if (u == 0)
+          cut.insert(x);
+        if (sgn(u) * sgn(v) < 0) {
+          Point z;
+          for (int j = 0; j < 3; j++)
+            z[j] = (u * y[j] - v * x[j]) / (u - v);
+          q.push_back(z);
+          cut.insert(z);
+        }
+      }
+      if (q.size() >= 3)
+        next.push_back(std::move(q));
+    }
+    // Project the new cut face to a plane with a nonzero normal component.
+    int k = normal[0] != 0 ? 0 : (normal[1] != 0 ? 1 : 2);
+    int u = (k + 1) % 3, v = (k + 2) % 3;
+    Polygon order(cut.begin(), cut.end());
+    require(order.size() >= 3, "incomplete cut face");
+    std::sort(order.begin(), order.end(), [&](const Point &x, const Point &y) {
+      return x[u] != y[u] ? x[u] < y[u] : x[v] < y[v];
+    });
+    Polygon hull;
+    for (int pass = 0; pass < 2; pass++) {
+      size_t base = hull.size();
+      for (auto &x : order) {
+        while (hull.size() >= base + 2) {
+          auto &l = hull[hull.size() - 2];
+          auto &r = hull.back();
+          if (crossQ(sub(r, l), sub(x, l))[k] > 0)
+            break;
+          hull.pop_back();
+        }
+        hull.push_back(x);
+      }
+      hull.pop_back();
+      std::reverse(order.begin(), order.end());
+    }
+    require(hull.size() >= 3, "invalid cut hull");
+    next.push_back(std::move(hull));
+    faces = std::move(next);
+  }
+  const auto &anchor = faces.front().front();
+  Q volume = 0;
+  for (auto &f : faces)
+    for (size_t i = 2; i < f.size(); i++) {
+      Q d = det(sub(f[0], anchor), sub(f[i - 1], anchor), sub(f[i], anchor));
+      volume += abs(d);
+    }
+  volume /= 6;
+  double value = volume.get_d();
+  require(std::isfinite(value) && (value > 0 || volume == 0),
+          "overlap volume outside binary64 range");
+  return value;
 }
 } // namespace eonmesh

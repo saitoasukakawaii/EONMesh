@@ -31,7 +31,7 @@ def _evaluate(x, vertices):
 
 
 def audit_recursive(points, cells, *, relative_floor=1e-10, max_depth=12,
-                    max_subcells=4094, max_total_subcells=200000):
+                    max_subcells=4094, max_total_subcells=200000, backend="python"):
     """Refine only unresolved root bounds, without changing the actual mesh.
 
     +1: every covering leaf has Bernstein lower bound above the floor;
@@ -49,7 +49,7 @@ def audit_recursive(points, cells, *, relative_floor=1e-10, max_depth=12,
                                ('max_total_subcells', max_total_subcells, 1000000)):
         if type(value) is not int or not 0 <= value <= limit:
             raise ValueError('invalid '+name)
-    root = jacobian_audit(points, cells, relative_floor=relative_floor)
+    root = jacobian_audit(points, cells, relative_floor=relative_floor, backend=backend)
     p, t = np.asarray(points, dtype=float), np.asarray(cells)
     status = root['status'].copy()
     lower = root['min_bernstein_scaled'].copy()

@@ -80,7 +80,7 @@ def _incidence(blocks):
     return tuple(faces.values())
 
 
-def audit_transition(points, *, tets=None, wedges=None, pyramids=None):
+def audit_transition(points, *, tets=None, wedges=None, pyramids=None, backend="python"):
     """Return cell volumes, quality minima and outward (face, owner, neighbor).
 
     Zero-based cell IDs concatenate Tet4, Wedge6, Pyramid5 in input order.
@@ -95,6 +95,11 @@ def audit_transition(points, *, tets=None, wedges=None, pyramids=None):
     t = _cells(tets, 4, len(p))
     w = _cells(wedges, 6, len(p))
     y = _cells(pyramids, 5, len(p))
+    if backend == "native":
+        from .native import core
+        return core().mixed(p, t, w, y)
+    if backend != "python":
+        raise ValueError("unknown mixed mesh backend")
     if not 1 <= len(t) + len(w) + len(y) <= 50000:
         raise ValueError("expected 1 to 50000 mixed cells")
     minima = {}

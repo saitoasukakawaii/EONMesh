@@ -10,6 +10,8 @@
 
 [CPP-01～20 构建、示例及适用范围](docs/native-core.md) · Tet4 质量与邻接、批量壁面投影、精确几何谓词、内部边拆分和收缩、2↔3 / 4↔4 翻转及撤销。安装原生扩展后可显式选择 `backend="native"`。默认 Python 路径和安装依赖保持不变。
 
+[CPP-21～35 混合网格、自适应和场映射](docs/native-workflow.md) · 原生扩展 0.2.0 支持 Wedge6 分层、Pyramid5、Tet10、度量细化、节点优化、守恒映射和共形流固界面传力。安装后运行 `python -m tests.verify_cpp_fsi` 验证狭窄管交接流程。
+
 ## 从本地工作台开始
 
 在 Linux 或 WSL 的仓库根目录安装。完整环境已在 Linux x86-64、Python 3.12 上验证。Gmsh 可能需要先安装系统库 `libglu1-mesa`。
