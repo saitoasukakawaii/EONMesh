@@ -193,6 +193,7 @@ def main():
     assert auto["outlet_tree"] == (101, (102, 103))
     for field in ("points", "tets", "regions"):
         np.testing.assert_array_equal(mesh[field], inferred[field])
+    assert auto["lumen_audit"]["segments_by_outlet"] == {"101":2, "102":3, "103":3}
     (a.output/"tree-inference.json").write_text(json.dumps(auto, allow_nan=False), encoding="utf8")
     write_transition_msh(tree, **inferred)
     # Footprint 48 mm² and perimeter 52 mm, extruded through 2 mm.
@@ -208,6 +209,7 @@ def main():
         *duct(cross=True), cross_paths(), radius=.003, match_tolerance=.0001,
         prefix_tolerance=.00005, allow_multifurcation=True, max_edges=4)
     assert auto["outlet_tree"] == (101,102,103) and len(auto["junctions"]) == 1
+    assert auto["lumen_audit"]["segments_by_outlet"] == {"101":3, "102":3, "103":3}
     (a.output/"trifurcation.json").write_text(json.dumps(auto, allow_nan=False), encoding="utf8")
     write_transition_msh(cross, **inferred)
     # 36 mm² cross footprint, 40 mm perimeter, depth 2 mm.
