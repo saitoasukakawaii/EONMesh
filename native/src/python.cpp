@@ -1,4 +1,5 @@
 #include "eonmesh/core.hpp"
+#include "eonmesh/editor.hpp"
 #include "eonmesh/geometry.hpp"
 #include <cstring>
 #include <pybind11/numpy.h>
@@ -6,6 +7,7 @@
 #include <pybind11/stl.h>
 namespace py = pybind11;
 using namespace eonmesh;
+using namespace pybind11::literals;
 
 template <class T, size_t N = 1> auto read(py::array a) {
   using Row = std::conditional_t<N == 1, T, std::array<T, N>>;
@@ -40,6 +42,35 @@ auto array(const std::vector<std::array<T, N>> &v) {
   return a;
 }
 PYBIND11_MODULE(_eonmesh, m) {
+  py::class_<Editor>(m, "Editor")
+      .def(py::init([](py::array p, py::array t, py::array r, py::array locks,
+                       py::array tags, size_t budget) {
+        auto data = mesh(p, t, r);
+        auto protected_ids = read<Id>(locks), labels = read<Id>(tags);
+        py::gil_scoped_release release;
+        return Editor(std::move(data), std::move(protected_ids),
+                      std::move(labels), budget);
+      }))
+      .def("split", &Editor::split, py::arg("u"), py::arg("v"),
+           py::arg("floor") = .01)
+      .def("collapse", &Editor::collapse, py::arg("keep"), py::arg("remove"),
+           py::arg("floor") = .05)
+      .def("flip23", &Editor::flip23, py::arg("face"), py::arg("floor") = .01,
+           py::arg("improve") = true)
+      .def("flip32", &Editor::flip32, py::arg("u"), py::arg("v"),
+           py::arg("floor") = .01, py::arg("improve") = true)
+      .def("flip44", &Editor::flip44, py::arg("u"), py::arg("v"), py::arg("a"),
+           py::arg("b"), py::arg("floor") = .01)
+      .def("undo", &Editor::undo)
+      .def_property_readonly("depth", &Editor::depth)
+      .def("snapshot", [](const Editor &e) {
+        auto s = e.snapshot();
+        return py::dict(
+            "points"_a = array(s.mesh.points), "cells"_a = array(s.mesh.cells),
+            "regions"_a = array(s.mesh.regions),
+            "point_ids"_a = array(s.point_ids),
+            "cell_ids"_a = array(s.cell_ids), "tags"_a = array(s.tags));
+      });
   m.def("orient3d", &orient3d);
   m.def("insphere", &insphere);
   m.def("intersects", &intersects);

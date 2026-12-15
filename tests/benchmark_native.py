@@ -43,9 +43,41 @@ def tube(n):
     return dict(faces=len(f), samples=out["samples"], sampled_seconds=times)
 
 
+def edits(n, count):
+    from eonmesh.native import editor
+    p, t = grid(n)
+    r = np.full(len(t), 10, dtype=np.int32)
+    if not 1 <= count <= n**3:
+        raise ValueError("choose at most one diagonal per cube")
+    start = perf_counter()
+    session = editor(p, t, r)
+    built = perf_counter()
+    for i in range(count):
+        session.split(int(t[i, 0]), int(t[i, 3]))
+    changed = perf_counter()
+    out = session.snapshot()
+    exported = perf_counter()
+    a = analyze(out["points"], out["cells"], out["regions"])
+    assert len(out["cells"]) == len(t) + 6*count
+    assert len(out["points"]) == len(p) + count
+    assert len(a.faces) == 12*n*n
+    np.testing.assert_allclose(a.volumes.sum(), 1., rtol=1e-12)
+    for _ in range(count):
+        session.undo()
+    original = session.snapshot()
+    for name, expected in zip(("points", "cells", "regions"), (p, t, r)):
+        np.testing.assert_array_equal(original[name], expected)
+    return dict(splits=count, output_cells=len(out["cells"]), init_s=built-start,
+                split_s=changed-built, export_s=exported-changed)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--grid", type=int, default=20)
     parser.add_argument("--tube", type=int, default=32)
+    parser.add_argument("--splits", type=int, default=0)
     args = parser.parse_args()
-    print(json.dumps({**run(args.grid), **tube(args.tube)}))
+    results = {**run(args.grid), **tube(args.tube)}
+    if args.splits:
+        results.update(edits(args.grid, args.splits))
+    print(json.dumps(results))

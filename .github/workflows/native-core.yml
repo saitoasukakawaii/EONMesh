@@ -1,0 +1,40 @@
+name: Native mesh core
+on:
+  pull_request:
+    paths: ['native/**', 'CMakeLists.txt', 'eonmesh/native.py', 'eonmesh/quality.py', 'eonmesh/surface_projection.py', 'tests/*native.py', '.github/workflows/native-core.yml']
+  push:
+    branches: [main]
+    paths: ['native/**', 'CMakeLists.txt', 'eonmesh/native.py', 'eonmesh/quality.py', 'eonmesh/surface_projection.py', 'tests/*native.py', '.github/workflows/native-core.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libgmp-dev
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure
+      - run: |
+          python -m pip install . ./native
+          python -c "import _eonmesh"
+          python -m unittest -v tests.test_native tests.test_edge_contraction tests.test_surface_projection tests.test_cavity44
+          python -m tests.benchmark_native --grid 56 --tube 64 --splits 256
+      - name: Verify installed packages away from the source directory
+        working-directory: ${{ runner.temp }}
+        run: |
+          python - <<'PY'
+          from eonmesh.quality import analyze
+          result = analyze([[0,0,0],[1,0,0],[0,1,0],[0,0,1]], [[0,1,2,3]], [10], backend="native")
+          assert result.report["exterior_faces"] == 4
+          PY

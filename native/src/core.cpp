@@ -1,5 +1,6 @@
 #include "eonmesh/core.hpp"
 #include <numeric>
+#include <type_traits>
 namespace eonmesh {
 Metrics measure(Vec a, Vec b, Vec c, Vec d) {
   Vec u = b - a, v = c - a, w = d - a;
@@ -17,7 +18,9 @@ Metrics measure(Vec a, Vec b, Vec c, Vec d) {
   return {det / 6, ratio >= 1 - 8 * eps ? 1 : ratio};
 }
 
-Audit analyze(const Mesh &m, bool topology, double floor) {
+namespace {
+template <typename Key>
+Audit audit(const Mesh &m, bool topology, double floor) {
   const auto n = m.points.size(), k = m.cells.size();
   require(n && k && k == m.regions.size() && floor >= 0 && floor <= 1,
           "invalid mesh size or quality threshold");
@@ -35,7 +38,7 @@ Audit analyze(const Mesh &m, bool topology, double floor) {
   a.ratios.reserve(k);
   std::vector<Id> counts(n + 1);
   struct Side {
-    Face key;
+    Key key;
     Id id;
   };
   std::vector<Side> sides;
@@ -52,8 +55,15 @@ Audit analyze(const Mesh &m, bool topology, double floor) {
     require(q.ratio >= floor, "below min_mean_ratio");
     a.volumes.push_back(q.volume);
     a.ratios.push_back(q.ratio);
-    for (int j = 0; j < 4; ++j)
-      sides.push_back({sorted(outward(t, j)), Id(4 * i + j)});
+    for (int j = 0; j < 4; ++j) {
+      auto f = sorted(outward(t, j));
+      Id id = 4 * i + j;
+      if constexpr (std::is_same_v<Key, Face>)
+        sides.push_back({f, id});
+      else
+        sides.push_back(
+            {(Key(f[0]) << 42) | (Key(f[1]) << 21) | Key(f[2]), id});
+    }
   }
   require(std::find(counts.begin() + 1, counts.end(), 0) == counts.end(),
           "orphan point");
@@ -101,5 +111,12 @@ Audit analyze(const Mesh &m, bool topology, double floor) {
   for (auto [x, y] : interfaces)
     emit(x, y);
   return a;
+}
+} // namespace
+Audit analyze(const Mesh &m, bool topology, double floor) {
+  // All three IDs fit without collisions. Preserve the lexicographic fallback.
+  if (m.points.size() <= (1u << 21))
+    return audit<std::uint64_t>(m, topology, floor);
+  return audit<Face>(m, topology, floor);
 }
 } // namespace eonmesh
