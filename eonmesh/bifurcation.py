@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import FLUID, is_outlet, number
+from .config import FLUID, keys, is_outlet, number
 from .domains import label_faces
 from .quality import _tet_face_order, analyze
 
@@ -166,11 +166,96 @@ def bifurcation_mesh(path, *, inlet_hint, outlet_axis, max_volume, junction_radi
     return mesh, report
 
 
-def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, min_quality=.01,
-                    outlet_tree=(101,102), allow_multifurcation=False, sizing=None):
-    """Refine existing SI Tet4 data with one inlet and an explicit outlet tree."""
+def _junction_pass(p, t, r, owner, marked, n, max_edges, min_quality, sizing,
+                   limit, cell_limit, audit_only):
     from .refine import refine, evaluate_star
 
+    counts = [0]*n
+
+    targets = {}
+    peak = 0.
+    space = cell_limit - len(t)
+    budget_skips = 0
+    demand = [0]*n
+    eligible = [0]*n
+
+    def rank_edges(incidence):
+        nonlocal peak
+        # A complete star must lie in one protected junction neighborhood.
+        edges = [e for e, ids in incidence.items()
+                 if owner[ids[0]] >= 0 and np.all(owner[ids] == owner[ids[0]])]
+        if edges:
+            xyz = p[np.asarray(edges)]
+            sizes = sizing.sample(xyz.mean(axis=1))
+            lengths = np.linalg.norm(xyz[:,1]-xyz[:,0], axis=1)
+            ratios = lengths/sizes
+            if not np.isfinite(ratios).all():
+                raise ValueError("nonfinite edge size ratio")
+            peak = float(ratios.max())
+            for edge, size, ratio in zip(edges, sizes, ratios):
+                j = owner[incidence[edge][0]]
+                eligible[j] += 1
+                if ratio > limit:
+                    demand[j] += 1
+                    targets[edge] = (float(size), float(ratio))
+        if audit_only:
+            return []
+        return sorted(targets, key=lambda e: (-targets[e][1], e))
+
+    def local_stars(tasks):
+        nonlocal space, budget_skips
+        accepted = []
+        for task in tasks:
+            ids = task[1]
+            j = owner[ids[0]]
+            if j < 0 or counts[j] >= max_edges or not np.all(owner[ids] == j):
+                continue
+            if len(ids) > space:
+                budget_skips += 1
+                continue
+            result = evaluate_star(task)
+            if result is not None:
+                space -= len(ids)
+                counts[j] += 1
+                accepted.append(result)
+        return accepted
+
+    q, cells, regions, history = refine(
+        p, t, r, marked, dict(max_edges=max_edges if n==1 and sizing is None else len(t),
+                              min_quality=min_quality, edge_policy="interior"), evaluator=local_stars,
+        rank_edges=rank_edges if sizing is not None else None)
+    if sizing is not None and not all(eligible):
+        raise ValueError("no eligible junction star for sizing")
+    for split in history:
+        if sizing is not None:
+            size, ratio = targets[tuple(split["edge"])]
+            split.update(target_size_m=size, length_over_target=ratio)
+        split["junction_index"] = int(owner[split["cells"][0]])
+    stats = dict(eligible_edges=sum(eligible), oversized_edges=sum(demand),
+                 max_length_over_target=peak, budget_skips=budget_skips)
+    return q, cells, regions, history, counts, eligible, demand, stats
+
+
+def _controls(options, initial, sizing):
+    if options is None:
+        # Retain the original fail-on-overflow behavior for single passes.
+        return 1, 2*initial, 1.
+    if sizing is None:
+        raise ValueError("adaptation requires centerline sizing")
+    keys(options, ("max_passes",), ("max_cells", "relative_tolerance"))
+    passes = options["max_passes"]
+    cells = options.get("max_cells", 50000)
+    tol = number(options.get("relative_tolerance", 0.), "relative_tolerance", positive=False)
+    if (type(passes) is not int or not 1 <= passes <= 32 or type(cells) is not int
+            or not initial <= cells <= 50000 or not 0 <= tol < 1):
+        raise ValueError("invalid junction adaptation controls")
+    return passes, cells, 1.+tol
+
+
+def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, min_quality=.01,
+                    outlet_tree=(101,102), allow_multifurcation=False, sizing=None,
+                    adaptation=None):
+    """Refine existing SI Tet4 data with one inlet and an explicit outlet tree."""
     radius = number(radius, "radius")
     p, t, r = map(np.asarray, (points, tets, regions))
     if p.dtype.kind not in "iuf" or t.ndim != 2 or not np.isin(r, [10,20]).all():
@@ -191,59 +276,51 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
     reports, owner, marked = _junctions(p, t, r, before, tags, radius, outlet_tree)
     if type(max_edges) is not int or not 1 <= max_edges <= 100000:
         raise ValueError("invalid per-junction edge budget")
-    counts = [0]*len(reports)
-
-    targets = {}
-    demand = [0]*len(reports)
-    eligible = [0]*len(reports)
-
-    def rank_edges(incidence):
-        # A complete star must lie in one protected junction neighborhood.
-        edges = [e for e, ids in incidence.items()
-                 if owner[ids[0]] >= 0 and np.all(owner[ids] == owner[ids[0]])]
-        if edges:
-            xyz = p[np.asarray(edges)]
-            sizes = sizing.sample(xyz.mean(axis=1))
-            lengths = np.linalg.norm(xyz[:,1]-xyz[:,0], axis=1)
-            for edge, size, ratio in zip(edges, sizes, lengths/sizes):
-                j = owner[incidence[edge][0]]
-                eligible[j] += 1
-                if ratio > 1:
-                    demand[j] += 1
-                    targets[edge] = (float(size), float(ratio))
-        sizing.report.update(eligible_edges=len(edges), oversized_edges=len(targets))
-        return sorted(targets, key=lambda e: (-targets[e][1], e))
-
-    def local_stars(tasks):
-        accepted = []
-        for task in tasks:
-            ids = task[1]
-            j = owner[ids[0]]
-            if j < 0 or counts[j] >= max_edges or not np.all(owner[ids] == j):
-                continue
-            result = evaluate_star(task)
-            if result is not None:
-                counts[j] += 1
-                accepted.append(result)
-        return accepted
-
-    q, cells, regions, history = refine(
-        p, t, r, marked, dict(max_edges=max_edges if len(reports)==1 and sizing is None else len(t),
-                              min_quality=min_quality, edge_policy="interior"), evaluator=local_stars,
-        rank_edges=rank_edges if sizing is not None else None)
-    if sizing is not None and not all(eligible):
-        raise ValueError("no eligible junction star for sizing")
-    if any(not count and (sizing is None or demand[j]) for j, count in enumerate(counts)):
-        raise ValueError("no eligible junction star within radius and quality bounds")
-    for j, item in enumerate(reports):
-        if sizing is not None:
-            item.update(eligible_edges=eligible[j], oversized_edges=demand[j])
-        item.update(marked_cells=int(np.count_nonzero(owner == j)), split_count=counts[j])
-    for split in history:
-        if sizing is not None:
-            size, ratio = targets[tuple(split["edge"])]
-            split.update(target_size_m=size, length_over_target=ratio)
-        split["junction_index"] = int(owner[split["cells"][0]])
+    passes, cell_limit, limit = _controls(adaptation, len(t), sizing)
+    q, cells, regions = p, t, r
+    history, rounds = [], []
+    current = marked
+    for index in range(passes+1):
+        audit_only = index == passes or len(cells) == cell_limit
+        start_count = len(cells)
+        q, cells, regions, splits, counts, eligible, demand, stats = _junction_pass(
+            q, cells, regions, owner, current, len(reports), max_edges, min_quality,
+            sizing, limit, cell_limit, audit_only)
+        if index == 0:
+            if sizing is not None:
+                sizing.report.update(eligible_edges=sum(eligible), oversized_edges=sum(demand))
+            for j, item in enumerate(reports):
+                if sizing is not None:
+                    item.update(eligible_edges=eligible[j], oversized_edges=demand[j])
+                item.update(marked_cells=int(np.count_nonzero(owner == j)), split_count=0)
+        for item, count in zip(reports, counts):
+            item["split_count"] += count
+        if adaptation is None:
+            if any(not count and (sizing is None or demand[j]) for j, count in enumerate(counts)):
+                raise ValueError("no eligible junction star within radius and quality bounds")
+            history = splits
+            break
+        if not splits:
+            if not sum(demand):
+                reason = "converged"
+            elif stats["budget_skips"] or start_count == cell_limit:
+                reason = "cell_limit"
+            elif audit_only:
+                reason = "pass_limit"
+            else:
+                reason = "stalled"
+            break
+        # refine emits children contiguously in parent order. Freeze the
+        # original neighborhood so graph movement cannot hide residuals.
+        multiplicity = np.ones(start_count, dtype=np.intp)
+        for split in splits:
+            split["pass_index"] = index
+            multiplicity[split["cells"]] = 2
+        owner = np.repeat(owner, multiplicity)
+        current = np.flatnonzero(owner >= 0)
+        history.extend(splits)
+        rounds.append(dict(input_cells=start_count, output_cells=len(cells),
+                           split_count=len(splits), **stats))
     if len(cells) > 50000:
         raise ValueError("refined branch exceeds transition cell budget")
     after = analyze(q, cells, regions)
@@ -261,6 +338,10 @@ def refine_junction(points, tets, regions, exterior, *, radius, max_edges=32, mi
                   initial_cells=len(t), final_cells=len(cells), splits=history)
     if sizing is not None:
         report["sizing"] = sizing.report
+    if adaptation is not None:
+        report["adaptation"] = dict(max_passes=passes, max_cells=cell_limit,
+                                    ratio_limit=limit, passes=rounds, final=stats,
+                                    stop_reason=reason, converged=reason == "converged")
     if len(reports) == 1:
         report["junction_m"] = reports[0]["junction_m"]
     return mesh, report

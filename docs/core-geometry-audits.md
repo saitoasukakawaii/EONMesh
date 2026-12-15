@@ -562,3 +562,47 @@ guarantee that all output edges meet the target.
 Inspect report["sizing"], eligible_edges and oversized_edges per
 junction, and target_size_m and length_over_target on each split.
 Counts describe the input before star conflicts and quality checks.
+
+### CORE-07P — bounded passes and output convergence
+
+Add an adaptation dictionary alongside sizing in refine_from_centerlines.
+
+```python
+mesh, report = refine_from_centerlines(
+    points, tets, regions, exterior, paths,
+    radius=.003, match_tolerance=.0001, max_edges=4,
+    sizing=dict(min_size=.0002, max_size=.001, samples_per_diameter=4),
+    adaptation=dict(max_passes=6, max_cells=12000, relative_tolerance=.05))
+audit = report["adaptation"]
+print(audit["stop_reason"], audit["final"]["max_length_over_target"])
+```
+
+max_passes is required (1 to 32). max_cells defaults to 50000 and
+must be between the input cell count and 50000 inclusive. Each accepted
+star adds one cell per incident tetrahedron. Stars are never partially
+split to fit the budget. max_edges applies per junction per pass.
+Children inherit their parent's initial junction assignment, so the
+audited region stays fixed while eligible edges change. The sizing work
+budget covers all passes including the output scan.
+
+relative_tolerance defaults to zero and must lie in [0,1). An eligible
+edge exceeds the threshold when its length divided by its midpoint
+target is greater than 1 + relative_tolerance. Only complete interior
+fluid stars within a single assigned neighborhood count. The final scan
+includes newly formed edges, even after exhausting the pass count.
+The criterion concerns local edge sizes only. It gives no guarantee
+of global mesh accuracy or physical solution convergence.
+
+The passes list records productive rounds with pre-split measurements.
+The final object measures the returned mesh. Only zero remaining
+oversized edges yields converged. Other stop reasons are cell_limit
+(insufficient room for a reserved star), pass_limit (rounds exhausted)
+and stalled (no accepted split in the current reservation and quality
+checks). A stall does not rule out a different ordering. Inspect
+converged before using a partial result. Invalid geometry or a missing
+eligible neighborhood still raises an exception.
+
+Each split has a zero-based pass_index and cell indices local to that
+pass input. Point IDs persist across passes. Per-junction split counts
+are cumulative. Omitting adaptation retains the original one-pass API
+and failure behavior.

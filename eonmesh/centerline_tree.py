@@ -169,12 +169,13 @@ def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation, requi
 def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
                             match_tolerance, max_edges=32, min_quality=.01,
                             prefix_tolerance=0., allow_multifurcation=False,
-                            radius_tolerance=None, sizing=None):
+                            radius_tolerance=None, sizing=None, adaptation=None):
     """Infer an outlet tree from EONMesh Lines or an EONMedImage paths document.
 
     The input mesh, radius and cap matching tolerance use metres. Medical
     samples are LPS/mm and require a registered LPS mesh. Set radius_tolerance
     in metres to check continuous wall clearance (zero for strict checking).
+    Pass adaptation with sizing for bounded passes and a final size audit.
     """
     tolerance = number(match_tolerance, "match_tolerance")
     prefix_tolerance = number(prefix_tolerance, "prefix_tolerance", positive=False)
@@ -201,7 +202,8 @@ def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
     field = None if sizing is None else CenterlineSizing(paths, radii, locations, sizing)
     mesh, report = refine_junction(p, t, r, boundary, radius=radius, outlet_tree=tree,
                                    max_edges=max_edges, min_quality=min_quality,
-                                   allow_multifurcation=allow_multifurcation, sizing=field)
+                                   allow_multifurcation=allow_multifurcation, sizing=field,
+                                   adaptation=adaptation)
     for item in report["junctions"]:
         center = locations[tuple(item["outlets"])]
         offset = float(np.linalg.norm(center-item["junction_m"]))
