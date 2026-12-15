@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(EONMeshNative VERSION 0.2.0 LANGUAGES CXX)
+project(EONMeshNative VERSION 0.3.0 LANGUAGES CXX)
 include(CTest)
 option(EONMESH_OPENMP "Parallelize independent geometry loops" OFF)
 option(EONMESH_MPI "Build MPI topology and adaptation library" OFF)

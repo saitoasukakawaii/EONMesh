@@ -2,6 +2,7 @@
 #include "eonmesh/core.hpp"
 #include "eonmesh/editor.hpp"
 #include "eonmesh/geometry.hpp"
+#include "eonmesh/medical.hpp"
 #include "eonmesh/mixed.hpp"
 #include "eonmesh/parallel.hpp"
 #include "eonmesh/transfer.hpp"
@@ -46,6 +47,26 @@ auto array(const std::vector<std::array<T, N>> &v) {
   return a;
 }
 PYBIND11_MODULE(_eonmesh, m) {
+  m.def("from_medimage", [](py::array p, py::array c, py::array a, py::array f,
+                            py::array t, double scale) {
+    auto points = read<double, 3>(p);
+    auto cells = read<Id, 4>(c);
+    auto anatomy = read<Id>(a);
+    auto faces = read<Id, 3>(f);
+    auto tags = read<Id>(t);
+    LabelledTet result;
+    {
+      py::gil_scoped_release release;
+      result = from_medimage(std::move(points), std::move(cells),
+                             std::move(anatomy), faces, tags, scale);
+    }
+    py::dict patches;
+    for (const auto &[face, tag] : result.patches)
+      patches[py::make_tuple(face[0], face[1], face[2])] = tag;
+    return py::make_tuple(array(result.mesh.points), array(result.mesh.cells),
+                          array(result.mesh.regions), patches,
+                          array(result.anatomy));
+  });
   m.def("max_threads", &max_threads);
   m.def("intersection_volume", &intersection_volume);
   m.def("nested", [](py::array p, py::array t, py::array r, py::array q,

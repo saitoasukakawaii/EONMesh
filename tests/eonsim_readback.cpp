@@ -76,6 +76,33 @@ static void check_parts(const MeshPartition& mesh,const filesystem::path& out,in
     need(seen_faces.size()==source_faces.size(),"lost faces");
     cout<<"partition "<<ranks<<" "<<seen_cells.size()<<" "<<owned_nodes.size()<<" "<<seen_faces.size()<<"\n";
 }
+#ifdef EONMESH_MEMORY_BRIDGE
+#include "eonmesh/eonsim.hpp"
+// Route real single-domain fixtures through the in-memory bridge before
+// checking independent measures and partitioning in the downstream library.
+static MeshPartition bridge(const MeshPartition& input) {
+    eonmesh::Mesh volume;
+    map<eonmesh::Face,eonmesh::Id> tags;
+    for(const auto& n:input.nodes) volume.points.push_back(n.position);
+    for(const auto& c:input.cells) {
+        auto v=c.nodes;
+        volume.cells.push_back({v[0],v[1],v[2],v[3]});
+        volume.regions.push_back(c.physical_tag);
+    }
+    for(const auto& f:input.boundary) {
+        auto v=f.nodes;
+        need(tags.emplace(eonmesh::sorted(eonmesh::Face{v[0],v[1],v[2]}),f.physical_tag).second,
+             "duplicate input patch");
+    }
+    auto result=eonmesh::to_eonsim(volume,tags);
+    need(result.owned_nodes==input.nodes.size() && result.cells.size()==input.cells.size() &&
+         result.boundary.size()==input.boundary.size(),"bridge counts");
+    for(size_t i=0;i<input.cells.size();++i)
+        need(result.cells[i].nodes==input.cells[i].nodes &&
+             result.cells[i].physical_tag==input.cells[i].physical_tag,"bridge cell");
+    return result;
+}
+#endif
 int main(int argc,char** argv) {
     try {
         need(argc>=4,"usage: reader cfd|solid|fsi BUNDLE PARTITION_DIRECTORY [PRESSURE_TAG ...]");
@@ -90,7 +117,11 @@ int main(int argc,char** argv) {
         } else {
             need(mode=="cfd"||mode=="solid","unknown mode");
             mesh=read_gmsh22(root/(mode=="solid"?"solid.msh":"fluid.msh"));
+#ifdef EONMESH_MEMORY_BRIDGE
+            mesh=bridge(mesh);
+#else
             initialize_serial_partition(mesh);
+#endif
         }
         cout<<setprecision(17);
         describe(mesh);

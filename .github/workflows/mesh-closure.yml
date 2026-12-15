@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'eonmesh/**'
+      - 'native/include/eonmesh/**'
+      - 'native/src/**'
       - 'examples/branch-closure.json'
       - 'tests/verify_mesh_closure.py'
       - 'tests/verify_physical_handoff.py'
@@ -39,15 +41,15 @@ jobs:
       - name: Install actual meshing and medical dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libglu1-mesa
-          python -m pip install '.[all]' './medimage-source[test]'
+          sudo apt-get install -y libglu1-mesa libgmp-dev
+          python -m pip install ./native '.[all]' './medimage-source[test]'
       - name: Run synthetic branch, wall, metric and five-label closure
         shell: bash
         run: |
           set -eo pipefail
           test "$(git -C medimage-source rev-parse HEAD)" = "$MEDIMAGE_REF"
           mkdir -p evidence
-          python tests/verify_mesh_closure.py evidence/geometry --medical-root medimage-source | tee evidence/geometry.log
+          EONMESH_NATIVE_MEDICAL=1 python tests/verify_mesh_closure.py evidence/geometry --medical-root medimage-source | tee evidence/geometry.log
       - name: Measure 100k and million-cell topology and layout in fresh processes
         if: ${{ !cancelled() }}
         shell: bash

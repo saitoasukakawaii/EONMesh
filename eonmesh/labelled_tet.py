@@ -9,7 +9,10 @@ from .config import FLUID, SOLID, keys
 
 
 def generate(config, scale, source):
-    keys(config, ("type", "path"))
+    keys(config, ("type", "path"), ("backend",))
+    backend = config.get("backend", "python")
+    if backend not in ("python", "native"):
+        raise ValueError("labelled_tet backend must be python or native")
     if config["type"] != "labelled_tet" or source is None:
         raise ValueError("labelled_tet requires a source NPZ")
     with np.load(source, allow_pickle=False) as data:
@@ -25,6 +28,10 @@ def generate(config, scale, source):
         raise ValueError("points must be an N-by-3 real array")
     if cells.ndim != 2 or cells.shape[1] != 4 or cells.dtype.kind not in "iu":
         raise ValueError("cells must be an M-by-4 integer array")
+    if backend == "native":
+        from _eonmesh import from_medimage
+
+        return from_medimage(points, cells, anatomy, faces, tags, scale)
     if anatomy.shape != (len(cells),) or anatomy.dtype.kind not in "iu" or set(anatomy) != {1, 2, 3, 4, 5}:
         raise ValueError("expected all five dissection anatomy IDs")
     if faces.ndim != 2 or faces.shape[1] != 3 or faces.dtype.kind not in "iu" or not len(faces):

@@ -4,6 +4,8 @@ on:
     paths:
       - '.github/workflows/pde-integration.yml'
       - 'eonmesh/**'
+      - 'native/include/eonmesh/**'
+      - 'native/src/**'
       - 'tests/test_pdeopt.py'
       - 'tests/eonsim_readback.cpp'
       - 'tests/verify_eonsim_readback.py'
@@ -59,6 +61,7 @@ jobs:
           export CC="$CONDA_PREFIX/bin/gcc" CXX="$CONDA_PREFIX/bin/g++"
           unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH PETSC_ARCH CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
           printf '\nadd_executable(eonmesh-reader "%s/tests/eonsim_readback.cpp")\ntarget_link_libraries(eonmesh-reader PRIVATE EONSim::mesh)\n' "$GITHUB_WORKSPACE" >> eonsim-core/CMakeLists.txt
+          printf 'target_sources(eonmesh-reader PRIVATE "%s/native/src/core.cpp")\ntarget_include_directories(eonmesh-reader PRIVATE "%s/native/include")\ntarget_compile_features(eonmesh-reader PRIVATE cxx_std_20)\ntarget_compile_definitions(eonmesh-reader PRIVATE EONMESH_MEMORY_BRIDGE)\n' "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" >> eonsim-core/CMakeLists.txt
           cmake -S eonsim-core -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DEONSIM_VERIFY_LOCKED_RUNTIME=ON "-DCMAKE_PREFIX_PATH=$CONDA_PREFIX" \
             "-DMPIEXEC_EXECUTABLE=$CONDA_PREFIX/bin/mpiexec" -DEONSIM_BLAS_LAPACK_PROVIDER=OPENBLAS
