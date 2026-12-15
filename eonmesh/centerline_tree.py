@@ -1,0 +1,171 @@
+"""Bind labelled inlet-to-outlet paths to a conforming Tet4 lumen."""
+import numpy as np
+
+from .bifurcation import refine_junction
+from .config import FLUID, is_outlet, number
+from .domains import label_faces
+from .quality import analyze
+
+
+def _points(value):
+    p = np.asarray(value)
+    if (p.ndim != 2 or p.shape[1] != 3 or len(p) < 2 or p.dtype.kind not in "iuf"
+            or not np.isfinite(p).all()):
+        raise ValueError("invalid centerline coordinates")
+    return p.astype(float, copy=False)
+
+
+def _paths(lines):
+    if isinstance(lines, dict):
+        if (lines.get("coordinate_system") != "LPS" or lines.get("units") != "mm"
+                or not isinstance(lines.get("paths"), list)):
+            raise ValueError("expected EONMedImage LPS/mm paths")
+        for item in lines["paths"]:
+            if not isinstance(item, dict):
+                raise ValueError("invalid medical path")
+            p = _points(item.get("points"))
+            r = np.asarray(item.get("radii_mm"))
+            if (r.shape != (len(p),) or r.dtype.kind not in "iuf"
+                    or not np.isfinite(r).all() or np.any(r <= 0)):
+                raise ValueError("invalid centerline radii")
+            yield None, p*.001
+        return
+
+    p = _points(lines.points)
+    e, tags = np.asarray(lines.edges), np.asarray(lines.outlet)
+    if (e.ndim != 2 or e.shape[1] != 2 or e.dtype.kind not in "iu" or not len(e)
+            or e.min() < 0 or e.max() >= len(p) or tags.shape != (len(e),)
+            or tags.dtype.kind not in "iu" or len(np.unique(e)) != len(p)):
+        raise ValueError("invalid tagged centerline edges")
+    groups = {}
+    for index, tag in enumerate(tags.tolist()):
+        if not is_outlet(tag):
+            raise ValueError("invalid centerline outlet tag")
+        groups.setdefault(tag, []).append(index)
+    for tag, indices in groups.items():
+        edges = e[indices]
+        if not np.array_equal(edges[:-1,1], edges[1:,0]):
+            raise ValueError("discontinuous centerline")
+        yield tag, p[np.r_[edges[:,0], edges[-1,1]]]
+
+
+def _cap_centers(points, cells, regions, exterior):
+    a = analyze(points, cells, regions)
+    tags = label_faces(a, exterior)
+    points = points.astype(float, copy=False)
+    groups = {}
+    mask = (a.neighbors < 0) & (regions[a.owners] == FLUID)
+    for f, tag in zip(a.faces[mask], tags[mask]):
+        if tag == 1 or is_outlet(tag):
+            groups.setdefault(int(tag), []).append(f)
+    centers = {}
+    for tag, faces in groups.items():
+        # A repeated ID on disconnected caps cannot represent one terminal.
+        edges = {}
+        graph = [set() for _ in faces]
+        for i, (u,v,w) in enumerate(faces):
+            for edge in ((u,v),(v,w),(w,u)):
+                j = edges.setdefault(tuple(sorted(edge)), i)
+                graph[i].add(j)
+                graph[j].add(i)
+        seen, stack = {0}, [0]
+        while stack:
+            new = graph[stack.pop()] - seen
+            seen.update(new)
+            stack.extend(new)
+        if len(seen) != len(faces):
+            raise ValueError("disconnected centerline cap")
+        x,y,z = points[np.asarray(faces)].transpose(1,0,2)
+        area = np.linalg.norm(np.cross(y-x,z-x), axis=1)
+        centers[tag] = np.average((x+y+z)/3, axis=0, weights=area)
+    if 1 not in centers or len(centers) < 3:
+        raise ValueError("expected an inlet and at least two outlets")
+    return centers
+
+
+def _infer(lines, caps, tolerance):
+    parent, children, terminals = {}, {}, {}
+    matches = []
+    root = None
+    keys = sorted(caps)
+    xyz = np.array([caps[k] for k in keys])
+    for i, (label, path) in enumerate(_paths(lines)):
+        start = tuple(path[0])
+        if root is None:
+            root = start
+            d = np.linalg.norm(xyz-path[0], axis=1)
+            if d[0] > tolerance or np.count_nonzero(d <= tolerance) != 1:
+                raise ValueError("unmatched or ambiguous centerline inlet")
+        if start != root:
+            raise ValueError("centerlines must share the same inlet sample")
+        d = np.linalg.norm(xyz-path[-1], axis=1)
+        hits = np.flatnonzero(d <= tolerance)
+        if len(hits) != 1 or hits[0] == 0:
+            raise ValueError("unmatched or ambiguous centerline outlet")
+        tag = keys[hits[0]]
+        if label is not None and label != tag:
+            raise ValueError("centerline tag disagrees with outlet position")
+        if tag in terminals.values():
+            raise ValueError("multiple paths matched one outlet")
+        previous = root
+        for point in path[1:]:
+            node = tuple(point)
+            if node == root or node == previous or parent.setdefault(node, previous) != previous:
+                raise ValueError("centerline cycle, repeated point or reconvergence")
+            children.setdefault(previous, set()).add(node)
+            previous = node
+        terminals[previous] = tag
+        matches.append(dict(path_index=i, outlet=tag, distance_m=float(d[hits[0]])))
+    if set(terminals.values()) != set(keys[1:]):
+        raise ValueError("centerlines must cover all outlets")
+    if terminals.keys() & children.keys():
+        raise ValueError("centerline ends inside another path")
+
+    locations = {}
+    def visit(node, depth):
+        if depth > 64:
+            raise ValueError("outlet tree too deep")
+        while len(children.get(node, ())) == 1:
+            node = next(iter(children[node]))
+        if node in terminals:
+            return terminals[node], [terminals[node]]
+        if len(children[node]) != 2:
+            raise ValueError("expected a binary centerline split")
+        branches = [visit(child, depth+1) for child in children[node]]
+        branches.sort(key=lambda item: item[1])
+        (left, a), (right, b) = branches
+        leaves = sorted(a+b)
+        locations[tuple(leaves)] = np.asarray(node)
+        return (left, right), leaves
+
+    tree, _ = visit(root, 0)
+    return tree, matches, locations
+
+
+def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
+                            match_tolerance, max_edges=32, min_quality=.01):
+    """Infer a binary tree from EONMesh Lines or an EONMedImage paths document.
+
+    The input mesh, radius and cap matching tolerance use metres. Medical
+    samples are LPS/mm and require a registered LPS mesh.
+    """
+    tolerance = number(match_tolerance, "match_tolerance")
+    radius = number(radius, "radius")
+    p, t, r = map(np.asarray, (points, tets, regions))
+    if t.ndim != 2 or len(t) > 50000:
+        raise ValueError("invalid centerline mesh or cell budget")
+    boundary = dict(exterior)
+    caps = _cap_centers(p, t, r, boundary)
+    if len(t)*(len(caps)-1) > 4000000:
+        raise ValueError("outlet distance work budget exceeded")
+    tree, matches, locations = _infer(lines, caps, tolerance)
+    mesh, report = refine_junction(p, t, r, boundary, radius=radius, outlet_tree=tree,
+                                   max_edges=max_edges, min_quality=min_quality)
+    for item in report["junctions"]:
+        center = locations[tuple(item["outlets"])]
+        offset = float(np.linalg.norm(center-item["junction_m"]))
+        if not np.isfinite(offset) or offset > radius:
+            raise ValueError("centerline junction outside refinement radius")
+        item.update(centerline_m=center.tolist(), offset_m=offset)
+    report.update(outlet_tree=tree, path_matches=matches)
+    return mesh, report
