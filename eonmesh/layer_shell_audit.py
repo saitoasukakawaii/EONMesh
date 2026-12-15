@@ -84,6 +84,21 @@ def audit_shells(points, wedges, wall, fluid_faces, *, layers):
                 global_volume_intersection_certificate=False)
 
 
+def _closed_faces(faces, name):
+    """Every undirected edge must occur twice, with opposite directions."""
+    edges = np.concatenate((faces[:, :2], faces[:, 1:], faces[:, [2, 0]]))
+    forward = edges[:, 0] < edges[:, 1]
+    if 2*np.count_nonzero(forward) != len(edges):
+        raise ValueError("open or inconsistently oriented "+name)
+    left = edges[forward]
+    left = left[np.lexsort(left.T[::-1])]
+    right = edges[~forward, ::-1]
+    right = right[np.lexsort(right.T[::-1])]
+    if (not np.array_equal(left, right)
+            or np.any(np.all(left[1:] == left[:-1], axis=1))):
+        raise ValueError("open, misoriented or nonmanifold edges in "+name)
+
+
 def audit_fill(source_points, source_faces, source_tags, points, fluid_faces, fluid_tags,
                fluid_volumes):
     """Independently reconstruct the original tagged area and lumen volume.
@@ -109,9 +124,11 @@ def audit_fill(source_points, source_faces, source_tags, points, fluid_faces, fl
             or set(t) != set(u) or v.ndim != 1 or not len(v)
             or v.dtype.kind not in "iuf" or not np.isfinite(v).all() or np.any(v <= 0)):
         raise ValueError("invalid source fill geometry or physical tags")
-    origin = p[0]
+    _closed_faces(f, "source surface")
+    _closed_faces(g, "fluid boundary")
+    origin = p[f[0, 0]]
     x = p-origin
-    scale = float(np.max(np.abs(x)))
+    scale = float(np.max(np.abs(x[np.unique(f)])))
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("invalid source fill scale")
     x /= scale
@@ -122,10 +139,18 @@ def audit_fill(source_points, source_faces, source_tags, points, fluid_faces, fl
     if (not np.isfinite([expected, measured]).all() or expected <= 0
             or not np.isclose(measured, expected, rtol=1e-6, atol=0)):
         raise ValueError("feedback fluid tetrahedra do not fill the original lumen volume")
+
     def area(z, tri):
         a, b, c = z[tri].transpose(1, 0, 2)
         return .5*np.linalg.norm(np.cross(b-a, c-a), axis=1)
     source_area, actual_area = area(x, f), area(y, g)
+    if np.any(source_area <= 0) or np.any(actual_area <= 0):
+        raise ValueError("degenerate fill triangle")
+
+    def centroid(z, tri, weights):
+        centers = z[tri].mean(axis=1)
+        return np.average(centers, axis=0, weights=weights)
+
     errors = {}
     for tag in sorted(set(map(int, t))):
         prior = float(source_area[t == tag].sum())
@@ -133,6 +158,12 @@ def audit_fill(source_points, source_faces, source_tags, points, fluid_faces, fl
         if (not np.isfinite([prior, after]).all() or prior <= 0
                 or not np.isclose(after, prior, rtol=1e-6, atol=0)):
             raise ValueError("feedback tagged boundary area differs from original lumen")
+        # Integrate linear coordinates exactly on each triangle so a
+        # different subdivision of the same planar port is admissible.
+        before_center = centroid(x, f[t == tag], source_area[t == tag])
+        after_center = centroid(y, g[u == tag], actual_area[u == tag])
+        if not np.allclose(before_center, after_center, rtol=0, atol=1e-6):
+            raise ValueError("feedback tagged boundary centroid differs from original lumen")
         errors[str(tag)] = after/prior-1.
     return dict(relative_fluid_volume_error=measured/expected-1.,
                 relative_tagged_area_errors=errors, relative_tolerance=1e-6,
