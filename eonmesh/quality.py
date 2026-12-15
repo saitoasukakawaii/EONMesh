@@ -184,7 +184,7 @@ def _stats(volumes, ratios):
     }
 
 
-def analyze(points, tets, regions, *, min_mean_ratio=0.0):
+def analyze(points, tets, regions, *, min_mean_ratio=0.0, backend="python"):
     """Validate a linear tetrahedral mesh and return an Analysis.
 
     The mean-ratio limit applies to every cell. Connectivity checks are local
@@ -199,16 +199,25 @@ def analyze(points, tets, regions, *, min_mean_ratio=0.0):
     points, tets, regions = map(np.asarray, (points, tets, regions))
     if points.dtype.kind in "iuf":
         points = points.astype(np.float64, copy=False)
-    _validate(points, tets, regions)
+    if backend not in ("python", "native"):
+        raise ValueError("expected python or native backend")
+    if backend == "python":
+        _validate(points, tets, regions)
     try:
         with np.errstate(over="raise", invalid="raise", divide="raise"):
-            volumes, ratios = _metrics(points, tets)
-            if ratios.min() < min_mean_ratio:
-                raise ValueError(
-                    f"tetrahedron {ratios.argmin()} mean ratio {ratios.min():.8g} "
-                    f"is below min_mean_ratio {min_mean_ratio}"
+            if backend == "native":
+                from .native import core
+                volumes, ratios, faces, owners, neighbors, *_ = core().analyze(
+                    points, tets, regions, False, float(min_mean_ratio)
                 )
-            faces, owners, neighbors = _boundary(tets, regions)
+            else:
+                volumes, ratios = _metrics(points, tets)
+                if ratios.min() < min_mean_ratio:
+                    raise ValueError(
+                        f"tetrahedron {ratios.argmin()} mean ratio {ratios.min():.8g} "
+                        f"is below min_mean_ratio {min_mean_ratio}"
+                    )
+                faces, owners, neighbors = _boundary(tets, regions)
             report = _stats(volumes, ratios)
             report["points"] = len(points)
             report["exterior_faces"] = int((neighbors == -1).sum())

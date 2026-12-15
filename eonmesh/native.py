@@ -1,0 +1,32 @@
+"""Explicit, optional C++20 kernels. Pure Python installation stays independent."""
+import numpy as np
+
+
+def core():
+    try:
+        import _eonmesh
+    except ImportError as exc:
+        raise ImportError("build the EONMesh extension with pip install ./native") from exc
+    return _eonmesh
+
+
+def topology(points, cells, regions):
+    """Return vertex offsets, incident cell IDs and opposite-face neighbors (-1 outside)."""
+    p, t, r = map(np.asarray, (points, cells, regions))
+    return core().analyze(p, t, r, True, 0.)[5:]
+
+
+def editor(points, cells, regions, *, protected_nodes=(), tags=None, max_star=4096):
+    """Create an isolated Tet4 editing session. Tags follow Analysis.faces order."""
+    def ids(values):
+        a = np.asarray(values)
+        if a.ndim != 1 or (a.size and a.dtype.kind not in "iu"):
+            raise ValueError("expected one-dimensional integer IDs")
+        return a if a.size else np.empty(0, dtype=np.int64)
+    if type(max_star) is not int or not 1 <= max_star <= 100000:
+        raise ValueError("invalid local star budget")
+    p, t, r = map(np.asarray, (points, cells, regions))
+    labels = ids(()) if tags is None else ids(tags)
+    if tags is not None and not len(labels):
+        raise ValueError("empty tag vector")
+    return core().Editor(p, t, r, ids(protected_nodes), labels, max_star)
