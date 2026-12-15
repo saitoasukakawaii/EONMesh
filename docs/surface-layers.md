@@ -364,3 +364,16 @@ isolated. The real CGAL shell-contact test was skipped locally.
 The real TetGen/CGAL nonzero-retry bundle regression and the full
 repository suite remain CI gates. No new local layer termination,
 swept-shell feedback retry or physical solver is introduced.
+
+### CORE-06G — closed surfaces and tagged centroids
+
+With `swept_shell_guard` enabled, the fill audit now checks that every
+edge on each of the source and fluid surfaces occurs exactly twice in
+opposite directions. It also rejects zero-area triangles and compares
+area-weighted centroids per physical tag. Each coordinate may differ by
+at most 1e-6 times the maximum absolute source coordinate offset from
+the first source triangle's first vertex. Unused points do not set this
+scale. Planar port subdivisions may have different triangle counts and
+areas. Swapping equal-area tags at different locations fails this check.
+The receipt format is unchanged. These integral checks cannot distinguish
+all shapes with identical areas and centroids or prove volume injectivity.

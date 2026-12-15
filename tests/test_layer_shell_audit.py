@@ -67,6 +67,36 @@ class LayerShellAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"physical tags"):
             audit_fill(p,f,t,p,f,np.array([1,2,3,4]),[1/6])
 
+    def test_fill_rejects_missing_flipped_and_overused_edges(self):
+        p = np.vstack((np.zeros(3), np.eye(3)))
+        f = np.array([[1,2,3],[0,3,2],[0,1,3],[0,2,1]])
+        flipped = f.copy()
+        flipped[-1] = flipped[-1, ::-1]
+        for bad in (f[:-1], flipped, np.vstack((f, f))):
+            for source, boundary in ((bad, bad), (f, bad)):
+                with self.subTest(source=source, boundary=boundary):
+                    with self.assertRaisesRegex(ValueError, "source surface|fluid boundary"):
+                        audit_fill(p, source, [1]*len(source), p, boundary,
+                                   [1]*len(boundary), [1/6])
+
+    def test_fill_detects_equal_area_tag_exchange_and_translation(self):
+        p = np.vstack((np.zeros(3), np.eye(3)))
+        f = np.array([[1,2,3],[0,3,2],[0,1,3],[0,2,1]])
+        t = [1,2,3,3]
+        for q, tags in ((p, [1,3,2,3]), (p + .01, t)):
+            with self.assertRaisesRegex(ValueError, "tagged boundary centroid"):
+                audit_fill(p, f, t, q, f, tags, [1/6])
+
+    def test_fill_accepts_unequal_area_subdivision(self):
+        p = np.vstack((np.zeros(3), np.eye(3)))
+        f = np.array([[1,2,3],[0,3,2],[0,1,3],[0,2,1]])
+        q = np.vstack((p, [.2,.3,0.]))
+        g = np.vstack((f[:-1], [0,2,4], [2,1,4], [1,0,4]))
+        for scale in (.001, 1000.):
+            info = audit_fill(5+p*scale, f, [1,2,3,4], 5+q*scale, g,
+                              [1,2,3,4,4,4], [scale**3/6])
+            self.assertTrue(info["original_fill_verified"])
+
     def test_invalid_shell_identity_rejected_before_collision_query(self):
         p,w,wall = fixture()
         for boundary in (np.array([[0,1,2]]),np.vstack((wall,wall))):
