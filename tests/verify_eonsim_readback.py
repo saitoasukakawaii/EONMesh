@@ -209,7 +209,10 @@ def main():
     inferred, auto = refine_from_centerlines(
         *duct(cross=True), cross_paths(), radius=.003, match_tolerance=.0001,
         prefix_tolerance=.00005, allow_multifurcation=True, max_edges=4,
-        radius_tolerance=.000011)
+        radius_tolerance=.000011,
+        sizing=dict(min_size=.0002, max_size=.001, samples_per_diameter=4))
+    assert len(auto["splits"]) == 4 and auto["sizing"]["oversized_edges"] >= 4
+    assert all(s["length_over_target"] > 1 for s in auto["splits"])
     assert auto["outlet_tree"] == (101,102,103) and len(auto["junctions"]) == 1
     assert auto["lumen_audit"]["segments_by_outlet"] == {"101":3, "102":3, "103":3}
     assert auto["lumen_audit"]["radius_clearance"]["checked_segments"] == 9

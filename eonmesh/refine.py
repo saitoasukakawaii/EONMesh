@@ -64,7 +64,7 @@ def eligible(edge,exterior,interface,policy):
     return policy in ("interior","both")
 
 
-def refine(points,cells,regions,marked,config,*,evaluator=None):
+def refine(points,cells,regions,marked,config,*,evaluator=None,rank_edges=None):
     p=settings(config);a=analyze(points,cells,regions)
     if len(cells)>1000000:
         raise ValueError("edge-star reference algorithm limited to one million input cells")
@@ -80,7 +80,8 @@ def refine(points,cells,regions,marked,config,*,evaluator=None):
         for edge in sorted((tuple(sorted(e)) for e in t[EDGES]),key=lambda e:(-float(np.linalg.norm(points[e[0]]-points[e[1]])),e)):
             if eligible(edge,exterior,interface,p["edge_policy"]):
                 proposed.setdefault(edge,rank)
-                break
+                if rank_edges is None:
+                    break
     incidence={e:[] for e in proposed}
     for i,t in enumerate(cells.tolist()):
         for edge in combinations(sorted(t),2):
@@ -94,7 +95,9 @@ def refine(points,cells,regions,marked,config,*,evaluator=None):
     used=set();stars=[]
     # Reserve disjoint cell stars. Sharing a vertex is allowed, sharing a cell
     # is not: each split affects the two faces containing the split edge.
-    for edge in sorted(proposed,key=lambda e:(proposed[e],e)):
+    order = (sorted(proposed,key=lambda e:(proposed[e],e)) if rank_edges is None
+             else rank_edges(incidence))
+    for edge in order:
         ids=incidence[edge]
         labels=set(regions[ids])
         if used.intersection(ids) or (edge in interface and labels!={10,20}) or (edge not in interface and len(labels)!=1):
