@@ -1,4 +1,5 @@
 #include "eonmesh/core.hpp"
+#include "eonmesh/parallel.hpp"
 #include <numeric>
 #include <type_traits>
 namespace eonmesh {
@@ -34,15 +35,15 @@ Audit audit(const Mesh &m, bool topology, double floor) {
             "duplicate point coordinates");
   }
   Audit a;
-  a.volumes.reserve(k);
-  a.ratios.reserve(k);
+  a.volumes.resize(k);
+  a.ratios.resize(k);
   std::vector<Id> counts(n + 1);
   struct Side {
     Key key;
     Id id;
   };
   std::vector<Side> sides;
-  sides.reserve(k * 4);
+  sides.resize(k * 4);
   for (size_t i = 0; i < k; ++i) {
     auto t = m.cells[i];
     require(m.regions[i] > 0, "invalid region");
@@ -50,21 +51,23 @@ Audit audit(const Mesh &m, bool topology, double floor) {
       require(v >= 0 && size_t(v) < n, "vertex out of range");
       counts[v + 1]++;
     }
+  }
+  detail::indexed(k, [&](size_t i) {
+    auto t = m.cells[i];
     auto q =
         measure(m.points[t[0]], m.points[t[1]], m.points[t[2]], m.points[t[3]]);
     require(q.ratio >= floor, "below min_mean_ratio");
-    a.volumes.push_back(q.volume);
-    a.ratios.push_back(q.ratio);
+    a.volumes[i] = q.volume;
+    a.ratios[i] = q.ratio;
     for (int j = 0; j < 4; ++j) {
       auto f = sorted(outward(t, j));
       Id id = 4 * i + j;
       if constexpr (std::is_same_v<Key, Face>)
-        sides.push_back({f, id});
+        sides[id] = {f, id};
       else
-        sides.push_back(
-            {(Key(f[0]) << 42) | (Key(f[1]) << 21) | Key(f[2]), id});
+        sides[id] = {(Key(f[0]) << 42) | (Key(f[1]) << 21) | Key(f[2]), id};
     }
-  }
+  });
   require(std::find(counts.begin() + 1, counts.end(), 0) == counts.end(),
           "orphan point");
   if (topology) {

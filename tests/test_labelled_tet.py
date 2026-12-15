@@ -1,5 +1,6 @@
 """Targeted importer regression; no existing large case rerun."""
 import json
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -44,6 +45,18 @@ class LabelledTetTest(unittest.TestCase):
             recipe={"version":1,"units":"mm","geometry":{"type":"labelled_tet","path":"mesh.npz"},
                     "quality":{"min_mean_ratio":.001}}
             (root/"recipe.json").write_text(json.dumps(recipe),encoding="utf-8")
+            if find_spec("_eonmesh"):
+                from eonmesh.labelled_tet import generate
+                import _eonmesh
+                geom = recipe["geometry"]
+                native = generate(dict(geom, backend="native"), .001, root/"mesh.npz")
+                for left, right in zip(native, generate(geom, .001, root/"mesh.npz")):
+                    np.testing.assert_equal(left, right)
+                for f, t in [(faces[1:], tags[1:]), (faces, np.full_like(tags, 11)),
+                             (faces, np.full_like(tags, 3)), (faces, np.roll(tags, 50)),
+                             (np.vstack([faces, faces[0]]), np.append(tags, tags[0]))]:
+                    with self.assertRaises(ValueError):
+                        _eonmesh.from_medimage(points, cells, anatomy, f, t, .001)
             result=build(root/"recipe.json",root/"out")
             self.assertEqual(result["tetrahedra"],len(cells))
             self.assertEqual(check(root/"out"),result)

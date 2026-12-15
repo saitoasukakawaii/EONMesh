@@ -2,6 +2,7 @@
 import argparse
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -153,6 +154,14 @@ def medical(root, medical_root):
             remesh = remesh_tetgen(reference, rules(), path, max_volume_mm3=.08)
         cfg = {"version":1,"units":"mm","geometry":{"type":"labelled_tet","path":str(path)},
                "quality":{"min_mean_ratio":.005}}
+        if os.environ.get("EONMESH_NATIVE_MEDICAL") == "1":
+            from eonmesh.labelled_tet import generate as load_tet
+            geom = cfg["geometry"]
+            reference_mesh = load_tet(geom, .001, path)
+            geom["backend"] = "native"
+            for a, b in zip(reference_mesh, load_tet(geom, .001, path)):
+                np.testing.assert_equal(a, b)
+            print(method, "native five-label import matches Python")
         out, q = case(root, "medical-"+method, cfg)
         report = audit_bundle(out, collision=True)
         assert report["strict_pass"], report["failures"]
