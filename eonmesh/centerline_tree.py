@@ -4,6 +4,7 @@ import numpy as np
 from .bifurcation import refine_junction
 from .config import FLUID, is_outlet, number
 from .domains import label_faces
+from .lumen_path import audit_paths
 from .quality import analyze
 
 
@@ -80,7 +81,10 @@ def _cap_centers(points, cells, regions, exterior):
         centers[tag] = np.average((x+y+z)/3, axis=0, weights=area)
     if 1 not in centers or len(centers) < 3:
         raise ValueError("expected an inlet and at least two outlets")
-    return centers
+    fluid = regions[a.owners] == FLUID
+    physical = {tuple(sorted(face)): int(tag)
+                for face, tag in zip(a.faces[fluid], tags[fluid])}
+    return centers, physical
 
 
 def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation):
@@ -127,7 +131,7 @@ def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation):
     if prefix_tolerance:
         from .prefix_match import infer_prefixes
         tree, locations = infer_prefixes(paths, prefix_tolerance, allow_multifurcation)
-        return tree, matches, locations
+        return tree, matches, locations, paths
     if terminals.keys() & children.keys():
         raise ValueError("centerline ends inside another path")
 
@@ -148,7 +152,7 @@ def _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation):
         return tuple(subtree for subtree,_ in branches), leaves
 
     tree, _ = visit(root, 0)
-    return tree, matches, locations
+    return tree, matches, locations, paths
 
 
 def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
@@ -168,10 +172,12 @@ def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
     if t.ndim != 2 or len(t) > 50000:
         raise ValueError("invalid centerline mesh or cell budget")
     boundary = dict(exterior)
-    caps = _cap_centers(p, t, r, boundary)
+    caps, physical = _cap_centers(p, t, r, boundary)
     if len(t)*(len(caps)-1) > 4000000:
         raise ValueError("outlet distance work budget exceeded")
-    tree, matches, locations = _infer(lines, caps, tolerance, prefix_tolerance, allow_multifurcation)
+    tree, matches, locations, paths = _infer(
+        lines, caps, tolerance, prefix_tolerance, allow_multifurcation)
+    coverage = audit_paths(p, t, r, physical, paths)
     mesh, report = refine_junction(p, t, r, boundary, radius=radius, outlet_tree=tree,
                                    max_edges=max_edges, min_quality=min_quality,
                                    allow_multifurcation=allow_multifurcation)
@@ -181,6 +187,7 @@ def refine_from_centerlines(points, tets, regions, exterior, lines, *, radius,
         if not np.isfinite(offset) or offset > radius:
             raise ValueError("centerline junction outside refinement radius")
         item.update(centerline_m=center.tolist(), offset_m=offset)
-    report.update(outlet_tree=tree, path_matches=matches, prefix_tolerance_m=prefix_tolerance,
+    report.update(lumen_audit=coverage, outlet_tree=tree,
+                  path_matches=matches, prefix_tolerance_m=prefix_tolerance,
                   allow_multifurcation=allow_multifurcation)
     return mesh, report
