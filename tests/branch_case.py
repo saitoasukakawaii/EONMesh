@@ -57,3 +57,16 @@ def cross_paths():
              [[0,-5,1],[0,-4,1],[0,0,1],[0,5,1]]]
     return {"coordinate_system":"LPS", "units":"mm",
             "paths":[{"points":path, "radii_mm":[1.]*len(path)} for path in paths]}
+
+
+def narrowed_tree():
+    """Reduce duct height from 2 to 1.2 mm on x=9..10 with 1 mm ramps."""
+    p, t, r, boundary = duct(tree=True)
+    band = (p[:,0] > .0089) & (p[:,0] < .0101)
+    p[band,2] = .001 + .6*(p[band,2]-.001)
+    doc = tree_paths()
+    doc["paths"][0]["points"].insert(-1, [9.5,0,1])
+    for path in doc["paths"]:
+        path["radii_mm"] = [.5]*len(path["points"])
+    doc["paths"][0]["radii_mm"][3] = .25
+    return (p,t,r,boundary), doc
