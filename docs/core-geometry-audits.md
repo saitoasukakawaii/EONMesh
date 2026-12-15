@@ -88,3 +88,40 @@ a quadrilateral. This is a node-incidence check. It cannot detect all
 geometric intersections, coincident nodes with different IDs, or an
 incorrect prescribed exterior. Generation, bundle formats and solver
 export are unchanged.
+
+### CORE-07C — build Pyramid5 transitions from split interfaces
+
+Use the CORE-07B points above. The two triangles on the first prism
+side belong to tetrahedra 0 and 2. Their common apex is node 6.
+
+```python
+from eonmesh.pyramid_transition import build_transitions
+
+mesh = build_transitions(points, wedges=[[0,1,2,3,4,5]],
+                         tets=[[0,1,4,6], [0,1,6,7], [0,4,3,6]],
+                         tet_regions=[10,20,10])
+assert mesh["pyramid_sources"].tolist() == [[0,2]]
+assert mesh["retained_tet_ids"].tolist() == [1]
+assert mesh["pyramid_regions"].tolist() == [10]
+```
+
+Reuse the original coordinates with the returned tets, wedges and
+pyramids. Wedge rows are unchanged. Preserve external metadata by node
+cycle and source row IDs. Pass tet_regions for material boundaries.
+Omitting it treats the tetrahedra as one material. Other cell fields
+require a caller-defined transfer rule.
+
+Both diagonals are supported. Each split must contain two oppositely
+oriented interface halves relative to the wedge and one common apex.
+The four side triangles survive, while the shared internal triangle
+and the split base are replaced by a single conforming base. The
+perpendicular offset of the fourth base vertex from the first three
+must be at most 1e-12 times the largest coordinate span of the base.
+Each replacement must conserve volume to relative tolerance 1e-10.
+The full output passes the CORE-07B audit before return.
+
+Input requires both cell types and at most 50,000 cells in total.
+A conforming input may produce zero pyramids. Any unsupported split
+fails the whole call without changing the inputs. This local operation
+does not insert points, remesh different-apex cavities, detect all
+geometric overlaps or modify existing bundle and solver formats.
