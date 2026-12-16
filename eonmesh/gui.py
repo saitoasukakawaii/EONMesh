@@ -31,7 +31,8 @@ st.markdown(
 with st.sidebar:
     st.markdown(f"## EONMesh　·　{__version__}")
     st.caption("CFD  /  FSI　网格工作台")
-    title = st.selectbox("几何模板", list(PRESETS))
+    default = "direct-fsi" if find_spec("gmsh") and find_spec("scipy") else "tube-fsi"
+    title = st.selectbox("几何模板", list(PRESETS), index=list(PRESETS.values()).index(default))
     sample = PRESETS[title]
     path = EXAMPLES / (sample + ".json")
     if st.button("恢复模板", width="stretch"):
@@ -42,6 +43,17 @@ with st.sidebar:
         height=330,
         key="recipe-" + sample,
     )
+    if sample in ("direct-fsi", "direct-cad-fsi"):
+        choice = st.selectbox("三维划分算法", ["使用配方设置", "Delaunay", "Frontal"],
+                              key="algorithm-" + sample)
+        if choice != "使用配方设置":
+            try:
+                override = json.loads(raw)
+                override["geometry"]["algorithm"] = choice.lower()
+                raw = json.dumps(override, ensure_ascii=False, indent=2)
+            except (ValueError, TypeError, KeyError):
+                st.error("请先检查几何配方的 JSON 格式。")
+                st.stop()
     file = st.file_uploader(
         "替换几何文件（可选）",
         type=["stl", "obj", "ply", "vtp", "vtk", "vtu", "brep", "step", "stp"],
@@ -87,6 +99,8 @@ for col, (name, value) in zip(st.columns(len(metrics)), metrics):
 mesh_tab, report_tab = st.tabs(["三维网格", "质量报告"])
 with mesh_tab:
     views = {"分域剖视": "RegionID", "边界标签": "BoundaryID"}
+    if "LayerID" in data["mesh"].cell_data:
+        views["流体核心与分层"] = "LayerID"
     if "anatomy" in report:
         views = {"解剖分区": "AnatomyID", **views}
     if "wedges" in report:
@@ -110,6 +124,10 @@ with mesh_tab:
     mode = "外表面及界面" if field == "BoundaryID" else ("平面剖切" if exact else "按单元中心筛选")
     st.caption(f"{mode}　·　拖动旋转，滚轮缩放。显示坐标单位为 mm。")
 with report_tab:
+    for key, name in (("direct", "直接四面体划分"), ("cad_slip", "指定面优化"), ("repair", "体网格优化")):
+        if key in data.get("operations", {}):
+            st.write(name)
+            st.json(data["operations"][key], expanded=1)
     st.write("四面体角度质量 · 分域与解剖分区")
     if any(block.type != "tetra" for block in data["mesh"].cells):
         st.caption("混合网格请使用纯 Tet4 配套包执行 eonmesh angle-check。")

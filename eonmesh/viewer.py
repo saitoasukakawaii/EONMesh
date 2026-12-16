@@ -18,6 +18,9 @@ if not EXAMPLES.is_dir():
 
 PRESETS = {
     "变径管 · FSI": "tube-fsi",
+    "非结构四面体 · 分层 FSI": "direct-fsi",
+    "阵面推进 · CAD 分域优化": "direct-cad-fsi",
+    "Delaunay · CAD 流体近壁加密": "cad-near-wall-fsi",
     "主动脉夹层 · 双破口": "dissection",
     "血管分叉 · Y 型": "branch-fsi",
     "棱柱近壁层 · 混合网格": "hybrid",
@@ -101,6 +104,9 @@ def run(raw, uploaded=None):
             if (out / "adaptation.json").exists()
             else None,
             "meshopt": load_json(out / "meshopt.json") if (out / "meshopt.json").exists() else None,
+            "operations": {name: load_json(out / (name + ".json"))
+                           for name in ("direct", "cad_slip", "repair")
+                           if (out / (name + ".json")).exists()},
             "zip": archive.getvalue(),
         }
 
@@ -209,6 +215,9 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     fig = go.Figure()
     continuous = field in ("MeanRatio", "MinJacobian_m3")
     names = {"AnatomyID": ANATOMY, "BoundaryID": PATCH, "RegionID": {10: "流体", 20: "固体"}}
+    if field == "LayerID":
+        names[field] = {i: "流体核心" if i == 0 else ("流体近壁层" if i > 0 else "固体层")
+                        for i in np.unique(values)}
     groups = [None] if continuous else np.unique(values)
     for n, tag in enumerate(groups):
         mask = np.ones(len(tri), dtype=bool) if continuous else values == tag

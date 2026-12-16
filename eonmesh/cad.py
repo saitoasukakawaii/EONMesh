@@ -13,20 +13,18 @@ from .config import EXTERIOR, FLUID, SCALES, SOLID, WALL, is_outlet, keys, numbe
 _LOCK = RLock()
 
 
+def algorithm_id(name):
+    if name not in ("delaunay", "frontal"):
+        raise ValueError("geometry.algorithm must be delaunay or frontal")
+    return 1 if name == "delaunay" else 4
+
+
 @contextmanager
-def _model(path, scale, options):
+def _session(options):
     try:
         import gmsh
     except (ImportError, OSError) as exc:
-        raise RuntimeError("CAD requires eonmesh[cad] and the Gmsh runtime (libGLU)") from exc
-
-    ext = path.suffix.lower()
-    if ext not in (".step", ".stp", ".brep"):
-        raise ValueError("expected a .step, .stp or .brep CAD file")
-    if ext != ".brep" and scale != SCALES["mm"]:
-        raise ValueError("STEP requires units 'mm' (OpenCASCADE target unit)")
-    if not path.is_file():
-        raise ValueError(f"CAD file not found: {path}")
+        raise RuntimeError("Install eonmesh[cad] and the Gmsh runtime (libGLU)") from exc
 
     with _LOCK:
         owned = not gmsh.isInitialized()
@@ -43,20 +41,11 @@ def _model(path, scale, options):
                 saved[key] = opt.getNumber(key)
                 opt.setNumber(key, value)
             opt.setString("Geometry.OCCTargetUnit", "MM")
-            fmt = "brep" if ext == ".brep" else "step"
-            shapes = model.occ.importShapes(str(path), format=fmt)
-            bodies = [entity for entity in shapes if entity[0] == 3]
-            if not bodies:
-                raise ValueError("CAD file contains no closed volume")
-            if len(bodies) > 1:
-                # One common topology eliminates separate coincident interface meshes.
-                model.occ.fragment(bodies[:1], bodies[1:])
-            model.occ.synchronize()
             yield model
         except (ValueError, MemoryError):
             raise
         except Exception as exc:
-            raise ValueError(f"Gmsh failed on {path.name}: {exc}") from exc
+            raise ValueError(f"Gmsh failed: {exc}") from exc
         finally:
             if owned:
                 gmsh.finalize()
@@ -66,6 +55,28 @@ def _model(path, scale, options):
                 opt.setString("Geometry.OCCTargetUnit", saved_unit)
                 for key, value in saved.items():
                     opt.setNumber(key, value)
+
+
+@contextmanager
+def _model(path, scale, options):
+    ext = path.suffix.lower()
+    if ext not in (".step", ".stp", ".brep"):
+        raise ValueError("expected a .step, .stp or .brep CAD file")
+    if ext != ".brep" and scale != SCALES["mm"]:
+        raise ValueError("STEP requires units 'mm' (OpenCASCADE target unit)")
+    if not path.is_file():
+        raise ValueError(f"CAD file not found: {path}")
+    with _session(options) as model:
+        fmt = "brep" if ext == ".brep" else "step"
+        shapes = model.occ.importShapes(str(path), format=fmt)
+        bodies = [entity for entity in shapes if entity[0] == 3]
+        if not bodies:
+            raise ValueError("CAD file contains no closed volume")
+        if len(bodies) > 1:
+            # One common topology eliminates separate coincident interface meshes.
+            model.occ.fragment(bodies[:1], bodies[1:])
+        model.occ.synchronize()
+        yield model
 
 
 def _topology(model):
@@ -185,6 +196,37 @@ def _balls(config, size):
         }
 
 
+def _near_wall(model, config, regions, size):
+    """Restrict an OCC distance field to the interiors of fluid volumes."""
+    keys(config, ("size", "thickness"), ("transition", "surfaces"))
+    local = number(config["size"], "near_wall.size")
+    width = number(config["thickness"], "near_wall.thickness")
+    transition = number(config.get("transition", width), "near_wall.transition")
+    if local >= size:
+        raise ValueError("near_wall.size must be smaller than cad.size")
+    _, adjacent = _topology(model)
+    interfaces = {tag for tag, parents in adjacent.items()
+                  if {regions[p] for p in parents} == {FLUID, SOLID}}
+    faces = config.get("surfaces", sorted(interfaces))
+    if (not isinstance(faces, list) or not faces
+            or any(type(i) is not int or i not in interfaces for i in faces)
+            or len(set(faces)) != len(faces)):
+        raise ValueError("near_wall.surfaces requires distinct FSI interface CAD face IDs")
+    field = model.mesh.field
+    distance = field.add("Distance")
+    field.setNumbers(distance, "FacesList", faces)
+    field.setNumber(distance, "Sampling", 70)
+    threshold = field.add("Threshold")
+    for key, value in {"InField": distance, "SizeMin": local, "SizeMax": size,
+                       "DistMin": width, "DistMax": width + transition}.items():
+        field.setNumber(threshold, key, value)
+    restricted = field.add("Restrict")
+    field.setNumber(restricted, "InField", threshold)
+    field.setNumber(restricted, "IncludeBoundary", 0)
+    field.setNumbers(restricted, "VolumesList", [i for i, tag in regions.items() if tag == FLUID])
+    return restricted
+
+
 def _extract(mesh, regions, exterior, scale):
     ids, coords, _ = mesh.getNodes(returnParametricCoord=False)
     order = np.argsort(ids)
@@ -218,7 +260,8 @@ def _extract(mesh, regions, exterior, scale):
 
 def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> tuple:
     """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
-    keys(config, ("type", "path", "size", "volumes", "surfaces"), ("refinement_balls", "surface_slip"))
+    keys(config, ("type", "path", "size", "volumes", "surfaces"),
+         ("refinement_balls", "surface_slip", "algorithm", "near_wall"))
     if "surface_slip" in config:
         from .cad_slip import settings
 
@@ -240,10 +283,20 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> t
         "Mesh.ElementOrder": 1,
         "Mesh.RecombineAll": 0,
     }
+    if "algorithm" in config:
+        options["Mesh.Algorithm3D"] = algorithm_id(config["algorithm"])
+    if "near_wall" in config:
+        if options.setdefault("Mesh.Algorithm3D", 1) != 1:
+            raise ValueError("near_wall requires the CAD delaunay algorithm")
+        near = config["near_wall"]
+        keys(near, ("size", "thickness"), ("transition", "surfaces"))
+        options["Mesh.MeshSizeMin"] = min(options["Mesh.MeshSizeMin"], number(near["size"], "near_wall.size"))
     with _model(Path(path), scale, options) as model:
         exterior = _classify(model, regions, tags)
         field = model.mesh.field
         fields = []
+        if "near_wall" in config:
+            fields.append(_near_wall(model, config["near_wall"], regions, size))
         for ball in balls:
             index = field.add("Ball")
             for key, value in ball.items():

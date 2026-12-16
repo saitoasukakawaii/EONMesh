@@ -314,7 +314,7 @@ def write(directory, evidence, cells, regions):
     _write_json(directory/REPORT, evidence["receipt"])
 
 
-def verify(directory, points, cells, regions, cfg, *, physical_tags=None):
+def verify(directory, points, cells, regions, cfg, *, physical_tags=None, layer=None):
     """Offline geometry acceptance; CAD trim membership requires original OCC model."""
     from .bundle import _consistent, _read
     from .config import load_json
@@ -335,6 +335,12 @@ def verify(directory, points, cells, regions, cfg, *, physical_tags=None):
         raise ValueError("invalid CAD slip source classification")
     patches = {int(a): int(classification[a]) for a in np.flatnonzero(classification)}
     a, b = analyze(old, cells, regions), analyze(points, cells, regions)
+    if layer is not None:
+        from .direct import port_nodes
+
+        expected = port_nodes(old, cells, layer, a, physical_tags, p["surfaces"])
+        if patches != expected or not np.array_equal(points[:,0], old[:,0]):
+            raise ValueError("direct port selection or axial plane changed")
     free, _, _ = _eligible(cells, regions, a, patches, len(points), p["surfaces"])
     feature_receipt = None
     if guarded:

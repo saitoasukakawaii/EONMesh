@@ -74,11 +74,15 @@ def recipe(path):
         "tet_mesh",
     ):
         raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection, labelled_tet or tet_mesh")
+    if geometry["type"] == "tube" and "algorithm" in geometry:
+        if "adapt" in cfg or "meshopt" in cfg:
+            raise ValueError("direct tube layer boundaries require fixed topology. Use repair for local optimization")
     if "surface_slip" in geometry:
         from .cad_slip import settings
 
-        if geometry["type"] != "cad" or any(k in cfg for k in ("adapt", "meshopt", "repair")):
-            raise ValueError("surface_slip requires CAD without subsequent MMG/PDE/repair stages")
+        direct_tube = geometry["type"] == "tube" and "algorithm" in geometry
+        if (geometry["type"] != "cad" and not direct_tube) or any(k in cfg for k in ("adapt", "meshopt")):
+            raise ValueError("surface_slip requires CAD or a direct tube without subsequent MMG/PDE")
         settings(geometry["surface_slip"])
     source = None
     if "adapt" in cfg and isinstance(cfg["adapt"], dict) and "metric_gradation" in cfg["adapt"]:
@@ -93,7 +97,7 @@ def recipe(path):
 
         settings(cfg["repair"])
         if ("adapt" in cfg or "meshopt" in cfg or geometry["type"] == "hybrid"
-                or "boundary_layer" in geometry):
+                or ("boundary_layer" in geometry and geometry["type"] != "tube")):
             raise ValueError("repair requires fixed Tet4 topology, without MMG/PDE/prism stages")
     if geometry["type"] == "surface" and "boundary_layer" in geometry and ("adapt" in cfg or "meshopt" in cfg):
         raise ValueError("fluid prism layers cannot be combined with adaptation or PDE optimization")
