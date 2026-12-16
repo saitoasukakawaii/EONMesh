@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import meshio
 import numpy as np
 
-from . import __version__
+from . import __version__, direct
 from .config import SCALES, load_json, recipe
 from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
 from .quality import analyze
@@ -41,10 +41,12 @@ def _write_msh(path, domain):
     meshio.write(path, mesh, file_format="gmsh22", binary=False)
 
 
-def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines):
+def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer=None):
     data = {"RegionID": [regions], "MeanRatio": [a.mean_ratio], "Volume_m3": [a.volumes]}
     if anatomy is not None:
         data["AnatomyID"] = [anatomy]
+    if layer is not None:
+        data["LayerID"] = [layer]
     sizing = {"TargetSize_m": lines.sample(points)} if lines is not None else {}
     meshio.write_points_cells(
         directory / "volume.vtu",
@@ -101,6 +103,8 @@ def _report(a, domains, pairs, anatomy, regions, lines):
 
 
 def _generate(geometry, scale, source, *, slip_evidence=None):
+    if direct.enabled(geometry):
+        return direct.generate(geometry, scale)
     if geometry["type"] == "tube":
         from . import tube
 
@@ -131,6 +135,7 @@ def _stage(directory, cfg, source, scale, threshold):
     geom = cfg["geometry"]
     slip_evidence = {} if "surface_slip" in geom else None
     points, cells, regions, boundary, *fields = _generate(geom, scale, source, slip_evidence=slip_evidence)
+    layer = fields.pop() if direct.enabled(geom) else None
     layout = fields[0] if fields and isinstance(fields[0], dict) else None
     anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
@@ -140,9 +145,12 @@ def _stage(directory, cfg, source, scale, threshold):
     if slip_evidence is not None:
         from .cad_slip import write
 
+        if layer is not None:
+            points, a = direct.slide_ports(points, cells, regions, layer, a, tags, scale,
+                                           geom["surface_slip"], slip_evidence)
         write(directory, slip_evidence, cells, regions)
     domains = split(points, cells, regions, a, tags)
-    if geom["type"] in ("labelled_tet","tet_mesh"):
+    if geom["type"] in ("labelled_tet","tet_mesh") or layer is not None:
         from .topology import audit_domains
 
         if not audit_domains(domains)["strict_pass"]:
@@ -189,7 +197,7 @@ def _stage(directory, cfg, source, scale, threshold):
     if "repair" in cfg:
         from .repair import write
 
-        points, a = write(directory, points, cells, regions, anatomy, tags, a, cfg["repair"])
+        points, a = write(directory, points, cells, regions, anatomy, tags, a, cfg["repair"], layer=layer)
         if a.mean_ratio.min() < threshold:
             raise ValueError("repair result below min_mean_ratio")
         domains = split(points, cells, regions, a, tags)
@@ -206,7 +214,10 @@ def _stage(directory, cfg, source, scale, threshold):
         )
     for domain in domains:
         _write_msh(directory / (domain.name + ".msh"), domain)
-    _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines)
+    _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer)
+    if layer is not None:
+        _write_json(directory / "direct.json",
+                    direct.audit(geom, scale, points, cells, regions, layer, a, tags))
     if layout is not None:
         from .prisms import write
 
@@ -222,6 +233,8 @@ def _stage(directory, cfg, source, scale, threshold):
             versions.append("scipy")
     if geom["type"] == "cad":
         versions.append("gmsh")
+    if layer is not None:
+        versions += ["gmsh", "scipy"]
     if geom["type"] == "dissection":
         versions.append("scipy")
     if lines is not None:
@@ -325,7 +338,9 @@ def check(directory):
         "eonsim.json",
     }
     cfg = load_json(directory / "recipe.json")
-    if "boundary_layer" in cfg["geometry"]:
+    if direct.enabled(cfg["geometry"]):
+        required.add("direct.json")
+    elif "boundary_layer" in cfg["geometry"]:
         from .prisms import FILES
 
         required.update(FILES)
@@ -348,7 +363,8 @@ def check(directory):
     if "surface_slip" in cfg["geometry"]:
         from .cad_slip import BEFORE, REPORT
 
-        if cfg["geometry"]["type"] != "cad" or any(k in cfg for k in ("adapt", "meshopt", "repair")):
+        if ((cfg["geometry"]["type"] != "cad" and not direct.enabled(cfg["geometry"]))
+                or any(k in cfg for k in ("adapt", "meshopt"))):
             raise ValueError("invalid CAD slip workflow")
         required.update((BEFORE, REPORT))
     if "meshopt" in cfg:
@@ -407,7 +423,7 @@ def check(directory):
 
         metric_policy = metric_input_settings(settings)
         if metric_policy is not None:
-            from .adapt_guard import read_snapshot, FILES
+            from .adapt_guard import FILES, read_snapshot
             from .mmg_metric_input import verify_snapshot as verify_graded_snapshot
 
             source_state = read_snapshot(directory / FILES[0])
@@ -418,7 +434,7 @@ def check(directory):
 
             input_points = None
             if "quality_guard" in settings:
-                from .adapt_guard import read_snapshot, FILES
+                from .adapt_guard import FILES, read_snapshot
 
                 input_points = read_snapshot(directory / FILES[0])[0]
             verify_snapshot(directory / "adaptation_metric.vtu", settings, SCALES[cfg["units"]],
@@ -452,22 +468,32 @@ def check(directory):
     ):
         raise ValueError("boundary VTU is inconsistent with tetrahedra")
     tags = surface.cell_data["BoundaryID"][0]
-    if "surface_slip" in cfg["geometry"]:
-        from .cad_slip import verify
-
-        verify(directory, points, cells, regions, cfg["geometry"]["surface_slip"], physical_tags=tags)
+    layer = volume.cell_data.get("LayerID", [None])[0]
+    if direct.enabled(cfg["geometry"]):
+        expected = direct.audit(cfg["geometry"], SCALES[cfg["units"]], points, cells,
+                                regions, layer, a, tags)
+        if not _consistent(load_json(directory/"direct.json"), expected):
+            raise ValueError("inconsistent direct tube layer report")
+    elif layer is not None:
+        raise ValueError("unexpected LayerID on a non-direct mesh")
+    after_slip = points
     if "repair" in cfg:
         from .repair import verify
 
-        verify(directory, points, cells, regions, anatomy, tags, cfg["repair"])
+        after_slip = verify(directory, points, cells, regions, anatomy, tags, cfg["repair"], layer=layer)
+    if "surface_slip" in cfg["geometry"]:
+        from .cad_slip import verify
+
+        verify(directory, after_slip, cells, regions, cfg["geometry"]["surface_slip"],
+               physical_tags=tags, layer=layer)
     domains = split(points, cells, regions, a, tags)
-    if "boundary_layer" in cfg["geometry"]:
+    if "boundary_layer" in cfg["geometry"] and not direct.enabled(cfg["geometry"]):
         from .prisms import verify
 
         verify(directory, points, cells, regions, a, tags, cfg["geometry"], scale=SCALES[cfg["units"]])
     if lines is not None:
         lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
-    if cfg["geometry"]["type"] in ("labelled_tet","tet_mesh"):
+    if cfg["geometry"]["type"] in ("labelled_tet","tet_mesh") or layer is not None:
         from .topology import audit_domains
 
         if not audit_domains(domains)["strict_pass"]:

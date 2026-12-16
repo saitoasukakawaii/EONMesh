@@ -6,6 +6,13 @@
 
 ![EONMesh 0.2.0 在浏览器中对双破口夹层做纵向剖切](docs/workbench.png)
 
+## 直接生成非结构 Tet4
+
+安装 `python -m pip install ".[direct]"`，运行 `python -m eonmesh build examples/direct-fsi.json -o out/direct`。
+工作台在 Gmsh 和 SciPy 可用时默认打开「非结构四面体 · 分层 FSI」。选择 Delaunay 或 Frontal，直接对共用三角面的各个体域进行三维剖分。管道支持独立的流体径向层、固体层、选定端面优化与物理域内部优化。
+
+[用法与限制](docs/direct-fsi.md) · [分层管道](examples/direct-fsi.json) · [CAD 阵面推进](examples/direct-cad-fsi.json) · [CAD 流体侧近壁加密](examples/cad-near-wall-fsi.json)
+
 ## 可选 C++20 网格内核
 
 [CPP-01～20 构建、示例及适用范围](docs/native-core.md) · Tet4 质量与邻接、批量壁面投影、精确几何谓词、内部边拆分和收缩、2↔3 / 4↔4 翻转及撤销。安装原生扩展后可显式选择 `backend="native"`。默认 Python 路径和安装依赖保持不变。

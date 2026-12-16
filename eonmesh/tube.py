@@ -68,6 +68,10 @@ def generate(config: dict, scale: float) -> tuple[np.ndarray, np.ndarray, np.nda
     station. The radial fluid width grows geometrically from the wall towards
     the axis. Solid layers are equally spaced at each cross section.
     """
+    if "algorithm" in config:
+        from . import direct
+
+        return direct.generate(config, scale)[:4]
     keys(
         config,
         ("type", "stations", "sectors", "radial_layers", "axial_size"),

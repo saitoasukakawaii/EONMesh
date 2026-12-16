@@ -46,8 +46,10 @@ and triangle orientation guards using these snapshots; it does not reopen
 the OCC model or certify its trimmed-face classification from the original
 CAD file. The original geometry hash is recorded in the manifest.
 
-Do not combine this stage with MMG, PDE mesh optimization, or geometric
-repair in one recipe yet. This first version supports selected exterior
+Do not combine this stage with MMG or PDE mesh optimization. Fixed-topology
+`repair` may follow surface sliding. The verifier checks the surface result
+against the repair input snapshot and then checks the interior moves against
+the final coordinates. The CAD path supports selected exterior
 Tet4 faces only, not sliding material interfaces, edges, high-order
 geometry, global self-intersection certification, or constrained PETSc
 assembly. A projection that cannot be certified may leave a node fixed.

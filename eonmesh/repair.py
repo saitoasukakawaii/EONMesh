@@ -13,7 +13,8 @@ REPORT = "repair.json"
 
 
 def settings(config):
-    keys(config, (), ("target", "passes", "max_moves", "min_relative_volume", "angle_target_deg"))
+    keys(config, (), ("target", "passes", "max_moves", "min_relative_volume", "angle_target_deg",
+                      "regions", "boundaries", "rings"))
     target = number(config.get("target", .45), "repair target")
     floor = number(config.get("min_relative_volume", .01), "repair relative volume floor")
     passes, moves = config.get("passes", 3), config.get("max_moves", 2000)
@@ -22,6 +23,20 @@ def settings(config):
     if type(moves) is not int or not 1 <= moves <= 100000:
         raise ValueError("repair max_moves must be in [1,100000]")
     out = dict(target=target, passes=passes, max_moves=moves, min_relative_volume=floor)
+    for key in ("regions", "boundaries"):
+        if key in config:
+            ids = config[key]
+            if (not isinstance(ids, list) or not ids or any(type(i) is not int or i < 1 for i in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError(f"repair.{key} requires distinct positive integer IDs")
+            out[key] = sorted(ids)
+    if "rings" in config and "boundaries" not in config:
+        raise ValueError("repair.rings requires boundaries")
+    if "boundaries" in config:
+        rings = config.get("rings", 1)
+        if type(rings) is not int or not 1 <= rings <= 128:
+            raise ValueError("repair.rings must be an integer in [1,128]")
+        out["rings"] = rings
     if "angle_target_deg" in config:
         angle = number(config["angle_target_deg"], "repair angle target")
         if not 0 < angle <= 70:
@@ -48,10 +63,86 @@ def _dominates(new, old, tolerance=1e-12):
     return bool(np.all(delta >= -tolerance * np.arange(1, len(delta) + 1)))
 
 
-def verify_geometry(old, new, cells, regions, anatomy, config):
+def _fixed(points, cells, regions, anatomy, analysis, tags, p):
+    """Intersect the material selection with physical-patch vertex neighborhoods."""
+    fixed = _locked(points, cells, regions, anatomy)
+    if "regions" not in p and "boundaries" not in p:
+        return fixed
+    selected = set(p.get("regions", np.unique(regions)))
+    if not selected.issubset(regions):
+        raise ValueError("repair.regions contains an unknown volume ID")
+    allowed = np.zeros(len(points), dtype=bool)
+    if "boundaries" not in p:
+        allowed[cells[np.isin(regions, list(selected))]] = True
+    else:
+        if tags is None or np.shape(tags) != (len(analysis.faces),):
+            raise ValueError("repair.boundaries requires physical tags for the source faces")
+        seeds = {}
+        for tag in p["boundaries"]:
+            # The shared face occurs once in the global array, owned by fluid
+            # (3). Its opposite orientation in the solid MSH carries tag 13.
+            if tag == 13:
+                mask = analysis.neighbors >= 0
+                owners = analysis.neighbors
+            else:
+                mask = np.asarray(tags) == tag
+                owners = analysis.owners
+            if not mask.any():
+                raise ValueError(f"unknown repair boundary {tag}")
+            for region in np.unique(regions[owners[mask]]):
+                if region not in selected:
+                    raise ValueError(f"boundary {tag} outside selected repair regions")
+                seed = seeds.setdefault(region, np.zeros(len(points),dtype=bool))
+                seed[analysis.faces[mask & (regions[owners] == region)]] = True
+        for region, seed in seeds.items():
+            part = cells[regions == region]
+            for _ in range(p["rings"]):
+                adjacent = part[seed[part].any(axis=1)]
+                seed[adjacent] = True
+            allowed |= seed
+    allowed[fixed] = False
+    return np.flatnonzero(~allowed)
+
+
+def _quality_target(vertex, opposite, ratios):
+    """Try to improve all sums of the k worst qualities in a selected star.
+
+    The log-volume gradient is the opposite-face normal divided by signed
+    height. Scale by the shortest incident edge before backtracking.
+    """
+    a,b,c = (opposite-vertex).transpose(1,0,2)
+    normal = np.cross(b-a, c-a)
+    height = -np.einsum("ij,ij->i", a, normal)
+    edges = np.stack((a,b,c,b-a,c-b,a-c))
+    lengths2 = np.einsum("ijk,ijk->ij", edges, edges)
+    grad = (2/3)*normal/height[:,None] + 2*(a+b+c)/lengths2.sum(axis=0)[:,None]
+    # Each prefix gradient is a linearized version of a _dominates check.
+    # Seek a common ascent direction by taking the shortest segment step
+    # toward the least aligned unit gradient. The exact trial checks below
+    # still handle ties, changes in sorted order and finite step sizes.
+    order = np.argsort(ratios, kind="stable")
+    prefix = np.cumsum((ratios[:, None]*grad)[order], axis=0)
+    lengths = np.linalg.norm(prefix, axis=1)
+    if not np.all(lengths > 0):
+        return vertex
+    unit = prefix / lengths[:, None]
+    direction = unit[0]
+    for _ in range(16):
+        worst = unit[np.argmin(unit @ direction)]
+        delta = worst-direction
+        if worst @ direction > 0 or delta @ delta == 0:
+            break
+        direction = direction - (direction @ delta)/(delta @ delta)*delta
+    norm = np.linalg.norm(direction)
+    if norm == 0 or not np.isfinite(norm):
+        return vertex
+    return vertex + .04*np.sqrt(lengths2[:3].min())*(direction/norm)
+
+
+def verify_geometry(old, new, cells, regions, anatomy, config, *, tags=None):
     p = settings(config)
     a, b = analyze(old, cells, regions), analyze(new, cells, regions)
-    fixed = _locked(old, cells, regions, anatomy)
+    fixed = _fixed(old, cells, regions, anatomy, a, tags, p)
     if not np.array_equal(old[fixed], new[fixed]):
         raise ValueError("repair moved a locked exterior/material vertex")
     if np.any(b.volumes < p["min_relative_volume"] * a.volumes):
@@ -75,21 +166,21 @@ def verify_geometry(old, new, cells, regions, anatomy, config):
     return a, b, fixed
 
 
-def relocate(points, cells, regions, anatomy, config, *, backend="python"):
+def relocate(points, cells, regions, anatomy, config, *, backend="python", tags=None):
     p = settings(config)
     base = np.asarray(points, dtype=float)
     cells = np.asarray(cells)
     points = base.copy()
+    initial = analyze(base, cells, regions)
+    fixed = _fixed(base, cells, np.asarray(regions), anatomy, initial, tags, p)
     if backend == "native":
         from .native import core
-        fixed = _locked(base, cells, regions, anatomy)
         candidate, visited, accepted, passes = core().optimize(
             base, cells, np.asarray(regions), fixed, p["target"], p["passes"],
             p["max_moves"], p["min_relative_volume"], p.get("angle_target_deg", 0.))
-        return _verified(base, candidate, cells, regions, anatomy, p, visited, accepted, passes)
+        return _verified(base, candidate, cells, regions, anatomy, p, visited, accepted, passes, tags)
     if backend != "python":
         raise ValueError("unknown repair backend")
-    initial = analyze(base, cells, regions)
     volumes, ratios = initial.volumes.copy(), initial.mean_ratio.copy()
     angle_target = p.get("angle_target_deg")
     if angle_target is not None:
@@ -97,7 +188,6 @@ def relocate(points, cells, regions, anatomy, config, *, backend="python"):
         angles = angle_margin(base, cells)
     else:
         angles = None
-    fixed = _locked(base, cells, regions, anatomy)
     free = np.ones(len(points), dtype=bool)
     free[fixed] = False
     # One CSR-like vertex-to-cell incidence; no repeated full mesh scans.
@@ -143,6 +233,8 @@ def relocate(points, cells, regions, anatomy, config, *, backend="python"):
             face_centers = xyz[other].mean(axis=1)
             weights = 1 / np.maximum(ratios[star], 1e-6) ** 2
             targets = (neighbors.mean(axis=0), np.average(face_centers, axis=0, weights=weights))
+            if "regions" in p or "boundaries" in p:
+                targets += (_quality_target(old, xyz[other], ratios[star]),)
             baseline = np.sort(ratios[star])
             angular = None if angles is None else np.sort(angles[star])
             def score_for(q, m):
@@ -186,11 +278,11 @@ def relocate(points, cells, regions, anatomy, config, *, backend="python"):
                 changed += 1
         if not changed:
             break
-    return _verified(base, points, cells, regions, anatomy, p, visited, accepted, passes)
+    return _verified(base, points, cells, regions, anatomy, p, visited, accepted, passes, tags)
 
 
-def _verified(base, points, cells, regions, anatomy, p, visited, accepted, passes):
-    a, b, fixed = verify_geometry(base, points, cells, regions, anatomy, p)
+def _verified(base, points, cells, regions, anatomy, p, visited, accepted, passes, tags):
+    a, b, fixed = verify_geometry(base, points, cells, regions, anatomy, p, tags=tags)
     return points, b, {"format": 1, "settings": p, "attempted_moves": visited,
                        "accepted_moves": accepted, "passes_executed": passes,
                        "locked_nodes": len(fixed),
@@ -198,17 +290,24 @@ def _verified(base, points, cells, regions, anatomy, p, visited, accepted, passe
                        "before": a.report, "after": b.report}
 
 
-def write(directory, points, cells, regions, anatomy, tags, a, config):
+def _partitions(anatomy, layer):
+    # Direct tube layer IDs include zero and negative values. Map them to
+    # positive subregion labels so the same interface locks apply to every cut.
+    return anatomy if layer is None else layer - layer.min() + 1
+
+
+def write(directory, points, cells, regions, anatomy, tags, a, config, *, layer=None):
     from .adapt_guard import snapshot
     from .bundle import _write_json
 
     snapshot(directory / BEFORE, (points, cells, regions, a, tags), anatomy=anatomy)
-    candidate, result, receipt = relocate(points, cells, regions, anatomy, config)
+    candidate, result, receipt = relocate(points, cells, regions, _partitions(anatomy, layer),
+                                           config, tags=tags)
     _write_json(directory / REPORT, receipt)
     return candidate, result
 
 
-def verify(directory, points, cells, regions, anatomy, tags, config):
+def verify(directory, points, cells, regions, anatomy, tags, config, *, layer=None):
     from .adapt_guard import read_snapshot
     from .bundle import _consistent, _read
     from .config import load_json
@@ -222,7 +321,8 @@ def verify(directory, points, cells, regions, anatomy, tags, config):
     if ((anatomy is None) != (recorded_anatomy is None) or
             (anatomy is not None and not np.array_equal(recorded_anatomy[1], anatomy))):
         raise ValueError("repair changed anatomy labels")
-    a, b, fixed = verify_geometry(old, points, cells, regions, anatomy, config)
+    a, b, fixed = verify_geometry(old, points, cells, regions, _partitions(anatomy, layer),
+                                  config, tags=tags)
     receipt = load_json(directory / REPORT)
     p = settings(config)
     moved = int(np.count_nonzero(np.any(points != old, axis=1)))
@@ -235,3 +335,4 @@ def verify(directory, points, cells, regions, anatomy, tags, config):
             or not _consistent(receipt["before"], a.report)
             or not _consistent(receipt["after"], b.report)):
         raise ValueError("repair receipt disagrees with independently reconstructed mesh")
+    return old

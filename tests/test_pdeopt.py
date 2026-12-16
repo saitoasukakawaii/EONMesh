@@ -87,7 +87,8 @@ class PDEOptTests(unittest.TestCase):
             report = build(self.recipe, self.out)
         self.assertEqual(invoke.call_count, 2)
         for call in invoke.call_args_list:
-            self.assertEqual(call.args[0][:4], ["/fake/mpiexec", "-n", "2", "/fake/eonsim-meshopt"])
+            self.assertEqual(call.args[0][:4], [str(Path("/fake/mpiexec")), "-n", "2",
+                                                str(Path("/fake/eonsim-meshopt"))])
         self.assertEqual(check(self.out), report)
         audit = load_json(self.out / "meshopt.json")
         self.assertEqual(audit["settings"]["ranks"], 2)

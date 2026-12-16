@@ -64,6 +64,13 @@ class ViewerTests(unittest.TestCase):
         ).run()
         self.assertFalse(list(app.exception) + list(app.error))
         self.assertEqual(len(app.get("plotly_chart")), 1)
+        if find_spec("gmsh") and find_spec("scipy"):
+            self.assertEqual(app.sidebar.selectbox[0].value, "非结构四面体 · 分层 FSI")
+            self.assertIn("流体核心与分层", app.main.selectbox[0].options)
+            self.assertGreater(int(app.metric[1].value.replace(",", "")), 0)
+            app.sidebar.selectbox[0].select("变径管 · FSI").run()
+            app.sidebar.button[1].click().run()
+            self.assertFalse(list(app.exception) + list(app.error))
         self.assertEqual(app.metric[1].value, "49,920")
         app.sidebar.selectbox[0].select("直管 · CFD").run()
         self.assertFalse(app.metric)
