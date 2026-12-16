@@ -60,7 +60,15 @@ def generate(points, faces, tags, config, *, scale=1.):
     else:
         distances = np.full(len(nodes), thickness)
     planes, edge_tags = port_geometry(points, faces, tags, nodes)
-    direction = _directions(points, wall, nodes, planes, smoothing)
+    native = config.get("kernel") == "native"
+    if native:
+        from _eonmesh import split_layer, wall_normals
+
+        rims = np.concatenate([rim for rim, _ in planes])
+        constraints = np.vstack([np.tile(normal, (len(rim), 1)) for rim, normal in planes])
+        direction = wall_normals(points, wall, nodes, rims, constraints, smoothing)
+    else:
+        direction = _directions(points, wall, nodes, planes, smoothing)
     feedback = None
     policy = config["boundary_layer"]
     if "feedback_guard" in policy:
@@ -117,9 +125,10 @@ def generate(points, faces, tags, config, *, scale=1.):
             raise ValueError("distinct ports share boundary edge")
     boundary = {tuple(sorted(row)): int(tag) for row, tag in
                 zip(a.faces[labels != WALL], labels[labels != WALL])}
-    base = np.sort(wall, axis=1)
-    i, j, k = wall.T
-    reverse = (i > j) ^ (j > k) ^ (i > k)
+    if not native:
+        base = np.sort(wall, axis=1)
+        i, j, k = wall.T
+        reverse = (i > j) ^ (j > k) ^ (i > k)
     positions, blocks, wedges, split_ids, shells = [xyz], [tets], [], [], []
     lower = np.arange(len(xyz))
     first_cell = len(tets)
@@ -129,14 +138,17 @@ def generate(points, faces, tags, config, *, scale=1.):
         positions.append(new)
         upper = np.full(len(xyz), -1, dtype=int)
         upper[nodes_core] = len(xyz) + step * len(nodes_core) + np.arange(len(nodes_core))
-        aa, bb, cc = lower[base].T
-        u, v, w = upper[base].T
-        if min(u.min(), v.min(), w.min()) < 0:
-            raise ValueError("missing upper layer node")
-        prism = np.column_stack((aa, bb, cc, u, v, w))
-        cells = np.column_stack((aa, bb, cc, w, aa, v, bb, w, aa, u, v, w)).reshape(-1, 3, 4)
-        prism[reverse] = prism[reverse][:, [1, 0, 2, 4, 3, 5]]
-        cells[reverse] = cells[reverse][:, :, [1, 0, 2, 3]]
+        if native:
+            prism, cells = split_layer(wall, lower, upper)
+        else:
+            aa, bb, cc = lower[base].T
+            u, v, w = upper[base].T
+            if min(u.min(), v.min(), w.min()) < 0:
+                raise ValueError("missing upper layer node")
+            prism = np.column_stack((aa, bb, cc, u, v, w))
+            cells = np.column_stack((aa, bb, cc, w, aa, v, bb, w, aa, u, v, w)).reshape(-1, 3, 4)
+            prism[reverse] = prism[reverse][:, [1, 0, 2, 4, 3, 5]]
+            cells[reverse] = cells[reverse][:, :, [1, 0, 2, 3]]
         wedges.append(prism)
         split_ids.append(np.arange(first_cell, first_cell + 3 * len(prism)).reshape(-1, 3))
         first_cell += 3 * len(prism)

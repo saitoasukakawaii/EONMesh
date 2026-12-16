@@ -21,6 +21,8 @@
 
 [CPP-36～45 并行与 SDK](docs/native-parallel.md) · 原生扩展 0.3.0 新增 OpenMP、MPI 跨分区细化和负载迁移，以及 EONSim、EONMedImage 和 EONStudio 接口。
 
+[CPP-46～60 分布式编辑与几何构建](docs/native-construction.md) · Native 0.4.0 增加跨区收缩、翻转、平滑、图划分、CAD 与曲面处理、流体边界层及 EONStudio 网格检查。
+
 ## 从本地工作台开始
 
 在 Linux 或 WSL 的仓库根目录安装。完整环境已在 Linux x86-64、Python 3.12 上验证。Gmsh 可能需要先安装系统库 `libglu1-mesa`。

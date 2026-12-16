@@ -1,7 +1,11 @@
 #include "eonmesh/distributed.hpp"
+#include "eonmesh/adapt.hpp"
+#include "eonmesh/editor.hpp"
 #include "eonmesh/geometry.hpp"
+#include "eonmesh/transfer.hpp"
 #include <bit>
 #include <climits>
+#include <deque>
 #include <numeric>
 #include <set>
 #include <type_traits>
@@ -405,5 +409,293 @@ Balance rebalance(MPI_Comm comm, const Shard &local) {
               after.exterior == before.exterior,
           "migration changed topology");
   return {std::move(candidate), peak, trial, w.reduce(moved)};
+}
+
+namespace {
+struct Located {
+  Cell cell;
+  int rank;
+};
+bool has(Tet t, Id v) { return std::find(t.begin(), t.end(), v) != t.end(); }
+
+// Copy an entire endpoint star for collapse, including unchanged neighbours
+// needed by the link test. Flips require only the incident cells.
+bool selected(const Cell &c, Request q) {
+  auto [u, v, a, b] = q.nodes;
+  bool left = has(c.nodes, u), right = has(c.nodes, v);
+  switch (q.op) {
+  case Operation::collapse:
+    return left || right;
+  case Operation::smooth:
+    return left;
+  case Operation::flip23:
+    return left && right && has(c.nodes, a);
+  default:
+    return left && right;
+  }
+}
+
+Edge patch(std::vector<Located> &input, Request q, Id high,
+           World::Queue<Cell> &result) {
+  std::sort(input.begin(), input.end(),
+            [](auto &a, auto &b) { return a.cell.id < b.cell.id; });
+  Mesh m;
+  std::map<Id, Id> index;
+  std::vector<Id> global;
+  std::map<Face, Id> tags;
+  auto &first = input.front().cell;
+  for (auto &l : input) {
+    auto &c = l.cell;
+    require(c.region == first.region && c.anatomy == first.anatomy,
+            "protected material or anatomy boundary");
+    Tet t{};
+    for (int j = 0; j < 4; j++) {
+      auto [it, inserted] = index.emplace(c.nodes[j], global.size());
+      if (inserted) {
+        global.push_back(c.nodes[j]);
+        m.points.push_back(c.xyz[j]);
+      }
+      t[j] = it->second;
+      if (c.tags[j])
+        tags.emplace(sorted(outward(c.nodes, j)), c.tags[j]);
+    }
+    m.cells.push_back(t);
+    m.regions.push_back(c.region);
+  }
+  auto at = [&](int j) {
+    auto i = index.find(q.nodes[j]);
+    require(i != index.end(), "missing requested node");
+    return i->second;
+  };
+  Snapshot snap;
+  Edge diagonal{-1, -1};
+  if (q.op == Operation::smooth) {
+    std::vector<Id> fixed;
+    for (Id j = 0; j < Id(global.size()); ++j)
+      if (j != at(0))
+        fixed.push_back(j);
+    auto move = optimize(m, fixed, 1., 1, 1, .05);
+    require(move.accepted == 1, "no improving interior move");
+    snap.mesh = std::move(m);
+    snap.mesh.points = std::move(move.points);
+    snap.point_ids.resize(global.size());
+    std::iota(snap.point_ids.begin(), snap.point_ids.end(), 0);
+  } else {
+    Editor editor(std::move(m));
+    switch (q.op) {
+    case Operation::collapse:
+      editor.collapse(at(0), at(1), q.floor);
+      break;
+    case Operation::flip23: {
+      editor.flip23({at(0), at(1), at(2)}, q.floor, q.improve);
+      int j = 0;
+      for (auto id : global)
+        if (id != q.nodes[0] && id != q.nodes[1] && id != q.nodes[2])
+          diagonal.at(j++) = id;
+      break;
+    }
+    case Operation::flip32:
+      editor.flip32(at(0), at(1), q.floor, q.improve);
+      break;
+    case Operation::flip44:
+      editor.flip44(at(0), at(1), at(2), at(3), q.floor);
+      diagonal = {q.nodes[2], q.nodes[3]};
+      break;
+    default:
+      throw std::invalid_argument("unknown edit");
+    }
+    snap = editor.snapshot();
+  }
+  auto &next = snap.mesh;
+  auto audit = analyze(next);
+  std::vector<Located> old;
+  for (auto &l : input)
+    if (q.op != Operation::collapse || has(l.cell.nodes, q.nodes[1]))
+      old.push_back(l);
+  std::vector<Cell> changed;
+  std::vector<Id> i, j;
+  Field overlap, av, bv, field;
+  for (auto &l : old) {
+    av.push_back(metrics(l.cell).volume);
+    field.push_back(l.cell.average);
+  }
+  for (size_t k = 0; k < next.cells.size(); ++k) {
+    if (q.op == Operation::collapse &&
+        size_t(snap.cell_ids[k]) < input.size()) {
+      auto &l = input[snap.cell_ids[k]];
+      result[l.rank].push_back(l.cell);
+      continue;
+    }
+    size_t pos = changed.size();
+    auto c = old[pos % old.size()].cell;
+    if (q.op != Operation::smooth) {
+      require(high < INT64_MAX, "cell ID overflow");
+      c.id = ++high;
+      c.parent = -1; // many-to-many transfer
+    }
+    for (int h = 0; h < 4; h++) {
+      Id v = next.cells[k][h];
+      c.nodes[h] = global[snap.point_ids[v]];
+      c.xyz[h] = next.points[v];
+    }
+    for (int h = 0; h < 4; h++) {
+      auto key = sorted(outward(c.nodes, h));
+      c.tags[h] = tags.contains(key) ? tags.at(key) : 0;
+    }
+    require(audit.ratios[k] >= q.floor, "quality floor");
+    bv.push_back(audit.volumes[k]);
+    for (size_t s = 0; s < old.size(); ++s) {
+      double volume = intersection_volume(old[s].cell.xyz, c.xyz);
+      if (volume > 0) {
+        i.push_back(s);
+        j.push_back(pos);
+        overlap.push_back(volume);
+      }
+    }
+    changed.push_back(c);
+  }
+  auto values =
+      remap(i, j, overlap, av, bv, std::vector<Id>(av.size(), first.region),
+            std::vector<Id>(bv.size(), first.region), field, 1, 1e-9);
+  for (size_t k = 0; k < changed.size(); ++k) {
+    changed[k].average = values[k];
+    result[old[k % old.size()].rank].push_back(changed[k]);
+  }
+  return diagonal;
+}
+} // namespace
+
+Shard edit(MPI_Comm comm, const Shard &local, Request q) {
+  World w(comm);
+  auto before = topology(comm, local);
+  MPI_Bcast(&q, sizeof(q), MPI_BYTE, 0, comm);
+  require(q.floor >= 0 && q.floor <= 1, "invalid quality floor");
+  World::Queue<Located> requests(w.size);
+  Shard out;
+  Id high = -1;
+  for (auto &c : local) {
+    high = std::max(high, c.id);
+    if (selected(c, q))
+      requests[0].push_back({c, w.rank});
+    else
+      out.push_back(c);
+  }
+  high = w.reduce(high, MPI_MAX);
+  Id count = w.reduce(requests[0].size());
+  require(count > 0 && count <= 256, "empty or oversized cavity");
+  auto input = w.route(requests);
+  World::Queue<Cell> result(w.size);
+  Edge diagonal{-1, -1};
+  bool ok = true;
+  if (!w.rank)
+    try {
+      diagonal = patch(input, q, high, result);
+    } catch (const std::exception &) {
+      ok = false;
+    }
+  w.check(ok, "cavity rejected by topology, quality or transfer");
+  MPI_Bcast(diagonal.data(), 2, MPI_INT64_T, 0, comm);
+  if (diagonal[0] >= 0)
+    for (auto &c : local)
+      ok &= !(has(c.nodes, diagonal[0]) && has(c.nodes, diagonal[1]));
+  w.check(ok, "replacement diagonal already exists");
+  for (auto &c : w.route(result))
+    out.push_back(c);
+  auto after = topology(comm, out);
+  require(before.exterior == after.exterior &&
+              before.interfaces == after.interfaces &&
+              after.nodes == before.nodes - (q.op == Operation::collapse),
+          "protected topology changed");
+  return out;
+}
+
+Partition partition(MPI_Comm comm, const Shard &local, double imbalance) {
+  World w(comm);
+  MPI_Bcast(&imbalance, 1, MPI_DOUBLE, 0, comm);
+  auto topo = topology(comm, local);
+  require(topo.cells <= 1000000 && imbalance >= 1. && std::isfinite(imbalance),
+          "invalid graph size or tolerance");
+  struct Record {
+    Id id;
+    Tet adjacent;
+    double cost;
+    int rank;
+  };
+  World::Queue<Record> graph(w.size);
+  Id cut = 0;
+  double cost = 0;
+  for (size_t i = 0; i < local.size(); ++i) {
+    Record r{local[i].id, {}, local[i].cost, w.rank};
+    cost += r.cost;
+    for (int j = 0; j < 4; j++) {
+      auto &f = topo.faces[i][j];
+      r.adjacent[j] = f.cell;
+      if (f.rank >= 0 && f.rank != w.rank && r.id < f.cell)
+        ++cut;
+    }
+    graph[0].push_back(r);
+  }
+  cut = w.reduce(cut);
+  double peak = w.peak(cost), total;
+  MPI_Allreduce(&cost, &total, 1, MPI_DOUBLE, MPI_SUM, comm);
+  require(std::isfinite(total), "weight overflow");
+  auto rows = w.route(graph);
+  struct Move {
+    Id id;
+    int rank;
+  };
+  World::Queue<Move> moves(w.size);
+  if (!w.rank) {
+    // A deterministic BFS order on the face dual, then weighted quantiles.
+    std::map<Id, size_t> unvisited;
+    for (size_t i = 0; i < rows.size(); ++i)
+      unvisited.emplace(rows[i].id, i);
+    std::deque<size_t> queue;
+    double prefix = 0;
+    while (!unvisited.empty() || !queue.empty()) {
+      if (queue.empty()) {
+        queue.push_back(unvisited.begin()->second);
+        unvisited.erase(unvisited.begin());
+      }
+      auto &r = rows[queue.front()];
+      queue.pop_front();
+      int dest =
+          std::min(w.size - 1, int((prefix + .5 * r.cost) / total * w.size));
+      prefix += r.cost;
+      moves[r.rank].push_back({r.id, dest});
+      for (auto id : sorted(r.adjacent)) {
+        auto it = unvisited.find(id);
+        if (it == unvisited.end())
+          continue;
+        queue.push_back(it->second);
+        unvisited.erase(it);
+      }
+    }
+  }
+  std::map<Id, int> owner;
+  for (auto m : w.route(moves))
+    owner.emplace(m.id, m.rank);
+  World::Queue<Cell> send(w.size);
+  Id migrated = 0;
+  for (auto &c : local) {
+    int rank = owner.at(c.id);
+    migrated += rank != w.rank;
+    send[rank].push_back(c);
+  }
+  auto candidate = w.route(send);
+  double trial = 0;
+  for (auto &c : candidate)
+    trial += c.cost;
+  trial = w.peak(trial);
+  auto after = topology(comm, candidate);
+  Id next = 0;
+  for (size_t i = 0; i < candidate.size(); ++i)
+    for (auto &f : after.faces[i])
+      next += f.rank >= 0 && f.rank != w.rank && candidate[i].id < f.cell;
+  next = w.reduce(next);
+  if (trial > imbalance * (total / w.size) || next > cut ||
+      (next == cut && trial >= peak))
+    return {{local, peak, peak, 0}, cut, cut};
+  return {{std::move(candidate), peak, trial, w.reduce(migrated)}, cut, next};
 }
 } // namespace eonmesh::distributed

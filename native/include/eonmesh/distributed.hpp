@@ -48,4 +48,21 @@ Adapted refine(MPI_Comm, const Shard &, std::vector<Edge> edges,
 // Weighted contiguous prefix redistribution. Keep the original partition
 // unless the maximum estimated work strictly decreases.
 Balance rebalance(MPI_Comm, const Shard &);
+
+// Collective, one bounded cavity per request. Rank zero supplies controls.
+// collapse keeps nodes[0]. flip44 replaces the first edge by the second.
+enum class Operation { collapse, flip23, flip32, flip44, smooth };
+struct Request {
+  Operation op;
+  Tet nodes;
+  double floor = .01;
+  bool improve = true;
+};
+Shard edit(MPI_Comm, const Shard &, Request);
+struct Partition {
+  Balance balance;
+  Id cut_before, cut_after;
+};
+// Bounded dual graph partitioner. Only graph records visit rank zero.
+Partition partition(MPI_Comm, const Shard &, double imbalance = 1.10);
 } // namespace eonmesh::distributed

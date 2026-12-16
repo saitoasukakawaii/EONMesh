@@ -198,7 +198,7 @@ def _validate_fill(expected, expected_volume, xyz, cells, exterior, markers):
 
 def generate(config, scale, path):
     backend = config.get("backend", "tetgen")
-    common = ("ports", "face_data", "face_map", "wall", "backend", "boundary_layer", "surface_size")
+    common = ("kernel", "ports", "face_data", "face_map", "wall", "backend", "boundary_layer", "surface_size")
     if backend == "tetgen":
         keys(config, ("type", "path", "max_volume"), (*common, "min_ratio"))
     elif backend == "netgen":
@@ -231,7 +231,8 @@ def generate(config, scale, path):
             raise ValueError("wall.smoothing_iterations must be an integer in [0, 100]")
 
     points, faces, tags = prepare(
-        path, config.get("ports", []), config.get("face_data"), config.get("face_map")
+        path, config.get("ports", []), config.get("face_data"), config.get("face_map"),
+        kernel=config.get("kernel", "python"),
     )
     check_intersections(points, faces, context="input lumen")
     original = (points,faces,tags)
