@@ -32,6 +32,95 @@ template <class F> void reject(F fn) {
   }
   throw std::runtime_error("invalid collective accepted");
 }
+Shard distribute(const Mesh &m, int rank, int size) {
+  auto a = analyze(m, true);
+  Shard local;
+  for (size_t i = 0; i < m.cells.size(); ++i)
+    if (int(i % size) == rank) {
+      Cell c{};
+      c.id = 50 + i;
+      c.region = m.regions[i];
+      c.nodes = m.cells[i];
+      c.anatomy = 3;
+      c.average = double(i) - 1.5;
+      for (int j = 0; j < 4; ++j) {
+        c.xyz[j] = m.points[c.nodes[j]];
+        if (a.adjacent[i][j] < 0)
+          c.tags[j] = 100 + 4 * i + j;
+      }
+      local.push_back(c);
+    }
+  return local;
+}
+
+void edits(int rank, int size) {
+  auto comm = MPI_COMM_WORLD;
+  auto audit = [&](const Shard &a) {
+    double s = 0, sum;
+    for (auto &c : a) {
+      auto &x = c.xyz;
+      require(c.anatomy == 3, "anatomy lost");
+      s += c.average * dot(x[1] - x[0], cross(x[2] - x[0], x[3] - x[0])) / 6.;
+    }
+    MPI_Allreduce(&s, &sum, 1, MPI_DOUBLE, MPI_SUM, comm);
+    return sum;
+  };
+  Mesh m{{{0, 0, 0},
+          {1, 0, 0},
+          {.5, .866, 0},
+          {.24046318, .19629248, .40305419},
+          {.66428016, .270842, -.05577399}},
+         {{0, 1, 2, 3}, {0, 2, 1, 4}},
+         {10, 10}};
+  auto a = distribute(m, rank, size);
+  auto b = edit(comm, a, {Operation::flip23, {0, 1, 2}});
+  require(topology(comm, b).cells == 3 && std::abs(audit(a) - audit(b)) < 1e-11,
+          "flip23");
+  reject([&] { edit(comm, b, {Operation::flip32, {3, 4}}); });
+  auto c = edit(comm, b, {Operation::flip32, {3, 4}, .01, false});
+  require(topology(comm, c).cells == 2 && std::abs(audit(a) - audit(c)) < 1e-11,
+          "flip32");
+  m.regions[0] = 20;
+  reject([&] {
+    edit(comm, distribute(m, rank, size), {Operation::flip23, {0, 1, 2}});
+  });
+  Mesh oct{{p.begin(), p.end()},
+           {{0, 1, 2, 3}, {0, 1, 3, 4}, {0, 1, 4, 5}, {0, 1, 5, 2}},
+           {10, 10, 10, 10}};
+  a = distribute(oct, rank, size);
+  b = edit(comm, a, {Operation::flip44, {0, 1, 2, 4}});
+  require(std::abs(audit(a) - audit(b)) < 1e-11, "flip44");
+  Mesh fine{{{0, 0, 0},
+             {1, 0, 0},
+             {.5, std::sqrt(3.) / 2, 0},
+             {.5, std::sqrt(3.) / 6, std::sqrt(2. / 3)}},
+            {{4, 1, 2, 3},
+             {5, 4, 2, 3},
+             {0, 5, 2, 3},
+             {5, 1, 4, 3},
+             {0, 1, 5, 3},
+             {5, 1, 2, 4},
+             {0, 1, 2, 5}},
+            std::vector<Id>(7, 10)};
+  Vec center{};
+  for (auto x : fine.points)
+    center = center + x * .25;
+  fine.points.push_back(center);
+  fine.points.push_back(center * .98);
+  a = distribute(fine, rank, size);
+  reject([&] { edit(comm, a, {Operation::collapse, {4, 0}}); });
+  b = edit(comm, a, {Operation::collapse, {4, 5}});
+  require(topology(comm, b).cells == 4 && std::abs(audit(a) - audit(b)) < 1e-11,
+          "collapse");
+  for (auto &cell : b)
+    for (int j = 0; j < 4; j++)
+      if (cell.nodes[j] == 4)
+        cell.xyz[j] = center * .45;
+  c = edit(comm, b, {Operation::smooth, {4}});
+  require(std::abs(audit(b) - audit(c)) < 1e-11, "smooth");
+  reject([&] { edit(comm, b, {Operation::smooth, {0}}); });
+}
+
 // Six Freudenthal tetrahedra per cube. Every body diagonal is an independent
 // interior edge, including cubes touching the outer wall. Use sparse 64-bit
 // IDs.
@@ -84,6 +173,11 @@ void lattice(int rank, int size) {
         } while (std::next_permutation(steps.begin(), steps.end()));
       }
   auto comm = MPI_COMM_WORLD;
+  auto graph = partition(comm, data);
+  require(size == 1 || graph.cut_after < graph.cut_before, "dual cut");
+  if (!rank)
+    std::cout << "graph cut " << graph.cut_before << " -> " << graph.cut_after
+              << "\n";
   auto next = refine(comm, data, batch);
   auto out = rebalance(comm, next.local);
   auto mesh = topology(comm, out.local);
@@ -201,6 +295,7 @@ int main(int argc, char **argv) {
   MPI_Comm_size(MPI_COMM_WORLD, &size);
   try {
     run(rank, size);
+    edits(rank, size);
     lattice(rank, size);
   } catch (const std::exception &e) {
     std::cerr << rank << " " << e.what() << "\n";
