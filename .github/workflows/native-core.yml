@@ -8,6 +8,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
   linux:
     runs-on: ubuntu-24.04
@@ -21,10 +23,15 @@ jobs:
           python-version: '3.12'
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libgmp-dev libopenmpi-dev openmpi-bin
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEONMESH_MPI=ON -DEONMESH_OPENMP=ON
+          sudo apt-get install -y libgmp-dev libopenmpi-dev openmpi-bin libglu1-mesa
+          python -m pip install 'gmsh==4.15.2'
+          include=$(python -c 'import importlib.metadata as m; d=m.distribution("gmsh"); print(next(d.locate_file(f).resolve().parent for f in d.files if f.name=="gmsh.h"))')
+          gmsh=$(python -c 'import gmsh;print(gmsh.libpath)')
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEONMESH_MPI=ON -DEONMESH_OPENMP=ON -DEONMESH_GMSH=ON -DGMSH_INCLUDE_DIR="$include" -DGMSH_LIBRARY="$gmsh"
           cmake --build build --parallel 2
           ctest --test-dir build -V
+          set -o pipefail
+          mpiexec --oversubscribe -n 4 build/native/native_distributed --benchmark 44 | tee mpi-benchmark.log
           cmake --install build --prefix "$PWD/installed"
           mv installed dist
           cmake -S native/tests/consumer -B build/consumer -DCMAKE_PREFIX_PATH="$PWD/dist"
@@ -36,9 +43,10 @@ jobs:
           cmake --install build/sdk --prefix "$PWD/dist"
       - run: |
           python -m pip wheel ./native --no-deps -w dist
-          python -m pip install . dist/*.whl
+          cp mpi-benchmark.log dist/
+          python -m pip install '.[surface]' dist/*.whl
           python -c "import _eonmesh"
-          python -m unittest -v tests.test_native tests.test_cpp tests.test_labelled_tet tests.test_edge_contraction tests.test_surface_projection tests.test_cavity44
+          python -m unittest -v tests.test_native tests.test_construction_native tests.test_cpp tests.test_labelled_tet tests.test_edge_contraction tests.test_surface_projection tests.test_cavity44
           python -m tests.verify_cpp_fsi
           python -m tests.benchmark_native --grid 56 --tube 64 --splits 256
       - name: Verify installed packages away from the source directory
@@ -49,9 +57,10 @@ jobs:
           result = analyze([[0,0,0],[1,0,0],[0,1,0],[0,0,1]], [[0,1,2,3]], [10], backend="native")
           assert result.report["exterior_faces"] == 4
           PY
+      - run: python native/tests/package_manifest.py dist
       - uses: actions/upload-artifact@v4
         with:
-          name: eonmesh-native-0.3.0-ubuntu24-x64-cp312
+          name: eonmesh-native-0.4.0-ubuntu24-x64-cp312
           path: dist
           if-no-files-found: error
   windows-studio:
@@ -64,7 +73,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: saitoasukakawaii/EONStudio
-          ref: 63de07d679a202f9ec6dda9d286ff1fb66ba6a9a
+          ref: acce72cd76a65ca0d9af0cd2656e0a7446543f2e
           path: studio
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
@@ -82,10 +91,19 @@ jobs:
       - run: cmake --build studio/build --config Release
       - name: Compile the adapter in the pinned WPF project
         run: |
-          Copy-Item dist/dotnet/EonMesh.cs studio/windows/
-          dotnet build studio/windows/EONStudio.csproj -c Release -r win-x64
+          Copy-Item dist/dotnet/EonMesh.cs studio/windows/Mesh/
+          Copy-Item dist/bin/eonmesh_sdk.dll studio/build/Release/
+          dotnet publish studio/windows/EONStudio.csproj -c Release -r win-x64 --self-contained true -o desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Get-Content studio/tests/mesh-audit.msh).Replace('11 15 19 22','11 19 15 22') | Set-Content studio/tests/mesh-audit.msh.invalid
+          $mesh = (Resolve-Path studio/tests/mesh-audit.msh).Path
+          $app = Start-Process desktop/EONStudio.exe -ArgumentList "--smoke-mesh `"$mesh`"" -PassThru
+          if (!$app.WaitForExit(60000)) { $app.Kill(); throw 'Mesh timeout' }
+          if (Test-Path smoke-error.txt) { Get-Content smoke-error.txt }
+          if ($app.ExitCode -ne 0) { throw "Mesh smoke exit $($app.ExitCode)" }
+      - run: python native/tests/package_manifest.py dist
       - uses: actions/upload-artifact@v4
         with:
-          name: eonmesh-sdk-0.3.0-win-x64
+          name: eonmesh-sdk-0.4.0-win-x64
           path: dist
           if-no-files-found: error

@@ -1,6 +1,8 @@
 #include "eonmesh/distributed.hpp"
+#include <iomanip>
 #include <iostream>
 #include <set>
+#include <string>
 using namespace eonmesh;
 using namespace eonmesh::distributed;
 namespace {
@@ -124,12 +126,14 @@ void edits(int rank, int size) {
 // Six Freudenthal tetrahedra per cube. Every body diagonal is an independent
 // interior edge, including cubes touching the outer wall. Use sparse 64-bit
 // IDs.
-void lattice(int rank, int size) {
-  constexpr Id n = 8, stride = n + 1, base = Id(1) << 34;
-  auto id = [](Id i, Id j, Id k) {
+void lattice(int rank, int size, Id n = 8) {
+  require(n >= 2 && n <= 46 && n % 2 == 0,
+          "even lattice size required in [2,46]");
+  const Id stride = n + 1, base = Id(1) << 34;
+  auto id = [=](Id i, Id j, Id k) {
     return base + 3 * (i + stride * (j + stride * k));
   };
-  auto xyz = [](Id node) {
+  auto xyz = [=](Id node) {
     Id s = (node - base) / 3;
     return Vec{double(s % stride), double(s / stride % stride),
                double(s / stride / stride)};
@@ -173,14 +177,20 @@ void lattice(int rank, int size) {
         } while (std::next_permutation(steps.begin(), steps.end()));
       }
   auto comm = MPI_COMM_WORLD;
+  MPI_Barrier(comm);
+  double t0 = MPI_Wtime();
   auto graph = partition(comm, data);
+  double t1 = MPI_Wtime();
   require(size == 1 || graph.cut_after < graph.cut_before, "dual cut");
   if (!rank)
     std::cout << "graph cut " << graph.cut_before << " -> " << graph.cut_after
               << "\n";
-  auto next = refine(comm, data, batch);
+  auto next = refine(comm, graph.balance.local, batch);
+  double t2 = MPI_Wtime();
   auto out = rebalance(comm, next.local);
+  double t3 = MPI_Wtime();
   auto mesh = topology(comm, out.local);
+  double t4 = MPI_Wtime();
   require(mesh.cells == 12 * n * n * n &&
               mesh.nodes == stride * stride * stride + n * n * n &&
               mesh.interfaces == 2 * n * n && mesh.exterior == 12 * n * n,
@@ -191,7 +201,18 @@ void lattice(int rank, int size) {
     sum += dot(x[1] - x[0], cross(x[2] - x[0], x[3] - x[0])) * c.average / 6;
   }
   MPI_Allreduce(&sum, &integral, 1, MPI_DOUBLE, MPI_SUM, comm);
-  require(std::abs(integral - 2 * n * n * n) < 1e-9, "lattice integral");
+  require(std::abs(integral - 2 * n * n * n) < 1e-10 * n * n * n,
+          "lattice integral");
+  double times[] = {t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4 - t0}, maximum[5]{};
+  MPI_Reduce(times, maximum, 5, MPI_DOUBLE, MPI_MAX, 0, comm);
+  if (!rank)
+    std::cout << std::setprecision(13)
+              << "ranks,cells,cut_before,cut_after,partition_s,refine_s,"
+                 "rebalance_s,topology_s,total_s,integral\n"
+              << size << "," << mesh.cells << "," << graph.cut_before << ","
+              << graph.cut_after << "," << maximum[0] << "," << maximum[1]
+              << "," << maximum[2] << "," << maximum[3] << "," << maximum[4]
+              << "," << integral << "\n";
   if (!rank)
     std::cout << "lattice cells=" << mesh.cells << " integral=" << integral
               << "\n";
@@ -294,9 +315,14 @@ int main(int argc, char **argv) {
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
   try {
-    run(rank, size);
-    edits(rank, size);
-    lattice(rank, size);
+    if (argc == 3 && std::string(argv[1]) == "--benchmark")
+      lattice(rank, size, std::stoi(argv[2]));
+    else {
+      require(argc == 1, "usage: native_distributed [--benchmark N]");
+      run(rank, size);
+      edits(rank, size);
+      lattice(rank, size);
+    }
   } catch (const std::exception &e) {
     std::cerr << rank << " " << e.what() << "\n";
     MPI_Abort(MPI_COMM_WORLD, 1);

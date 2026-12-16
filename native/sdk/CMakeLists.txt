@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(EONMeshSDK VERSION 0.3.0 LANGUAGES C CXX)
+project(EONMeshSDK VERSION 0.4.0 LANGUAGES C CXX)
 include(CTest)
 add_library(eonmesh_sdk SHARED sdk.cpp ../src/core.cpp)
 target_include_directories(eonmesh_sdk PUBLIC ../include)

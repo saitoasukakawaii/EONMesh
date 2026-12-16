@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(Consumer LANGUAGES CXX)
-find_package(EONMesh 0.3 REQUIRED COMPONENTS core OPTIONAL_COMPONENTS mpi)
+find_package(EONMesh 0.4 REQUIRED COMPONENTS core OPTIONAL_COMPONENTS mpi)
 add_executable(consumer main.cpp)
 target_link_libraries(consumer PRIVATE EONMesh::core)
 if(EONMesh_mpi_FOUND)

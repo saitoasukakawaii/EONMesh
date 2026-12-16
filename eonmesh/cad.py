@@ -227,16 +227,19 @@ def _near_wall(model, config, regions, size):
     return restricted
 
 
-def _extract(mesh, regions, exterior, scale):
+def _extract(mesh, regions, exterior, scale, *, native=False):
     ids, coords, _ = mesh.getNodes(returnParametricCoord=False)
-    order = np.argsort(ids)
-    ids = ids[order]
-    points = coords.reshape(-1, 3)[order] * scale
+    if not native:
+        order = np.argsort(ids)
+        ids = ids[order]
+        points = coords.reshape(-1, 3)[order] * scale
 
     def elements(dim, entity):
         types, _, nodes = mesh.getElements(dim, entity)
         if list(types) != ([4] if dim == 3 else [2]) or not len(nodes[0]):
             raise ValueError(f"expected a nonempty linear simplex mesh on entity {(dim, entity)}")
+        if native:
+            return nodes[0].reshape(-1, dim + 1)
         # Gmsh IDs need not be dense or in the same order as the coordinates.
         indices = np.searchsorted(ids, nodes[0])
         if np.any(indices >= len(ids)) or not np.array_equal(ids[indices], nodes[0]):
@@ -248,6 +251,16 @@ def _extract(mesh, regions, exterior, scale):
         tets = elements(3, entity)
         cells.append(tets)
         labels.append(np.full(len(tets), region, dtype=np.int64))
+    if native:
+        from _eonmesh import cad_mesh
+
+        triangles, patches = [], []
+        for entity, tag in exterior.items():
+            group = elements(2, entity)
+            triangles.append(group)
+            patches.append(np.full(len(group), tag, dtype=np.int64))
+        return cad_mesh(ids, coords.reshape(-1, 3), np.vstack(cells), np.concatenate(labels),
+                        np.vstack(triangles), np.concatenate(patches), scale)
     boundary = {}
     for entity, tag in exterior.items():
         for tri in np.sort(elements(2, entity), axis=1).tolist():
@@ -261,7 +274,9 @@ def _extract(mesh, regions, exterior, scale):
 def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> tuple:
     """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
     keys(config, ("type", "path", "size", "volumes", "surfaces"),
-         ("refinement_balls", "surface_slip", "algorithm", "near_wall"))
+         ("refinement_balls", "surface_slip", "algorithm", "near_wall", "kernel"))
+    if config.get("kernel", "python") not in ("python", "native"):
+        raise ValueError("CAD kernel must be python or native")
     if "surface_slip" in config:
         from .cad_slip import settings
 
@@ -307,7 +322,7 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> t
             field.setNumbers(background, "FieldsList", fields)
             field.setAsBackgroundMesh(background)
         model.mesh.generate(3)
-        data = _extract(model.mesh, regions, exterior, scale)
+        data = _extract(model.mesh, regions, exterior, scale, native=config.get("kernel") == "native")
         if "surface_slip" in config:
             from .cad_slip import apply_cad
 

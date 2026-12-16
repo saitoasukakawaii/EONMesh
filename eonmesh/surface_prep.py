@@ -281,10 +281,22 @@ def inspect(path: Path) -> dict:
     }
 
 
-def prepare(path: Path, ports: list, face_data: str | None = None, face_map: dict | None = None):
+def prepare(path: Path, ports: list, face_data: str | None = None, face_map: dict | None = None,
+            *, kernel="python"):
     """Return welded points, closed outward triangles, and one marker per triangle."""
+    if kernel not in ("python", "native"):
+        raise ValueError("surface kernel must be python or native")
+    orient, triangulate = _orient, _cap
+    if kernel == "native":
+        from _eonmesh import cap as triangulate, orient_surface
+
+        def orient(faces, count):
+            oriented, rim = orient_surface(faces, count)
+            faces[:] = oriented
+            return rim
+
     points, triangles, markers = _read(path, face_data, face_map)
-    loops = _openings(points, _orient(triangles, len(points)))
+    loops = _openings(points, orient(triangles, len(points)))
     tags = _assign(ports, len(loops))
     if (set(tags.values()) - {WALL}).intersection(np.unique(markers)):
         raise ValueError("duplicate port tag already present in face_data")
@@ -292,13 +304,13 @@ def prepare(path: Path, ports: list, face_data: str | None = None, face_map: dic
     for info, loop, uv in loops:
         if not info["planar"]:
             raise ValueError(f"non-planar opening {info['id']}, trim the surface before capping")
-        cap = _cap(loop, uv)
+        cap = triangulate(loop, uv)
         caps.append(cap)
         codes.append(np.full(len(cap), tags[info["id"]], dtype=np.int64))
     if caps:
         triangles = np.vstack([triangles, *caps])
         markers = np.concatenate([markers, *codes])
-        if _orient(triangles, len(points)):
+        if orient(triangles, len(points)):
             raise ValueError("surface is not closed after capping")
 
     # Translate before accumulating signed volumes to avoid large origin offsets.

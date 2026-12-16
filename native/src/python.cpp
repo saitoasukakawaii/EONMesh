@@ -1,4 +1,5 @@
 #include "eonmesh/adapt.hpp"
+#include "eonmesh/construction.hpp"
 #include "eonmesh/core.hpp"
 #include "eonmesh/editor.hpp"
 #include "eonmesh/geometry.hpp"
@@ -47,6 +48,68 @@ auto array(const std::vector<std::array<T, N>> &v) {
   return a;
 }
 PYBIND11_MODULE(_eonmesh, m) {
+  m.def("cad_mesh", [](py::array ids, py::array p, py::array t, py::array r,
+                       py::array f, py::array tags, double scale) {
+    auto nodes = read<Id>(ids);
+    auto points = read<double, 3>(p);
+    auto cells = read<Id, 4>(t);
+    auto labels = read<Id>(r);
+    auto faces = read<Id, 3>(f);
+    auto patches = read<Id>(tags);
+    CadMesh out;
+    {
+      py::gil_scoped_release release;
+      out = cad_mesh(nodes, points, std::move(cells), std::move(labels), faces,
+                     patches, scale);
+    }
+    py::dict boundary;
+    for (auto [key, value] : out.patches)
+      boundary[py::make_tuple(key[0], key[1], key[2])] = value;
+    return py::make_tuple(array(out.mesh.points), array(out.mesh.cells),
+                          array(out.mesh.regions), boundary);
+  });
+  m.def("orient_surface", [](py::array f, size_t n) {
+    auto faces = read<Id, 3>(f);
+    std::map<Id, Id> rim;
+    {
+      py::gil_scoped_release release;
+      rim = orient_surface(faces, n);
+    }
+    return py::make_tuple(array(faces), rim);
+  });
+  m.def("cap", [](py::array nodes, py::array uv) {
+    auto loop = read<Id>(nodes);
+    auto p = read<double, 2>(uv);
+    std::vector<Face> out;
+    {
+      py::gil_scoped_release release;
+      out = triangulate(loop, p);
+    }
+    return array(out);
+  });
+  m.def("wall_normals", [](py::array p, py::array f, py::array ids,
+                           py::array rim, py::array normal, int smoothing) {
+    auto points = read<double, 3>(p);
+    auto faces = read<Id, 3>(f);
+    auto nodes = read<Id>(ids), constraints = read<Id>(rim);
+    auto planes = read<double, 3>(normal);
+    Points out;
+    {
+      py::gil_scoped_release release;
+      out = wall_normals(points, faces, nodes, constraints, planes, smoothing);
+    }
+    return array(out);
+  });
+  m.def("split_layer", [](py::array f, py::array lo, py::array hi) {
+    auto faces = read<Id, 3>(f);
+    auto lower = read<Id>(lo), upper = read<Id>(hi);
+    LayerStep step;
+    {
+      py::gil_scoped_release release;
+      step = split_layer(faces, lower, upper);
+    }
+    return py::make_tuple(array(step.wedges), array(step.cells));
+  });
   m.def("from_medimage", [](py::array p, py::array c, py::array a, py::array f,
                             py::array t, double scale) {
     auto points = read<double, 3>(p);
