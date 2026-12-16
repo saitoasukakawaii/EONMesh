@@ -1,4 +1,4 @@
-"""Bounded pure-solid endpoint repair, with fixed histories and shared trace.
+"""Validation fixture for manufactured recovery on archived solid endpoints.
 
 This is a local algebraic feasibility operator, not a coupled FSI restart.
 The caller must audit the pure-solid free node set against the actual
@@ -6,9 +6,9 @@ domain/constraint map. All other nodal displacement and velocity stay fixed.
 """
 import numpy as np
 
-from .solid_dynamics import history_rows
-from .solid_dynamics_tangent import solid_blocks
-from .stabilized_continuity import _array, _positive, bdf_rate
+from eonmesh.solid_dynamics import history_rows
+from eonmesh.solid_dynamics_tangent import solid_blocks
+from eonmesh.stabilized_continuity import _array, _positive, bdf_rate
 
 
 class SolidFeasibilityError(ValueError):

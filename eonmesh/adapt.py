@@ -74,12 +74,17 @@ def _check_surfaces(old, new, tol):
         raise ValueError("MMG3D changed locked boundary connectivity or labels")
 
 
-def remesh(points, cells, regions, a, tags, config, scale, lines=None):
+def remesh(points, cells, regions, a, tags, config, scale, lines=None, *, metric_snapshot=None):
     keys(
         config,
         ("mode",),
-        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change", "quality_guard", "metric", "axial_ratio", "domain", "metric_neighbors", "metric_radius"),
+        ("size", "preserve_surface", "hausdorff", "gradation", "max_volume_change", "quality_guard", "metric", "axial_ratio", "domain", "metric_neighbors", "metric_radius", "metric_gradation"),
     )
+    from .mmg_metric_input import settings as metric_input_settings
+
+    metric_policy = metric_input_settings(config)
+    if metric_snapshot is not None and metric_policy is None:
+        raise ValueError("graded metric snapshot requires metric_gradation")
     if "quality_guard" in config:
         from .adapt_guard import settings
 
@@ -112,10 +117,18 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
             ("axial_ratio" in config or "metric_neighbors" in config or "metric_radius" in config) and mode != "anisotropic-centerline"):
         raise ValueError("metric or centerline tensor controls specified for wrong adaptation mode")
     metric = None
+    metric_receipt = None
     if mode in ("anisotropic", "anisotropic-centerline"):
         from .metric import field, file_values
 
-        metric = field(points, config, scale, lines)
+        if metric_policy is not None:
+            from .mmg_metric_input import prepare, write_snapshot
+
+            raw, metric, metric_receipt = prepare((points, cells, regions, a, tags), config, scale, lines)
+            if metric_snapshot is not None:
+                write_snapshot(metric_snapshot, points, raw, metric)
+        else:
+            metric = field(points, config, scale, lines)
         sizes = file_values(metric)
     elif mode == "centerline" and lines is not None:
         sizes = lines.sample(points) / scale
@@ -186,4 +199,6 @@ def remesh(points, cells, regions, a, tags, config, scale, lines=None):
         from .metric import stats
 
         audit["metric"] = stats(metric)
+        if metric_receipt is not None:
+            audit["metric_gradation"] = metric_receipt
     return q, tets, region, result, labels, audit

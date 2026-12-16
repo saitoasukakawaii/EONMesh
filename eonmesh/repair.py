@@ -13,7 +13,7 @@ REPORT = "repair.json"
 
 
 def settings(config):
-    keys(config, (), ("target", "passes", "max_moves", "min_relative_volume"))
+    keys(config, (), ("target", "passes", "max_moves", "min_relative_volume", "angle_target_deg"))
     target = number(config.get("target", .45), "repair target")
     floor = number(config.get("min_relative_volume", .01), "repair relative volume floor")
     passes, moves = config.get("passes", 3), config.get("max_moves", 2000)
@@ -21,7 +21,13 @@ def settings(config):
         raise ValueError("invalid repair target, relative volume or passes")
     if type(moves) is not int or not 1 <= moves <= 100000:
         raise ValueError("repair max_moves must be in [1,100000]")
-    return dict(target=target, passes=passes, max_moves=moves, min_relative_volume=floor)
+    out = dict(target=target, passes=passes, max_moves=moves, min_relative_volume=floor)
+    if "angle_target_deg" in config:
+        angle = number(config["angle_target_deg"], "repair angle target")
+        if not 0 < angle <= 70:
+            raise ValueError("repair angle target must be in (0,70] degrees")
+        out["angle_target_deg"] = angle
+    return out
 
 
 def _locked(points, cells, regions, anatomy):
@@ -29,7 +35,11 @@ def _locked(points, cells, regions, anatomy):
     a = analyze(points, cells, labels)
     incidence = np.unique(np.column_stack((cells.ravel(), np.repeat(labels, 4))), axis=0)
     junction = np.flatnonzero(np.bincount(incidence[:, 0], minlength=len(points)) > 1)
-    return np.union1d(a.faces.ravel(), junction)
+    locked = np.union1d(a.faces.ravel(), junction)
+    if anatomy is not None:
+        # Both physical regions and finer anatomy can carry protected interfaces.
+        locked = np.union1d(locked, _locked(points, cells, regions, None))
+    return locked
 
 
 def _dominates(new, old, tolerance=1e-12):
@@ -48,23 +58,45 @@ def verify_geometry(old, new, cells, regions, anatomy, config):
         raise ValueError("repair cell volume below relative floor")
     # Lower-tail cumulative dominance on each accepted move preserves sums
     # of worst-k qualities, not each individual cell's quality.
-    labels = regions if anatomy is None else anatomy
-    for tag in np.unique(labels):
-        mask = labels == tag
-        if not _dominates(b.mean_ratio[mask], a.mean_ratio[mask]):
-            raise ValueError("repair degraded a material quality distribution")
-        if abs(b.volumes[mask].sum() / a.volumes[mask].sum() - 1) > 2e-10:
-            raise ValueError("repair changed material volume")
+    groups = [regions] if anatomy is None else [regions, anatomy]
+    angle_mode = "angle_target_deg" in p
+    if angle_mode:
+        from .tet_angles import angle_margin
+        old_angle, new_angle = angle_margin(old, cells), angle_margin(new, cells)
+    for labels in groups:
+        for tag in np.unique(labels):
+            mask = labels == tag
+            if not _dominates(b.mean_ratio[mask], a.mean_ratio[mask]):
+                raise ValueError("repair degraded a material quality distribution")
+            if angle_mode and not _dominates(new_angle[mask], old_angle[mask], tolerance=1e-10):
+                raise ValueError("repair degraded material angular quality")
+            if abs(b.volumes[mask].sum() / a.volumes[mask].sum() - 1) > 2e-10:
+                raise ValueError("repair changed material volume")
     return a, b, fixed
 
 
-def relocate(points, cells, regions, anatomy, config):
+def relocate(points, cells, regions, anatomy, config, *, backend="python"):
     p = settings(config)
     base = np.asarray(points, dtype=float)
     cells = np.asarray(cells)
     points = base.copy()
+    if backend == "native":
+        from .native import core
+        fixed = _locked(base, cells, regions, anatomy)
+        candidate, visited, accepted, passes = core().optimize(
+            base, cells, np.asarray(regions), fixed, p["target"], p["passes"],
+            p["max_moves"], p["min_relative_volume"], p.get("angle_target_deg", 0.))
+        return _verified(base, candidate, cells, regions, anatomy, p, visited, accepted, passes)
+    if backend != "python":
+        raise ValueError("unknown repair backend")
     initial = analyze(base, cells, regions)
     volumes, ratios = initial.volumes.copy(), initial.mean_ratio.copy()
+    angle_target = p.get("angle_target_deg")
+    if angle_target is not None:
+        from .tet_angles import angle_margin
+        angles = angle_margin(base, cells)
+    else:
+        angles = None
     fixed = _locked(base, cells, regions, anatomy)
     free = np.ones(len(points), dtype=bool)
     free[fixed] = False
@@ -74,7 +106,10 @@ def relocate(points, cells, regions, anatomy, config):
     offsets = np.r_[0, np.cumsum(np.bincount(flat, minlength=len(points)))]
     accepted, visited, passes = 0, 0, 0
     for _ in range(p["passes"]):
-        bad = np.flatnonzero(ratios < p["target"])
+        poor = ratios < p["target"]
+        if angles is not None:
+            poor |= angles < angle_target
+        bad = np.flatnonzero(poor)
         if not len(bad) or visited >= p["max_moves"]:
             break
         candidates = np.unique(cells[bad])
@@ -82,7 +117,10 @@ def relocate(points, cells, regions, anatomy, config):
         if not len(candidates):
             break
         priority = np.full(len(points), np.inf)
-        np.minimum.at(priority, cells[bad].ravel(), np.repeat(ratios[bad], 4))
+        severity = ratios[bad]
+        if angles is not None:
+            severity = np.minimum(severity/p["target"], angles[bad]/angle_target)
+        np.minimum.at(priority, cells[bad].ravel(), np.repeat(severity, 4))
         candidates = candidates[np.lexsort((candidates, priority[candidates]))]
         changed = 0
         passes += 1
@@ -92,7 +130,7 @@ def relocate(points, cells, regions, anatomy, config):
             visited += 1
             star = order[offsets[node]:offsets[node + 1]] // 4
             local_cells = cells[star]
-            if ratios[star].min() >= p["target"]:
+            if ratios[star].min() >= p["target"] and (angles is None or angles[star].min() >= angle_target):
                 continue
             # Compact star geometry avoids copying the full point array per trial.
             ids, local = np.unique(local_cells.ravel(), return_inverse=True)
@@ -106,8 +144,15 @@ def relocate(points, cells, regions, anatomy, config):
             weights = 1 / np.maximum(ratios[star], 1e-6) ** 2
             targets = (neighbors.mean(axis=0), np.average(face_centers, axis=0, weights=weights))
             baseline = np.sort(ratios[star])
-            score = (float(baseline[0]), float(baseline.mean()))
-            best, best_v, best_q = None, None, None
+            angular = None if angles is None else np.sort(angles[star])
+            def score_for(q, m):
+                if m is None:
+                    return (float(q.min()), float(q.mean()))
+                # Prioritize whichever normalized quality target is least met.
+                return (min(float(q.min())/p["target"], float(m.min())/angle_target),
+                        float(m.min()), float(q.min()), float(q.mean()))
+            score = score_for(baseline, angular)
+            best, best_v, best_q, best_m = None, None, None, None
             for target in targets:
                 for step in (1., .5, .25, .125):
                     xyz[idx] = old + step * (target - old)
@@ -121,16 +166,30 @@ def relocate(points, cells, regions, anatomy, config):
                     ranked = np.sort(q)
                     if not _dominates(ranked, baseline, tolerance=1e-14):
                         continue
-                    candidate_score = (float(ranked[0]), float(ranked.mean()))
+                    m = None
+                    if angles is not None:
+                        try:
+                            m = angle_margin(xyz, local)
+                        except ValueError:
+                            continue
+                        if not _dominates(m, angular, tolerance=1e-12):
+                            continue
+                    candidate_score = score_for(ranked, m)
                     if candidate_score[0] > score[0] + 1e-12:
-                        best, best_v, best_q = xyz[idx].copy(), v, q
+                        best, best_v, best_q, best_m = xyz[idx].copy(), v, q, m
                         score = candidate_score
             if best is not None:
                 points[node], volumes[star], ratios[star] = best, best_v, best_q
+                if angles is not None:
+                    angles[star] = best_m
                 accepted += 1
                 changed += 1
         if not changed:
             break
+    return _verified(base, points, cells, regions, anatomy, p, visited, accepted, passes)
+
+
+def _verified(base, points, cells, regions, anatomy, p, visited, accepted, passes):
     a, b, fixed = verify_geometry(base, points, cells, regions, anatomy, p)
     return points, b, {"format": 1, "settings": p, "attempted_moves": visited,
                        "accepted_moves": accepted, "passes_executed": passes,

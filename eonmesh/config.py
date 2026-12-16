@@ -81,6 +81,10 @@ def recipe(path):
             raise ValueError("surface_slip requires CAD without subsequent MMG/PDE/repair stages")
         settings(geometry["surface_slip"])
     source = None
+    if "adapt" in cfg and isinstance(cfg["adapt"], dict) and "metric_gradation" in cfg["adapt"]:
+        from .mmg_metric_input import settings as metric_input_settings
+
+        metric_input_settings(cfg["adapt"])
     if "adapt" in cfg and isinstance(cfg["adapt"], dict) and cfg["adapt"].get("domain") == "fluid":
         if cfg["adapt"].get("preserve_surface", True) is not True or "quality_guard" not in cfg["adapt"]:
             raise ValueError("fluid-only adaptation requires preserve_surface=true and quality_guard")

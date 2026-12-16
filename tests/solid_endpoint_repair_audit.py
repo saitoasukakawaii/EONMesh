@@ -5,7 +5,7 @@ projected target or a freshly solved physical case.
 """
 import numpy as np
 
-from eonmesh.solid_endpoint_feasibility import SolidFeasibilityError, solve_endpoint
+from tests.solid_endpoint_feasibility import SolidFeasibilityError, solve_endpoint
 from tests.solid_dynamics_oracle import quadrature_rows
 
 

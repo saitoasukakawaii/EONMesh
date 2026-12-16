@@ -12,7 +12,7 @@ from .repair import _dominates
 
 def settings(cfg):
     keys(cfg, ("surfaces",), ("passes", "max_moves", "step_fraction",
-                             "min_relative_volume", "volume_tolerance", "cad_tolerance"))
+                             "min_relative_volume", "volume_tolerance", "cad_tolerance", "feature_guard"))
     surfaces = cfg["surfaces"]
     if (not isinstance(surfaces, list) or not surfaces
             or any(type(tag) is not int or tag <= 0 for tag in surfaces)
@@ -31,6 +31,10 @@ def settings(cfg):
         if p[name] > upper:
             raise ValueError("surface_slip."+name+" exceeds its limit")
     p["cad_tolerance"] = number(cfg.get("cad_tolerance", 1e-6), "surface_slip.cad_tolerance")
+    if "feature_guard" in cfg:
+        from .cad_feature_guard import settings as feature_settings
+
+        p["feature_guard"] = feature_settings(cfg["feature_guard"])
     return p
 
 
@@ -65,7 +69,7 @@ def _eligible(cells, regions, analysis, patches, npoints, selected):
     return free, order, offsets
 
 
-def relocate(points, cells, regions, patches, project, cfg, *, scale):
+def relocate(points, cells, regions, patches, project, cfg, *, scale, physical_tags=None):
     """Return new points, independent Analysis and a receipt.
 
     Coordinates are metres; the provider projects to the assigned trimmed
@@ -82,6 +86,13 @@ def relocate(points, cells, regions, patches, project, cfg, *, scale):
     initial = analyze(base, cells, regions)
     x = base.copy()
     free, order, offsets = _eligible(cells, regions, initial, patches, len(x), p["surfaces"])
+    candidates = tuple(free)
+    if "feature_guard" in p:
+        from .cad_feature_guard import source_features
+
+        source = source_features(base, initial, physical_tags, p["feature_guard"])
+        fixed = set(source["protected_nodes"].tolist())
+        free = {a: face for a, face in free.items() if a not in fixed}
     # Record the source face normals and per-node exterior triangle incidence.
     # The local acceptance forbids any face flipping relative to the source.
     exterior = initial.faces[initial.neighbors < 0]
@@ -188,10 +199,16 @@ def relocate(points, cells, regions, patches, project, cfg, *, scale):
         projected, _ = _projection(project, free[a], x[a])
         if np.linalg.norm(projected-x[a]) > tolerance:
             raise ValueError("accepted CAD node failed independent surface readback")
-    return x, after, {"format": 1, "settings": p, "eligible_nodes": len(free),
-                      "attempted_moves": attempted, "accepted_moves": accepted,
-                      "projection_rejections": rejected_projection, "passes_executed": passes,
-                      "moved_nodes": len(moved), "before": initial.report, "after": after.report}
+    receipt = {"format": 1, "settings": p, "eligible_nodes": len(free),
+               "attempted_moves": attempted, "accepted_moves": accepted,
+               "projection_rejections": rejected_projection, "passes_executed": passes,
+               "moved_nodes": len(moved), "before": initial.report, "after": after.report}
+    if "feature_guard" in p:
+        from .cad_feature_guard import audit
+
+        receipt["feature_guard"] = audit(base, x, initial, physical_tags,
+                                         p["feature_guard"], candidates)
+    return x, after, receipt
 
 
 def cad_projection(model, surfaces, scale, cad_tolerance):
@@ -256,12 +273,20 @@ def apply_cad(model, data, exterior, scale, cfg, evidence=None):
                 raise ValueError("ambiguous CAD surface node identity")
             patches[int(a)] = face
     project = cad_projection(model, p["surfaces"], scale, p["cad_tolerance"])
-    result, _, receipt = relocate(points, cells, regions, patches, project, p, scale=scale)
+    physical_tags = None
+    if "feature_guard" in p:
+        from .domains import label_faces
+
+        physical_tags = label_faces(analyze(points, cells, regions), boundary)
+    result, _, receipt = relocate(points, cells, regions, patches, project, p,
+                                 scale=scale, physical_tags=physical_tags)
     if evidence is not None:
         classification = np.zeros(len(points), dtype=np.int64)
         for a, face in patches.items():
             classification[a] = face
         evidence.update(before=points.copy(), classification=classification, receipt=receipt)
+        if physical_tags is not None:
+            evidence["feature_tags"] = physical_tags.copy()
     return result, cells, regions, boundary
 
 
@@ -273,22 +298,34 @@ def write(directory, evidence, cells, regions):
     import meshio
 
     from .bundle import _write_json
-    meshio.write_points_cells(directory/BEFORE, evidence["before"], [("tetra", cells)],
-                              cell_data={"RegionID": [regions]},
+    blocks = [("tetra", cells)]
+    fields = {"RegionID": [regions]}
+    if "feature_guard" in evidence["receipt"]["settings"]:
+        before = analyze(evidence["before"], cells, regions)
+        tags = np.asarray(evidence["feature_tags"])
+        if tags.shape != (len(before.faces),) or tags.dtype.kind not in "iu" or np.any(tags <= 0):
+            raise ValueError("invalid CAD feature source tags")
+        blocks.insert(0, ("triangle", before.faces))
+        fields = {"RegionID": [np.zeros(len(tags), dtype=np.int64), regions],
+                  "BoundaryID": [tags, np.zeros(len(cells), dtype=np.int64)]}
+    meshio.write_points_cells(directory/BEFORE, evidence["before"], blocks,
+                              cell_data=fields,
                               point_data={"CADSurfaceID": evidence["classification"]})
     _write_json(directory/REPORT, evidence["receipt"])
 
 
-def verify(directory, points, cells, regions, cfg):
+def verify(directory, points, cells, regions, cfg, *, physical_tags=None):
     """Offline geometry acceptance; CAD trim membership requires original OCC model."""
     from .bundle import _consistent, _read
     from .config import load_json
 
     p = settings(cfg)
     snapshot = _read(directory/BEFORE)
-    if ([b.type for b in snapshot.cells] != ["tetra"]
-            or not np.array_equal(snapshot.cells[0].data, cells)
-            or not np.array_equal(snapshot.cell_data["RegionID"][0], regions)
+    guarded = "feature_guard" in p
+    types = ["triangle", "tetra"] if guarded else ["tetra"]
+    if ([b.type for b in snapshot.cells] != types
+            or not np.array_equal(snapshot.cells[-1].data, cells)
+            or not np.array_equal(snapshot.cell_data["RegionID"][-1], regions)
             or snapshot.points.shape != points.shape):
         raise ValueError("CAD slip changed topology or labels")
     old = snapshot.points
@@ -299,6 +336,19 @@ def verify(directory, points, cells, regions, cfg):
     patches = {int(a): int(classification[a]) for a in np.flatnonzero(classification)}
     a, b = analyze(old, cells, regions), analyze(points, cells, regions)
     free, _, _ = _eligible(cells, regions, a, patches, len(points), p["surfaces"])
+    feature_receipt = None
+    if guarded:
+        from .cad_feature_guard import audit, source_features
+
+        source_tags = snapshot.cell_data["BoundaryID"][0]
+        if (not np.array_equal(snapshot.cells[0].data, a.faces)
+                or not np.array_equal(source_tags, physical_tags)
+                or not np.array_equal(snapshot.cell_data["RegionID"][0], np.zeros(len(a.faces)))
+                or not np.array_equal(snapshot.cell_data["BoundaryID"][1], np.zeros(len(cells)))):
+            raise ValueError("CAD feature_guard source boundary identity or tags differ")
+        feature_receipt = audit(old, points, a, source_tags, p["feature_guard"], tuple(free))
+        fixed = set(source_features(old, a, source_tags, p["feature_guard"])["protected_nodes"].tolist())
+        free = {i: face for i, face in free.items() if i not in fixed}
     moved = np.flatnonzero(np.any(old != points, axis=1))
     if any(i not in free for i in moved) or np.any(b.volumes < p["min_relative_volume"]*a.volumes):
         raise ValueError("CAD slip changed a fixed node or violated the relative volume floor")
@@ -315,6 +365,9 @@ def verify(directory, points, cells, regions, cfg):
                 or not _dominates(b.mean_ratio[mask], a.mean_ratio[mask])):
             raise ValueError("CAD slip degraded material quality or volume")
     receipt = load_json(directory/REPORT)
+    if (guarded and receipt.get("feature_guard") != feature_receipt
+            or not guarded and "feature_guard" in receipt):
+        raise ValueError("CAD feature_guard receipt disagrees with reconstructed features")
     counts = ("attempted_moves", "accepted_moves", "projection_rejections", "passes_executed")
     if (receipt.get("format") != 1 or receipt.get("settings") != p
             or receipt.get("eligible_nodes") != len(free) or receipt.get("moved_nodes") != len(moved)

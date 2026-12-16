@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from eonmesh.solid_dynamics import history_rows
-from eonmesh.solid_endpoint_feasibility import SolidFeasibilityError, solve_endpoint
+from tests.solid_endpoint_feasibility import SolidFeasibilityError, solve_endpoint
 
 
 @unittest.skipUnless(importlib.util.find_spec('scipy'), 'optional SciPy')

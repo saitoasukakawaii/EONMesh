@@ -9,7 +9,6 @@ from itertools import combinations
 import numpy as np
 
 from .quality import analyze, _metrics
-from .partition import partition_cells
 
 EDGES=np.array(list(combinations(range(4),2)))
 
@@ -65,7 +64,8 @@ def eligible(edge,exterior,interface,policy):
     return policy in ("interior","both")
 
 
-def refine(points,cells,regions,marked,config,*,evaluator=None):
+def refine(points,cells,regions,marked,config,*,evaluator=None,rank_edges=None,
+           check_before_reserving=False):
     p=settings(config);a=analyze(points,cells,regions)
     if len(cells)>1000000:
         raise ValueError("edge-star reference algorithm limited to one million input cells")
@@ -81,42 +81,64 @@ def refine(points,cells,regions,marked,config,*,evaluator=None):
         for edge in sorted((tuple(sorted(e)) for e in t[EDGES]),key=lambda e:(-float(np.linalg.norm(points[e[0]]-points[e[1]])),e)):
             if eligible(edge,exterior,interface,p["edge_policy"]):
                 proposed.setdefault(edge,rank)
-                break
+                if rank_edges is None:
+                    break
     incidence={e:[] for e in proposed}
     for i,t in enumerate(cells.tolist()):
         for edge in combinations(sorted(t),2):
             if edge in incidence:
                 incidence[edge].append(i)
-    owner=partition_cells(points,cells,p["parts"])
-    used=set();stars=[]
-    # Reserve disjoint cell stars. Sharing a vertex is allowed, sharing a cell
-    # is not: each split affects the two faces containing the split edge.
-    for edge in sorted(proposed,key=lambda e:(proposed[e],e)):
+    if p["parts"] == 1:
+        owner = np.zeros(len(cells), dtype=np.int32)
+    else:
+        from .partition import partition_cells
+        owner = partition_cells(points, cells, p["parts"])
+    existing_points=set(map(tuple,points))
+
+    def make_task(edge, ids):
+        middle=(points[edge[0]]+points[edge[1]])*.5
+        if tuple(middle) in existing_points:
+            return None
+        local_ids,inv=np.unique(cells[ids].ravel(),return_inverse=True)
+        local_edge=tuple(int(np.searchsorted(local_ids,i)) for i in edge)
+        return (edge,ids,points[local_ids],inv.reshape(-1,4),local_edge,
+                middle,a.volumes[ids],p["min_quality"])
+
+    used=set()
+    tasks=[]
+    good=[]
+    reserved=0
+    order = (sorted(proposed,key=lambda e:(proposed[e],e)) if rank_edges is None
+             else rank_edges(incidence))
+    for edge in order:
         ids=incidence[edge]
         labels=set(regions[ids])
         if used.intersection(ids) or (edge in interface and labels!={10,20}) or (edge not in interface and len(labels)!=1):
             continue
-        stars.append((edge,ids))
+        task=make_task(edge,ids)
+        if check_before_reserving:
+            # A rejected star must not exclude lower-ranked neighbors.
+            if task is None:
+                continue
+            accepted=evaluator([task]) if evaluator is not None else [evaluate_star(task)]
+            if not accepted or accepted[0] is None:
+                continue
+            good.append(accepted[0])
+        elif task is not None:
+            tasks.append(task)
         used.update(ids)
-        if len(stars)>=p["max_edges"]:break
+        reserved+=1
+        if reserved>=p["max_edges"]:break
 
-    existing_points=set(map(tuple,points))
-    tasks=[]
-    for edge,ids in stars:
-        local_ids,inv=np.unique(cells[ids].ravel(),return_inverse=True)
-        local_edge=tuple(int(np.searchsorted(local_ids,i)) for i in edge)
-        middle=(points[edge[0]]+points[edge[1]])*.5
-        if tuple(middle) in existing_points:continue
-        tasks.append((edge,ids,points[local_ids],inv.reshape(-1,4),local_edge,
-                      middle,a.volumes[ids],p["min_quality"]))
-    if evaluator is not None:
-        good=evaluator(tasks)
-    elif p["workers"]==1:
-        good=list(map(evaluate_star,tasks))
-    else:
-        with ThreadPoolExecutor(max_workers=p["workers"]) as pool:
-            good=list(pool.map(evaluate_star,tasks))
-    good=[x for x in good if x is not None]
+    if not check_before_reserving:
+        if evaluator is not None:
+            good=evaluator(tasks)
+        elif p["workers"]==1:
+            good=list(map(evaluate_star,tasks))
+        else:
+            with ThreadPoolExecutor(max_workers=p["workers"]) as pool:
+                good=list(pool.map(evaluate_star,tasks))
+        good=[x for x in good if x is not None]
     new_points=[points];replacements={};history=[]
     for edge,ids,midpoint in good:
         mid=len(points)+len(history)

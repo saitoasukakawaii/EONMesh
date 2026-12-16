@@ -8,7 +8,7 @@ from .quality import _OUTWARD
 FILES = ("fluid_prisms.npz", "layered.vtu", "layered_boundaries.vtu", "prisms.json")
 
 
-def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups):
+def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, scale=None, feedback=None):
     w, g = np.asarray(wedges), np.asarray(groups)
     if (w.ndim != 2 or w.shape[1] != 6 or not len(w) or w.dtype.kind not in "iu"
             or g.shape != (len(w), 3) or g.dtype.kind not in "iu"
@@ -25,6 +25,27 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups):
     expected = np.column_stack((a, b, c, z, a, v, b, z, a, u, v, z)).reshape(-1, 3, 4)
     if not np.array_equal(np.sort(expected, axis=2), np.sort(cells[g], axis=2)):
         raise ValueError("Wedge6 does not reconstruct original three-tet decomposition")
+    from .layer_columns import audit_columns
+    from .layer_thickness import audit as audit_thickness, enabled
+
+    policy = cfg["boundary_layer"]
+    thickness_report = None
+    if "feedback_guard" in policy:
+        from .layer_feedback_bundle import verify as verify_feedback_bundle
+
+        if feedback is None or scale is None:
+            raise ValueError("feedback_guard requires source-bound feedback evidence and recipe scale")
+        thickness_report = verify_feedback_bundle(points, cells, regions, analysis, tags, w, g,
+                                                   policy, scale, feedback)
+    elif feedback is not None:
+        raise ValueError("unexpected feedback evidence in a legacy layer bundle")
+    elif enabled(policy):
+        if scale is None:
+            raise ValueError("sampled or ratio-guarded layer audit requires recipe scale")
+        thickness_report = audit_thickness(points, analysis.faces[tags == 3], w, policy, scale)
+    else:
+        # Preserve the legacy scalar bundle report and readback contract.
+        audit_columns(points, w, layers=policy["layers"], growth=policy.get("growth", 1))
     jac, volumes = _wedge_metrics(points, w)
     keep = np.ones(len(cells), dtype=bool)
     keep[g] = False
@@ -76,30 +97,41 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups):
               "min_wedge_jacobian_m3": float(jac.min()), "wedge_volume_m3": volume_sum,
               "split_tet_volume_m3": split_volume,
               "relative_wedge_vs_split_volume": volume_sum / split_volume - 1}
+    if thickness_report is not None:
+        report["prescribed_layer_thickness"] = thickness_report
     return volume, boundary, report
 
 
-def write(directory, points, cells, regions, analysis, tags, cfg, layout):
+def write(directory, points, cells, regions, analysis, tags, cfg, layout, *, scale=None):
     from .bundle import _write_json
 
+    feedback = {k: v for k, v in layout.items() if k not in ("wedges", "tetra_ids")}
     v, b, r = reconstruct(points, cells, regions, analysis, tags, cfg,
-                          layout["wedges"], layout["tetra_ids"])
+                          layout["wedges"], layout["tetra_ids"], scale=scale,
+                          feedback=feedback or None)
     np.savez_compressed(directory / FILES[0], **layout)
     meshio.write(directory / FILES[1], v)
     meshio.write(directory / FILES[2], b)
     _write_json(directory / FILES[3], r)
 
 
-def verify(directory, points, cells, regions, analysis, tags, cfg):
+def verify(directory, points, cells, regions, analysis, tags, cfg, *, scale=None):
     from .bundle import _read, _consistent
     from .config import load_json
     from .partition import _same_mesh
 
     with np.load(directory / FILES[0], allow_pickle=False) as data:
-        if set(data.files) != {"wedges", "tetra_ids"}:
+        expected = {"wedges", "tetra_ids"}
+        if "feedback_guard" in cfg["boundary_layer"]:
+            from .layer_feedback_bundle import FIELDS
+
+            expected.update(FIELDS)
+        if set(data.files) != expected:
             raise ValueError("invalid fluid prism NPZ")
+        feedback = {k: data[k] for k in expected-{"wedges", "tetra_ids"}}
         v, b, r = reconstruct(points, cells, regions, analysis, tags, cfg,
-                              data["wedges"], data["tetra_ids"])
+                              data["wedges"], data["tetra_ids"], scale=scale,
+                              feedback=feedback or None)
     if not (_same_mesh(_read(directory / FILES[1]), v) and
             _same_mesh(_read(directory / FILES[2]), b) and
             _consistent(load_json(directory / FILES[3]), r)):

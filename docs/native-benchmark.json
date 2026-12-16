@@ -1,0 +1,64 @@
+{
+  "source_commit": "66458152bdf31090fb6ff9a7bbcf0e2ee6e86b7c",
+  "platform": "Linux x86_64",
+  "compiler": "GCC 14.2.0",
+  "python": "3.12.16",
+  "numpy": "2.3.5",
+  "command": "python -m tests.benchmark_native --grid 56 --tube 64 --splits 256",
+  "runs": [
+    {
+      "cells": 1053696,
+      "analyze_seconds": {
+        "python": 1.5236641640003654,
+        "native": 0.5294585659994482
+      },
+      "faces": 4096,
+      "samples": 14400,
+      "sampled_seconds": {
+        "python": 3.700547872998868,
+        "native": 0.02716997000061383
+      },
+      "splits": 256,
+      "output_cells": 1055232,
+      "init_s": 0.5656709100003354,
+      "split_s": 0.0880563919999986,
+      "export_s": 0.8685814569998911
+    },
+    {
+      "cells": 1053696,
+      "analyze_seconds": {
+        "python": 0.9937507120012015,
+        "native": 0.42669501499949547
+      },
+      "faces": 4096,
+      "samples": 14400,
+      "sampled_seconds": {
+        "python": 4.470874656000888,
+        "native": 0.04219893399931607
+      },
+      "splits": 256,
+      "output_cells": 1055232,
+      "init_s": 0.6748700620009913,
+      "split_s": 0.04077244200016139,
+      "export_s": 0.5487326559996291
+    },
+    {
+      "cells": 1053696,
+      "analyze_seconds": {
+        "python": 1.7262979370007088,
+        "native": 0.4824369710004248
+      },
+      "faces": 4096,
+      "samples": 14400,
+      "sampled_seconds": {
+        "python": 4.585848808999799,
+        "native": 0.03175364500020805
+      },
+      "splits": 256,
+      "output_cells": 1055232,
+      "init_s": 0.7945348480006942,
+      "split_s": 0.038442114999270416,
+      "export_s": 0.5795735949996015
+    }
+  ]
+}

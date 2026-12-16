@@ -4,7 +4,6 @@ import itertools
 import json
 import os
 import platform
-import resource
 import time
 
 import numpy as np
@@ -32,6 +31,7 @@ def grid(n):
 
 
 def benchmark(n, parts):
+    import resource
     if not 2 <= n <= 120:
         raise ValueError("grid n must be in [2,120]")
     times = {}

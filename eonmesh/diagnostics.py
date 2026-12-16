@@ -5,7 +5,7 @@ import numpy as np
 
 from .bundle import _read, check
 from .config import SCALES, load_json
-from .quality import _OUTWARD, analyze
+from .quality import analyze
 
 EDGES = np.array([[0,1],[0,2],[0,3],[1,2],[1,3],[2,3]])
 
@@ -15,17 +15,7 @@ def _stats(x):
     return {"min": float(x.min()), "p05": float(q[0]), "median": float(q[1]),
             "p95": float(q[2]), "mean": float(x.mean()), "max": float(x.max())}
 
-
-def dihedral_angles(points, cells):
-    """Interior dihedral angles in degrees, six per tetrahedron."""
-    xyz = points[cells[:, _OUTWARD]]
-    normals = np.cross(xyz[:,:,1] - xyz[:,:,0], xyz[:,:,2] - xyz[:,:,0])
-    norm = np.linalg.norm(normals, axis=2)
-    if np.any(norm <= 0) or not np.isfinite(norm).all():
-        raise ValueError("invalid tetrahedral face normal")
-    normals /= norm[:,:,None]
-    dot = np.einsum("ijk,ijk->ij", normals[:,EDGES[:,0]], normals[:,EDGES[:,1]])
-    return np.degrees(np.arccos(np.clip(-dot, -1, 1)))
+from .tet_angles import dihedral_angles
 
 
 def hotspots(points, cells, regions, tags, *, limit=20, threshold=.15, anatomy=None):
@@ -144,6 +134,9 @@ def metric_bundle(directory):
     result={"format":1,"sampling":"centroid-frozen; six edge samples per Tet4",
             "decision":load_json(directory/"adaptation.json").get("quality_guard",{}).get("decision","not_guarded"),
             "stages":{}}
+    if "metric_gradation" in config:
+        result["sampling"] = "original recipe field at centroids; not graph-regularized input on new mesh"
+        result["input_metric_gradation"] = load_json(directory/"adaptation.json")["metric_gradation"]
     from .adapt_guard import FILES, read_snapshot
 
     for name,file in zip(("before","candidate"),FILES):

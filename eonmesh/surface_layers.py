@@ -4,15 +4,16 @@ from collections import defaultdict
 import numpy as np
 
 from .collision import check_intersections
-from .config import WALL, keys, number
+from .config import WALL, keys
+from .layer_thickness import enabled, settings as thickness_settings, wall_targets
 from .domains import label_faces
 from .layers import fractions
 from .quality import analyze
 
 
 def settings(config):
-    keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations"))
-    thickness = number(config["thickness"], "boundary_layer.thickness")
+    keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations", "max_neighbor_ratio", "clearance_guard", "feedback_guard"))
+    thickness, _ = thickness_settings(config)
     f = fractions(config["layers"], config.get("growth", 1))
     smoothing = config.get("smoothing_iterations", 0)
     if type(smoothing) is not int or not 0 <= smoothing <= 100:
@@ -20,14 +21,10 @@ def settings(config):
     return thickness, f, smoothing
 
 
-def generate(points, faces, tags, config):
-    from .surface import _directions, _tetgen, normals
+def port_geometry(points, faces, tags, nodes):
+    """Shared original planar-port and rim constraints for generation and replay."""
+    from .surface import normals
 
-    thickness, f, smoothing = settings(config["boundary_layer"])
-    wall = faces[tags == WALL]
-    if not len(wall):
-        raise ValueError("boundary layer needs wall tag 3")
-    nodes = np.unique(wall)
     planes, edge_tags = [], defaultdict(list)
     for tag in np.unique(tags[tags != WALL]):
         cap = faces[tags == tag]
@@ -47,9 +44,43 @@ def generate(points, faces, tags, config):
                 edge_tags[tuple(sorted((u, v)))].append(int(tag))
     if not planes:
         raise ValueError("boundary layer requires explicit planar ports")
+    return planes, edge_tags
+
+
+def generate(points, faces, tags, config, *, scale=1.):
+    from .surface import _directions, _tetgen, normals
+
+    thickness, f, smoothing = settings(config["boundary_layer"])
+    wall = faces[tags == WALL]
+    if not len(wall):
+        raise ValueError("boundary layer needs wall tag 3")
+    nodes = np.unique(wall)
+    if enabled(config["boundary_layer"]):
+        _, distances, _ = wall_targets(points*scale, wall, config["boundary_layer"], scale)
+    else:
+        distances = np.full(len(nodes), thickness)
+    planes, edge_tags = port_geometry(points, faces, tags, nodes)
     direction = _directions(points, wall, nodes, planes, smoothing)
-    inner = points.copy()
-    inner[nodes] -= thickness * direction
+    feedback = None
+    policy = config["boundary_layer"]
+    if "feedback_guard" in policy:
+        from .layer_feedback import repair_core
+        from .layer_feedback_bundle import inputs
+
+        _, inward, requested, initial, controls, _, _ = inputs(
+            points, faces, tags, policy, scale, outward=direction)
+        feedback = repair_core(points, faces, tags, inward, requested, controls, initial=initial)
+        inner = feedback.inner
+    else:
+        if "clearance_guard" in config["boundary_layer"]:
+            from .layer_clearance import limit
+    
+            policy = config["boundary_layer"]
+            _, ratio = thickness_settings(policy)
+            distances, _ = limit(points*scale/scale, wall, nodes, -direction, distances,
+                                 policy["clearance_guard"], max_neighbor_ratio=ratio)
+        inner = points.copy()
+        inner[nodes] -= distances[:, None] * direction
     check_intersections(inner, faces, context="inward layer core")
     if np.any(np.einsum("ij,ij->i", normals(inner, faces), normals(points, faces)) <= 0):
         raise ValueError("inward layer core reversed a surface triangle")
@@ -76,7 +107,7 @@ def generate(points, faces, tags, config):
     original = np.full(len(xyz), -1, dtype=int)
     original[mapping] = np.arange(len(points))
     outer = points[original[nodes_core]]
-    directions = (outer - xyz[nodes_core]) / thickness
+    displacement = outer - xyz[nodes_core]
     rims = {}
     for edge, markers in edge_tags.items():
         if len(markers) == 1:
@@ -94,7 +125,7 @@ def generate(points, faces, tags, config):
     first_cell = len(tets)
     for step, remaining in enumerate(f[-2::-1]):
         shells.append(lower[wall])
-        new = outer.copy() if remaining == 0 else outer - thickness * remaining * directions
+        new = outer.copy() if remaining == 0 else outer - remaining * displacement
         positions.append(new)
         upper = np.full(len(xyz), -1, dtype=int)
         upper[nodes_core] = len(xyz) + step * len(nodes_core) + np.arange(len(nodes_core))
@@ -121,5 +152,25 @@ def generate(points, faces, tags, config):
     result = analyze(xyz, cells, np.full(len(cells), 10))
     labels = label_faces(result, boundary)
     check_intersections(xyz, np.vstack([*shells, result.faces]), context="fluid prismatic layers")
-    return xyz, cells, result.faces, labels, {"wedges": np.vstack(wedges),
-                                             "tetra_ids": np.vstack(split_ids)}
+    from .layer_columns import audit_columns
+
+    wedge_cells = np.vstack(wedges)
+    layout = {"wedges": wedge_cells, "tetra_ids": np.vstack(split_ids)}
+    if feedback is not None:
+        from .layer_feedback_bundle import pack, column_targets
+
+        outer_ids = mapping.copy()
+        outer_ids[nodes] = lower[mapping[nodes]]
+        targets = column_targets(xyz, wedge_cells, policy["layers"], outer_ids[nodes],
+                                 mapping[nodes], feedback.thickness)
+        audit_columns(xyz, wedge_cells, layers=policy["layers"],
+                      growth=policy.get("growth", 1), thickness=targets)
+        layout.update(pack(points, faces, tags, mapping, outer_ids, feedback))
+    elif enabled(policy):
+        from .layer_thickness import audit
+
+        audit(xyz*scale, result.faces[labels == WALL], wedge_cells, policy, scale)
+    else:
+        audit_columns(xyz, wedge_cells, layers=policy["layers"],
+                      growth=policy.get("growth", 1), thickness=thickness)
+    return xyz, cells, result.faces, labels, layout

@@ -1,7 +1,11 @@
 # MESH-58G1C: bounded pure-solid endpoint feasibility
 
-A local fixed-history repair stage built on the qualified MESH-58G1B
-solid tangent. The caller must identify the actual unconstrained
+This validation experiment lives in `tests/solid_endpoint_feasibility.py`.
+Only the synthetic tests and the archived checkpoint audit use it.
+Production restart correction remains the solver's responsibility.
+
+The experiment uses the MESH-58G1B solid tangent with fixed history.
+The caller must identify the actual unconstrained
 pure-solid nodes using the coupled domain/constraint map. All other
 displacement and velocity entries, including shared interface traces
 and constrained caps, remain exactly fixed. Reference geometry and
@@ -33,7 +37,7 @@ before return.
 Five synthetic tests cover both constitutive laws and both time maps,
 nonzero exact fixed trace, input immutability, exact no-op, tight-radius
 rejection, incompatible trace and invalid geometry/controls. SciPy
-is optional at package import and required to call the solver.
+is required to run the experiment.
 
 The existing SHA-256-pinned seven-checkpoint archive workflow adds a
 manufactured perturbation/recovery audit, not a new physical solve:

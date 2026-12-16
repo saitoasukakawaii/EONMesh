@@ -50,6 +50,10 @@ def main(argv=None):
     hot.add_argument("out", type=Path)
     hot.add_argument("--limit", type=int, default=20)
     hot.add_argument("--threshold", type=float, default=.15)
+    angles = commands.add_parser("angle-check", help="audit Tet4 dihedral quality by region and anatomy")
+    angles.add_argument("out", type=Path)
+    angles.add_argument("--threshold", type=float, default=15.)
+    angles.add_argument("--limit", type=int, default=10)
     metric = commands.add_parser("metric-check", help="audit achieved anisotropic cell and edge metrics")
     metric.add_argument("out", type=Path)
     est = commands.add_parser("estimate", help="scalar P1 Poisson residual marking (all Dirichlet)")
@@ -243,6 +247,12 @@ def main(argv=None):
 
             report = (check_medical(args.directory) if args.command == "medical-check"
                       else build_medical(args.directory, args.out))
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command == "angle-check":
+            from .angular_quality import bundle_report
+
+            report = bundle_report(args.out, threshold_deg=args.threshold, limit=args.limit)
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
         if args.command in ("hotspots", "metric-check"):

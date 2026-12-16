@@ -57,17 +57,21 @@ def _pierces(points,face,d,e):
 
 
 def settings(cfg):
-    keys(cfg,(),("passes","max_operations","target","min_quality"))
+    keys(cfg,(),("passes","max_operations","target","min_quality","enable_44"))
     p=cfg.get("passes",2);n=cfg.get("max_operations",1000)
     target=number(cfg.get("target",.4),"target")
     floor=number(cfg.get("min_quality",.01),"min_quality")
     if type(p) is not int or not 1<=p<=10 or type(n) is not int or not 1<=n<=100000 or not 0<floor<=target<=1:
         raise ValueError("invalid cavity settings")
-    return {"passes":p,"max_operations":n,"target":target,"min_quality":floor}
+    enable_44=cfg.get("enable_44",False)
+    if type(enable_44) is not bool:raise ValueError("enable_44 must be boolean")
+    out={"passes":p,"max_operations":n,"target":target,"min_quality":floor}
+    if enable_44:out["enable_44"]=True
+    return out
 
 
 def improve(points,cells,regions,config):
-    """2-to-3 and inverse 3-to-2 flips, disjoint cavities per pass.
+    """2-to-3, inverse 3-to-2, opt-in convex 4-to-4 flips.
 
     No new vertices. Only same-material cavities; all external and material
     interface triangles remain exactly the same. No general edge collapse.
@@ -112,6 +116,16 @@ def improve(points,cells,regions,config):
             new=oriented(points,[[d,*face],[e,*face]])
             gain=admissible(points,cells[ids],new,cfg["min_quality"])
             if gain is not None:trials.append((gain,tuple(ids),new,"3-2"))
+        if cfg.get("enable_44",False):
+            from .cavity44 import alternatives
+
+            for edge,ids in all_edges.items():
+                if len(ids)!=4 or len(set(regions[ids]))!=1 or min(a.mean_ratio[ids])>=cfg["target"]:continue
+                old=cells[ids]
+                for diagonal,new in alternatives(points,old):
+                    if diagonal in all_edges:continue
+                    gain=admissible(points,old,new,cfg["min_quality"])
+                    if gain is not None:trials.append((gain,tuple(ids),new,"4-4"))
         used=set();occupied=set();accepted=[]
         for gain,ids,new,kind in sorted(trials,key=lambda v:(-v[0],v[1],v[3])):
             verts=set(cells[list(ids)].ravel())

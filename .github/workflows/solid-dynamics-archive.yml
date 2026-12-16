@@ -4,7 +4,7 @@ on:
     paths:
       - 'eonmesh/solid_dynamics.py'
       - 'eonmesh/solid_dynamics_tangent.py'
-      - 'eonmesh/solid_endpoint_feasibility.py'
+      - 'tests/solid_endpoint_feasibility.py'
       - 'eonmesh/stabilized_continuity.py'
       - 'eonmesh/native_state.py'
       - 'eonmesh/fsi_reference_projection.py'

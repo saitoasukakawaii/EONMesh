@@ -6,6 +6,14 @@
 
 ![EONMesh 0.2.0 在浏览器中对双破口夹层做纵向剖切](docs/workbench.png)
 
+## 可选 C++20 网格内核
+
+[CPP-01～20 构建、示例及适用范围](docs/native-core.md) · Tet4 质量与邻接、批量壁面投影、精确几何谓词、内部边拆分和收缩、2↔3 / 4↔4 翻转及撤销。安装原生扩展后可显式选择 `backend="native"`。默认 Python 路径和安装依赖保持不变。
+
+[CPP-21～35 混合网格、自适应和场映射](docs/native-workflow.md) · 原生扩展 0.2.0 支持 Wedge6 分层、Pyramid5、Tet10、度量细化、节点优化、守恒映射和共形流固界面传力。安装后运行 `python -m tests.verify_cpp_fsi` 验证狭窄管交接流程。
+
+[CPP-36～45 并行与 SDK](docs/native-parallel.md) · 原生扩展 0.3.0 新增 OpenMP、MPI 跨分区细化和负载迁移，以及 EONSim、EONMedImage 和 EONStudio 接口。
+
 ## 从本地工作台开始
 
 在 Linux 或 WSL 的仓库根目录安装。完整环境已在 Linux x86-64、Python 3.12 上验证。Gmsh 可能需要先安装系统库 `libglu1-mesa`。
@@ -83,6 +91,9 @@ eonmesh check out/dissection
 `geometry.type: "labelled_tet"` 接收 EONMedImage 生成的同节点五解剖分区 Tet4 NPZ：标量整数 `format=1`、`points`（配方单位）、零基 `cells`、逐单元 `anatomy`（1 TL、2 FL、3 flap、4 wall、5 tears）、完整外表面 `exterior_faces` 和 `exterior_tags`。所有数组禁止 pickle；不接受未标记流体外表面、重复面或任意非五标签模型。流固界面由单元邻接关系推导，严格检查域连通性、边界边和相反法向。此导入不会平滑、修复或保证患者几何全局无自交；暂不支持该类型的中心线、MMG 与 PDE 优化。
 
 ## 网格质量与工作流（后续开发）
+
+- [EONMesh / EONSim 职责边界](docs/architecture-boundary.md)：网格、几何与守恒传递，不重复开发物理求解器。
+- [四面体 4→4 局部换边](docs/octahedral-flips.md)：可选严格凸八面体质量优化。
 
 - [MMG 分域质量约束及回退](docs/quality-guard.md)
 - [分叉参数扫描、批处理与 EONMedImage v1 导入](docs/batch-medical.md)
