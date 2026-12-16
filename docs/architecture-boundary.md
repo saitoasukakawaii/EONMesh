@@ -38,7 +38,9 @@ no destructive removal or unreviewed cross-repository migration is
 performed. Their production solver responsibilities must be reviewed
 for migration to EONSim or retention as independent validation-only
 tools. Do not extend those experiments into a duplicate physical solver
-inside EONMesh. PR #71 is held as a draft for this reason.
+inside EONMesh. The [PR #71 recovery experiment](solid-endpoint-feasibility.md)
+is confined to the test suite for manufactured perturbations of archived
+checkpoints. It is excluded from the installed package and mesh workflows.
 
 New development focuses on mesh-core topology and quality, robust
 geometry, boundary layers and mixed/high-order elements, scalable

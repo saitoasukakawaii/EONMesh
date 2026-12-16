@@ -4,12 +4,15 @@ on:
     paths:
       - 'eonmesh/solid_dynamics.py'
       - 'eonmesh/solid_dynamics_tangent.py'
+      - 'tests/solid_endpoint_feasibility.py'
       - 'eonmesh/stabilized_continuity.py'
       - 'eonmesh/native_state.py'
       - 'eonmesh/fsi_reference_projection.py'
       - 'tests/test_solid_dynamics.py'
       - 'tests/solid_dynamics_oracle.py'
       - 'tests/solid_dynamics_tangent_oracle.py'
+      - 'tests/solid_endpoint_repair_audit.py'
+      - 'tests/test_solid_endpoint_feasibility.py'
       - 'tests/test_solid_dynamics_tangent_oracle.py'
       - 'tests/verify_solid_dynamics_archive.py'
       - '.github/workflows/solid-dynamics-archive.yml'
@@ -34,7 +37,7 @@ jobs:
           python-version: '3.12'
       - run: |
           python -m pip install . scipy h5py
-          python -m unittest -v tests.test_solid_dynamics tests.test_solid_dynamics_tangent tests.test_solid_dynamics_tangent_oracle
+          python -m unittest -v tests.test_solid_dynamics tests.test_solid_dynamics_tangent tests.test_solid_dynamics_tangent_oracle tests.test_solid_endpoint_feasibility
       - name: Retrieve original accepted source and continuation checkpoints
         env:
           GH_TOKEN: ${{ github.token }}
