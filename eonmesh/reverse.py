@@ -11,10 +11,11 @@ import numpy as np
 
 from .config import load_json, number
 from .reverse_check import digest
-from .reverse_wall import load_wall, port_order
 
 
 def inspect(path, units="mm"):
+    from .reverse_wall import load_wall, port_order
+
     _, _, ports, info = load_wall(path, units)
     return dict(info, default_port_order=port_order(ports))
 
@@ -126,10 +127,6 @@ def reverse(
     progress=None,
 ):
     """Publish only after geometric checks and any requested mesh checks pass."""
-    from .reverse_cage import parameterize, reference
-    from .reverse_fit import reconstruct
-    from .reverse_stl import repaired_stl
-
     dest = Path(destination).absolute()
     if dest.exists() or dest.is_symlink():
         raise FileExistsError(f"output already exists: {dest}")
@@ -162,6 +159,11 @@ def reverse(
         boundary_layer = dict(boundary_layer)
     if max_error is not None:
         max_error = number(max_error, "max error")
+    from .reverse_cage import parameterize, reference
+    from .reverse_fit import reconstruct
+    from .reverse_stl import repaired_stl
+    from .reverse_wall import load_wall, port_order
+
     mmgs, python = _executables(mmgs, freecad_python)
     progress = progress or (lambda msg: None)
     source = Path(source).resolve(strict=True)
