@@ -321,12 +321,17 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> t
     if "algorithm" in config:
         options["Mesh.Algorithm3D"] = algorithm_id(config["algorithm"])
     if "boundary_layer" in config:
-        from . import cad_layers
+        from . import cad_layers, cad_patches
 
-        cad_layers.settings(config)
-        with _model(Path(path), scale, options) as model:
+        profiles, _ = cad_layers.settings(config)
+        surface_options = options.copy()
+        surface_options["Mesh.MeshSizeMin"] = min(
+            options["Mesh.MeshSizeMin"], *(p.get("size", size) for p, _ in profiles)
+        )
+        with _model(Path(path), scale, surface_options) as model:
             exterior = _classify(model, regions, tags)
-            _background(model, balls, [])
+            fields = cad_patches.surface_fields(model, exterior, profiles)
+            _background(model, balls, fields)
             surfaces = cad_layers._surfaces(model, regions, exterior)
         return cad_layers.generate(surfaces, config, scale, options, balls)
     if "near_wall" in config:

@@ -36,6 +36,7 @@ python -m eonmesh reverse-check out/reconstruction --source wall.stl
 | `--size` | CAD 体网格背景目标尺寸。配方启用 Delaunay 直接填充和 Netgen 单元优化 |
 | `--near-wall H W T` | 流体内部在靠近界面的宽度 W 内目标尺寸为 H，经厚度 T 过渡到背景尺寸。使用距离场，不保证固定层数和首层法向高度 |
 | `--boundary-layer H N G` | 在整个共节点界面向流体内生成 N 层 Tet4，首层列高 H 毫米、增长率 G。与 `--near-wall` 互斥，详见 [CAD 指定层高](direct-fsi.md#cad-指定层高) |
+| `--layer-config FILE` | 读取独立的 `boundary_layer` JSON 对象，支持按球形范围或公共面独立设置层高、层数、增长率和面尺寸。与上述两个选项互斥 |
 
 流体域为 10，固体域为 20。入口标签 1，出口依次为 2、100、101 等。界面两侧为 3 和 13。固体入口环为 11，各出口环共用 12，外壁为 14。分区由 BREP 的共享面拓扑和端口位置获得。重新导入独立 STEP 后面编号可能变化。
 
@@ -53,6 +54,8 @@ python -m eonmesh reverse-check out/reconstruction --source wall.stl
 | `recipe.json` | 以 shared.brep 为输入的可复用配方。已有 CAD 配方也可在 geometry 中设 `optimize_netgen` 为 true |
 | `cad.json`、`reverse.json` | CAD 回读、双向拟合误差、接缝法向差、端口分配、输入与输出的 SHA-256 |
 | `mesh/`、`topology.json` | 启用 `--mesh` 时输出分域 MSH、VTU、界面节点映射、质量与严格拓扑报告 |
+
+工作台的「局部流固界面分层」支持多个选区和近壁四面体总数上限。也可以将[局部分层示例](direct-fsi.md#流固界面局部分层)中的对象保存为 `layers.json`，运行 `python -m eonmesh reverse wall.stl --layer-config layers.json --mesh -o out/local`。示例中的坐标和面号只适用于对应示例几何，使用实际模型时请替换。新拟合的曲面编号可能随重建参数变化，首次可按球形范围选区，或先导出 CAD，再用 `eonmesh inspect` 查询共享 BREP 的公共面并修改配方。
 
 工作台可勾选「指定流体侧四面体层高」，或调用以下命令。使用 Python 接口时向 `eonmesh.reverse.reverse` 传入 `boundary_layer={"first_height": 0.16, "layers": 2, "growth": 1.25}`。未加 `--mesh` 时配置写入配方，实际分层和碰撞检查发生在执行 `build` 时。
 

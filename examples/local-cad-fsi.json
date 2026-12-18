@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "cad",
+    "algorithm": "delaunay",
+    "path": "two-solids.brep",
+    "size": 0.48,
+    "volumes": {
+      "10": [
+        1
+      ],
+      "20": [
+        2
+      ]
+    },
+    "surfaces": {
+      "1": [
+        3
+      ],
+      "2": [
+        2
+      ],
+      "11": [
+        6
+      ],
+      "12": [
+        5
+      ]
+    },
+    "boundary_layer": {
+      "patches": [
+        {
+          "ball": {
+            "center": [
+              2,
+              1.8,
+              0
+            ],
+            "radius": 1.15
+          },
+          "size": 0.34,
+          "first_height": 0.065,
+          "layers": 2,
+          "growth": 1.25
+        },
+        {
+          "ball": {
+            "center": [
+              6,
+              0,
+              -1.8
+            ],
+            "radius": 1
+          },
+          "first_height": 0.085,
+          "layers": 1
+        }
+      ]
+    }
+  },
+  "quality": {
+    "min_mean_ratio": 0.05
+  }
+}

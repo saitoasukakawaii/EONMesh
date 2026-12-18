@@ -12,7 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from .config import load_json
 
 
-def _run(data, units, args=None):
+def _run(data, units, args=None, layer=None):
     with TemporaryDirectory(prefix="eonmesh-reverse-") as tmp:
         folder = Path(tmp)
         src = folder / "input.stl"
@@ -22,6 +22,10 @@ def _run(data, units, args=None):
         cmd = [sys.executable, "-m", "eonmesh", command, str(src), "--units", units]
         if args is not None:
             cmd.extend([*args, "-o", str(output)])
+            if layer is not None:
+                path = folder / "layers.json"
+                path.write_text(json.dumps(layer), encoding="utf-8")
+                cmd.extend(["--layer-config", str(path)])
         try:
             job = subprocess.run(
                 cmd, capture_output=True, text=True, encoding="utf8", errors="replace", timeout=3600
@@ -39,6 +43,57 @@ def _run(data, units, args=None):
                 if path.is_file():
                     z.write(path, path.relative_to(output))
         return report, buf.getvalue()
+
+
+def _patch_controls(st):
+    """Collect independent patch recipes in the fitted CAD's millimetres."""
+    count = st.number_input("局部加密区域数", min_value=1, value=1, step=1)
+    specs = []
+    for index in range(count):
+        with st.expander(f"界面选区 {index + 1}", expanded=True):
+            prefix = f"layer-patch-{index}-"
+            mode = st.radio(
+                "选区方式", ["球形范围", "CAD 公共面编号"], horizontal=True, key=prefix + "mode"
+            )
+            if mode == "球形范围":
+                cols = st.columns(4)
+                center = [
+                    col.number_input(axis + " (mm)", value=0.0, format="%.3f", key=prefix + axis)
+                    for axis, col in zip("XYZ", cols)
+                ]
+                r = cols[3].number_input(
+                    "半径 (mm)", min_value=0.001, value=5.0, format="%.3f", key=prefix + "r"
+                )
+                spec = {"ball": dict(center=center, radius=r)}
+            else:
+                raw = st.text_input("共享 BREP 分割后的面编号，用空格分隔", key=prefix + "ids")
+                spec = {"surfaces": [int(v) for v in raw.replace(",", " ").split()]}
+            a, b, c, d = st.columns(4)
+            spec["first_height"] = a.number_input(
+                "首层 (mm)", min_value=0.001, value=0.16, format="%.3f", key=prefix + "h"
+            )
+            spec["layers"] = b.number_input(
+                "层数", min_value=1, max_value=1000, value=2, key=prefix + "n"
+            )
+            spec["growth"] = c.number_input(
+                "增长率", min_value=1.0, max_value=10.0, value=1.25, key=prefix + "g"
+            )
+            size = d.number_input(
+                "面尺寸 (mm)，0 沿用全局值",
+                min_value=0.0,
+                value=0.0,
+                format="%.3f",
+                key=prefix + "s",
+            )
+            if size:
+                spec["size"] = size
+            specs.append(spec)
+    layer = {"patches": specs}
+    budget = st.number_input("近壁四面体数上限，0 表示不限", min_value=0, value=0, step=1000)
+    if budget:
+        layer["max_layer_tetrahedra"] = budget
+    st.caption("仅在选区和相邻过渡三角形生成流体层。球形范围按界面三角形中心判定。")
+    return layer
 
 
 def workbench():
@@ -105,6 +160,7 @@ def workbench():
             if len(values) != 5:
                 raise ValueError("每个球形区域应填写五个数。")
             args.extend(["--patch-ball", *map(str, values)])
+    layer = None
     if st.checkbox("同时生成并校验 Delaunay 四面体网格", value=True):
         args.extend(
             [
@@ -113,7 +169,9 @@ def workbench():
                 str(st.number_input("体网格目标尺寸", min_value=0.001, value=2.35, format="%.3f")),
             ]
         )
-        if st.checkbox("指定流体侧四面体层高", key="reverse-layered"):
+        if st.checkbox("局部流固界面分层", key="reverse-patches"):
+            layer = _patch_controls(st)
+        elif st.checkbox("指定流体侧四面体层高", key="reverse-layered"):
             a, b, c = st.columns(3)
             first = a.number_input("首层高度 (mm)", min_value=0.001, value=0.16, format="%.3f")
             layers = b.number_input("层数", min_value=1, max_value=1000, value=2)
@@ -129,11 +187,11 @@ def workbench():
                 )
             ]
             args.extend(["--near-wall", *map(str, sizes)])
-    token = (key, tuple(args))
+    token = (key, tuple(args), json.dumps(layer))
     if st.button("拟合并导出 STEP", type="primary"):
         st.session_state.pop("wall_result", None)
         with st.spinner("正在拟合并回读验证，复杂模型可能需要数分钟…"):
-            st.session_state.wall_result = (token, *_run(data, units, args))
+            st.session_state.wall_result = (token, *_run(data, units, args, layer))
     result = st.session_state.get("wall_result")
     if not result or result[0] != token:
         return
@@ -172,6 +230,7 @@ def workbench():
                 st.table(
                     [
                         {
+                            "选区": row.get("patch_id", "全界面"),
                             "流体层": row["layer_id"],
                             "最小列高 (mm)": 1000 * row["min_height_m"],
                             "最大列高 (mm)": 1000 * row["max_height_m"],
@@ -184,7 +243,7 @@ def workbench():
         st.plotly_chart(
             figure(
                 {"boundary": boundary, "line": None},
-                "BoundaryID",
+                "InterfacePatch" if layer else "BoundaryID",
                 edges=st.checkbox("网格线", value=True),
             ),
             width="stretch",

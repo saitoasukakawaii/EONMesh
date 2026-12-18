@@ -37,6 +37,8 @@ def main(argv=None):
     wall.add_argument("--near-wall", type=float, nargs=3, metavar=("SIZE", "WIDTH", "TRANSITION"))
     wall.add_argument("--boundary-layer", nargs=3, metavar=("FIRST_MM", "LAYERS", "GROWTH"),
                       help="prescribe fluid-side Tet4 columns from the FSI interface")
+    wall.add_argument("--layer-config", type=Path, metavar="FILE",
+                      help="read a boundary_layer JSON object with local CAD patches (mm)")
     reverse.add_argument("--mesh", action="store_true", help="also build and verify Tet4")
     reverse.add_argument("--mmgs", type=Path)
     reverse.add_argument("--freecad-python", type=Path)
@@ -252,7 +254,11 @@ def main(argv=None):
             if args.command == "wall-ports":
                 report = reconstruction.inspect(args.path, args.units)
             else:
-                layer = None
+                from .config import load_json
+
+                layer = load_json(args.layer_config) if args.layer_config else None
+                if args.layer_config and not isinstance(layer, dict):
+                    raise ValueError("layer-config must be a JSON object")
                 if args.boundary_layer:
                     first, count, growth = args.boundary_layer
                     layer = dict(first_height=float(first), layers=int(count), growth=float(growth))

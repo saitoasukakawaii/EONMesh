@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import meshio
 import numpy as np
 
-from . import __version__, cad_layers, direct
+from . import __version__, cad_layers, cad_patches, direct
 from .config import SCALES, load_json, recipe
 from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
 from .quality import analyze
@@ -41,12 +41,17 @@ def _write_msh(path, domain):
     meshio.write(path, mesh, file_format="gmsh22", binary=False)
 
 
-def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer=None):
+def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer=None, patches=None):
     data = {"RegionID": [regions], "MeanRatio": [a.mean_ratio], "Volume_m3": [a.volumes]}
     if anatomy is not None:
         data["AnatomyID"] = [anatomy]
     if layer is not None:
         data["LayerID"] = [layer]
+    patch_fields = {}
+    if patches is not None:
+        entities, selected, zones = patches
+        data["LayerPatchID"] = [zones]
+        patch_fields = {"CADFaceID": [entities], "LayerPatchID": [selected]}
     sizing = {"TargetSize_m": lines.sample(points)} if lines is not None else {}
     meshio.write_points_cells(
         directory / "volume.vtu",
@@ -62,6 +67,7 @@ def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer
         [("triangle", indices.reshape(-1, 3))],
         point_data={"VolumeNodeID": node_ids + 1},
         cell_data={
+            **patch_fields,
             "BoundaryID": [tags],
             "OtherSideID": [np.where(a.neighbors >= 0, 13, 0)],
             "OwnerRegion": [regions[a.owners]],
@@ -145,6 +151,7 @@ def _stage(directory, cfg, source, scale, threshold):
     points, cells, regions, boundary, *fields = _generate(geom, scale, source, slip_evidence=slip_evidence)
     backend = _layer_backend(geom)
     layer = fields.pop() if backend else None
+    local = fields.pop() if backend is cad_layers and cad_patches.local(geom) else None
     layout = fields[0] if fields and isinstance(fields[0], dict) else None
     anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
@@ -223,10 +230,12 @@ def _stage(directory, cfg, source, scale, threshold):
         )
     for domain in domains:
         _write_msh(directory / (domain.name + ".msh"), domain)
-    _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer)
+    patches = cad_patches.align(local, a) if local is not None else None
+    _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer, patches)
     if layer is not None:
-        _write_json(directory / "direct.json",
-                    backend.audit(geom, scale, points, cells, regions, layer, a, tags))
+        args = (geom, scale, points, cells, regions, layer, a, tags)
+        result = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
+        _write_json(directory / "direct.json", result)
     if layout is not None:
         from .prisms import write
 
@@ -479,9 +488,10 @@ def check(directory):
         raise ValueError("boundary VTU is inconsistent with tetrahedra")
     tags = surface.cell_data["BoundaryID"][0]
     layer = volume.cell_data.get("LayerID", [None])[0]
+    patches = cad_patches.read_fields(cfg["geometry"], volume, surface)
     if backend:
-        expected = backend.audit(cfg["geometry"], SCALES[cfg["units"]], points, cells,
-                                regions, layer, a, tags)
+        args = (cfg["geometry"], SCALES[cfg["units"]], points, cells, regions, layer, a, tags)
+        expected = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
         if not _consistent(load_json(directory/"direct.json"), expected):
             if backend is cad_layers:
                 raise ValueError("inconsistent CAD layer report")

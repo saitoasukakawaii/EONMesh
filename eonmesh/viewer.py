@@ -22,6 +22,7 @@ PRESETS = {
     "阵面推进 · CAD 分域优化": "direct-cad-fsi",
     "Delaunay · CAD 流体近壁加密": "cad-near-wall-fsi",
     "Delaunay · CAD 指定层高": "layered-cad-fsi",
+    "Delaunay · 流固界面局部分层": "local-cad-fsi",
     "主动脉夹层 · 双破口": "dissection",
     "血管分叉 · Y 型": "branch-fsi",
     "棱柱近壁层 · 混合网格": "hybrid",
@@ -205,8 +206,12 @@ def _clip(archive, axis, fraction, field):
 def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     import plotly.graph_objects as go
 
-    surface = field == "BoundaryID"
-    if surface:
+    if field == "InterfacePatch":
+        mesh = data["boundary"]
+        mask = mesh.cell_data["CADFaceID"][0] > 0
+        points, tri = mesh.points, mesh.cells[0].data[mask]
+        values = mesh.cell_data["LayerPatchID"][0][mask]
+    elif field == "BoundaryID":
         points, tri, values = _boundary(data["boundary"])
     elif exact:
         points, tri, values = _clip(data["zip"], axis, cut, field)
@@ -216,6 +221,8 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     fig = go.Figure()
     continuous = field in ("MeanRatio", "MinJacobian_m3")
     names = {"AnatomyID": ANATOMY, "BoundaryID": PATCH, "RegionID": {10: "流体", 20: "固体"}}
+    if field in ("InterfacePatch", "LayerPatchID"):
+        names[field] = {i: "局部选区" if i else "选区以外" for i in np.unique(values)}
     if field == "LayerID":
         names[field] = {i: "流体核心" if i == 0 else ("流体近壁层" if i > 0 else "固体层")
                         for i in np.unique(values)}

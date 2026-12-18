@@ -111,6 +111,9 @@ with mesh_tab:
     views = {"分域剖视": "RegionID", "边界标签": "BoundaryID"}
     if "LayerID" in data["mesh"].cell_data:
         views["流体核心与分层"] = "LayerID"
+    if "LayerPatchID" in data["mesh"].cell_data:
+        views["界面加密选区"] = "InterfacePatch"
+        views["局部分层剖视"] = "LayerPatchID"
     if "anatomy" in report:
         views = {"解剖分区": "AnatomyID", **views}
     if "wedges" in report:
@@ -119,11 +122,12 @@ with mesh_tab:
         views["四面体质量"] = "MeanRatio"
     cols = st.columns([1.65, 0.85, 1.8, 1, 1])
     field = views[cols[0].selectbox("着色", list(views), key="view-" + sample)]
-    axis = cols[1].selectbox("剖切轴", ["Z", "Y", "X"], disabled=field == "BoundaryID")
-    fraction = cols[2].slider("保留比例 (%)", 5, 100, 50, 5, disabled=field == "BoundaryID")
+    surface = field in ("BoundaryID", "InterfacePatch")
+    axis = cols[1].selectbox("剖切轴", ["Z", "Y", "X"], disabled=surface)
+    fraction = cols[2].slider("保留比例 (%)", 5, 100, 50, 5, disabled=surface)
     edges = cols[3].toggle("网格线", value=True)
     vtk = find_spec("vtkmodules") is not None
-    exact = cols[4].toggle("精确剖切", value=vtk, disabled=field == "BoundaryID" or not vtk)
+    exact = cols[4].toggle("精确剖切", value=vtk, disabled=surface or not vtk)
     plot = figure(data, field, "XYZ".index(axis), fraction / 100, edges, exact)
     st.plotly_chart(
         plot,
@@ -131,7 +135,7 @@ with mesh_tab:
         width="stretch",
         config={"displaylogo": False, "scrollZoom": True},
     )
-    mode = "外表面及界面" if field == "BoundaryID" else ("平面剖切" if exact else "按单元中心筛选")
+    mode = "表面视图" if surface else ("平面剖切" if exact else "按单元中心筛选")
     st.caption(f"{mode}　·　拖动旋转，滚轮缩放。显示坐标单位为 mm。")
 with report_tab:
     for key, name in (("direct", "直接四面体划分"), ("cad_slip", "指定面优化"), ("repair", "体网格优化")):

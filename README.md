@@ -17,6 +17,8 @@
 
 对于分叉血管等共享拓扑 CAD，可用 [指定层高的纯四面体配方](examples/layered-cad-fsi.json) 从流固界面向流体内分层。安装 `.[reverse]` 后，运行 `eonmesh build examples/layered-cad-fsi.json -o out/cad-layers`。逆向建模时可加 `--boundary-layer 0.16 2 1.25`。参见 [层高定义、单元数与使用条件](docs/direct-fsi.md#cad-指定层高)。
 
+[流固界面局部分层](docs/direct-fsi.md#流固界面局部分层) 支持按公共 CAD 面编号、球形范围或两者交集分别设置首层高度、层数、增长率与面尺寸。默认只在选区及其边缘过渡区生成近壁 Tet4。用 `eonmesh build examples/local-cad-fsi.json -o out/local` 试跑[双选区示例](examples/local-cad-fsi.json)。
+
 [用法与限制](docs/direct-fsi.md) · [分层管道](examples/direct-fsi.json) · [CAD 阵面推进](examples/direct-cad-fsi.json) · [CAD 流体侧近壁加密](examples/cad-near-wall-fsi.json)
 
 ## 可选 C++20 网格内核

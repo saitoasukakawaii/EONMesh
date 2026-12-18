@@ -150,6 +150,13 @@ class LayerMeshTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "LayerID"):
             replay()
 
+    def test_legacy_full_wall_height_rounding_in_si_units(self):
+        self.geom["boundary_layer"].update(first_height=0.16, growth=1.25)
+        self.generate()
+        offsets = np.array([0.0, 0.16, 0.36]) * 0.001
+        actual = load_json(self.out / "direct.json")["measurements"]
+        self.assertEqual([r["target_height_m"] for r in actual], list(np.diff(offsets)))
+
     def test_impossible_offset_rejected_before_volume_fill(self):
         self.geom["boundary_layer"]["first_height"] = 10
         with patch.object(

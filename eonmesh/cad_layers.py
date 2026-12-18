@@ -6,9 +6,9 @@ constrained Delaunay volumes and insert the prescribed interface columns.
 
 import numpy as np
 
+from . import cad_patches
 from .collision import check_intersections
-from .config import FLUID, SOLID, WALL, keys, number
-from .layers import fractions
+from .config import FLUID, SOLID, WALL
 from .quality import _metrics
 from .surface import _directions, normals
 from .surface_layers import port_geometry
@@ -20,22 +20,15 @@ def enabled(geom):
 
 def settings(geom):
     layer = geom["boundary_layer"]
-    keys(layer, ("layers", "first_height"), ("growth", "smoothing_iterations"))
+    profiles = cad_patches.profiles(geom)
     if any(name in geom for name in ("near_wall", "surface_slip")):
         raise ValueError("CAD boundary_layer cannot be combined with near_wall or surface_slip")
     if geom.get("algorithm", "delaunay") != "delaunay" or geom.get("kernel", "python") != "python":
         raise ValueError("CAD boundary_layer requires Delaunay and the Python kernel")
-    first = number(layer["first_height"], "first_height")
-    growth = number(layer.get("growth", 1.0), "growth")
-    if growth < 1:
-        raise ValueError("growth must be at least one from wall to core")
-    f = fractions(layer["layers"], growth)
     smooth = layer.get("smoothing_iterations", 4)
     if type(smooth) is not int or not 0 <= smooth <= 100:
         raise ValueError("smoothing_iterations must be in [0,100]")
-    if f[1] <= 0 or not np.isfinite(first / f[1]):
-        raise ValueError("unrepresentable CAD boundary layer")
-    return f * (first / f[1]), smooth
+    return profiles, smooth
 
 
 def _oriented(points, faces):
@@ -63,6 +56,7 @@ def _surfaces(model, regions, exterior):
     points = xyz.reshape(-1, 3)[order]
     faces = []
     tags = []
+    entities = []
     for _, entity in model.getEntities(2):
         types, _, nodes = mesh.getElements(2, entity)
         if list(types) != [2]:
@@ -72,7 +66,8 @@ def _surfaces(model, regions, exterior):
             raise ValueError("CAD surface has an unknown vertex")
         faces.append(idx.reshape(-1, 3))
         tags.append(np.full(len(faces[-1]), exterior.get(entity, WALL)))
-    return points, np.vstack(faces), np.concatenate(tags)
+        entities.append(np.full(len(faces[-1]), entity))
+    return points, np.vstack(faces), np.concatenate(tags), np.concatenate(entities)
 
 
 def _move_ports(points, tri, anchors, displacement):
@@ -106,26 +101,7 @@ def _rim_edges(edge_tags):
     return np.array(pairs), np.array(tags)
 
 
-def _band(wall, rims, upper, lower):
-    # A single vertex order gives matching diagonals across adjoining columns.
-    base = np.sort(wall, axis=1)
-    i, j, k = wall.T
-    reverse = (i > j) ^ (j > k) ^ (i > k)
-    a, b, c = lower[base].T
-    u, v, w = upper[base].T
-    block = np.column_stack((a, b, c, w, a, v, b, w, a, u, v, w)).reshape(-1, 3, 4)
-    block[reverse] = block[reverse][:, :, [1, 0, 2, 3]]
-    i, j = np.sort(rims, axis=1).T
-    ends = np.vstack(
-        [
-            np.column_stack((lower[i], lower[j], upper[j])),
-            np.column_stack((lower[i], upper[i], upper[j])),
-        ]
-    )
-    return block.reshape(-1, 4), ends
-
-
-def _fill(points, core, solid, options, balls):
+def _fill(points, core, solid, options, balls, common=None):
     from . import cad
 
     config = {
@@ -139,13 +115,22 @@ def _fill(points, core, solid, options, balls):
         if balls:
             cad._background(model, balls, [])
         volumes = {}
-        for label, tri in ((FLUID, core), (SOLID, solid)):
+        used = np.zeros(len(points), bool)
+
+        def surface(tri):
             face = model.addDiscreteEntity(2)
             ids = np.unique(tri)
-            model.mesh.addNodes(2, face, ids + 1, points[ids].ravel())
+            ids = ids[~used[ids]]
+            if len(ids):
+                model.mesh.addNodes(2, face, ids + 1, points[ids].ravel())
+                used[ids] = True
             model.mesh.addElementsByType(face, 2, [], (tri + 1).ravel())
-            volume = model.geo.addVolume([model.geo.addSurfaceLoop([face])])
-            volumes[volume] = label
+            return face
+
+        shared = [surface(common)] if common is not None and len(common) else []
+        for label, tri in ((FLUID, core), (SOLID, solid)):
+            loop = model.geo.addSurfaceLoop([surface(tri), *shared])
+            volumes[model.geo.addVolume([loop])] = label
         model.geo.synchronize()
         if len(model.mesh.getElements(3)[0]):
             raise ValueError("unexpected preexisting volume mesh")
@@ -157,39 +142,50 @@ def _fill(points, core, solid, options, balls):
 
 
 def generate(data, config, scale, options, balls):
-    offsets, smooth = settings(config)
-    points, tri, tags = data
+    profiles, smooth = settings(config)
+    points, tri, tags, entities = data
     fluid = (tags == 1) | (tags == 2) | (tags == WALL) | (tags >= 100)
     faces = _oriented(points, tri[fluid])
     ftag = tags[fluid]
     caps = faces[ftag != WALL]
     wall = faces[ftag == WALL]
-    solid = _oriented(points, tri[(~fluid) | (tags == WALL)])
+    solid_mask = (~fluid) | (tags == WALL)
+    solid = _oriented(points, tri[solid_mask])
     nodes = np.unique(wall)
     planes, edges = port_geometry(points, faces, ftag, nodes)
     rims, rim_tags = _rim_edges(edges)
     directions = _directions(points, wall, nodes, planes, smooth, "angle")
-    displacement = np.zeros_like(points)
-    displacement[nodes] = -directions * offsets[-1]
-    _move_ports(points, caps, nodes, displacement)
-    # Number both prescribed surfaces before all free volume vertices.
-    solid_ids = np.unique(solid)
-    core_ids = np.unique(faces)
-    upper = np.full(len(points), -1, dtype=np.int64)
-    lower = upper.copy()
+
+    # File order: interface, active column tips, shell vertices, free volume
+    # nodes and finally intermediate column nodes in increasing layer order.
     n = len(nodes)
+    upper = np.full(len(points), -1, dtype=np.int64)
     upper[nodes] = np.arange(n)
-    lower[nodes] = n + np.arange(n)
-    rest = np.setdiff1d(solid_ids, nodes)
-    other = np.setdiff1d(core_ids, nodes)
-    upper[rest] = 2 * n + np.arange(len(rest))
-    lower[other] = 2 * n + len(rest) + np.arange(len(other))
+    ids = entities[tags == WALL]
+    wall = upper[wall]
+    rims = upper[rims]
+    plan = cad_patches.plan(
+        points[nodes], wall, ids, profiles, config["boundary_layer"].get("max_layer_tetrahedra")
+    )
+    active = plan.zone > 0
+    displaced = np.zeros_like(points)
+    displaced[nodes] = -directions * plan.depths[:, None]
+    if np.any(displaced[np.unique(caps)]):
+        _move_ports(points, caps, nodes, displaced)
+    rest = np.setdiff1d(solid, nodes)
+    other = np.setdiff1d(faces, nodes)
+    lower = np.full_like(upper, -1)
+    lower[nodes] = plan.top
+    offset = n + int(active.sum())
+    upper[rest] = offset + np.arange(len(rest))
+    lower[other] = offset + len(rest) + np.arange(len(other))
+    tips = nodes[active]
     xyz = np.vstack(
         (
             points[nodes],
-            points[nodes] + displacement[nodes],
+            points[tips] + displaced[tips],
             points[rest],
-            (points + displacement)[other],
+            points[other] + displaced[other],
         )
     )
     if np.any(np.einsum("ij,ij->i", normals(xyz, lower[faces]), normals(points, faces)) <= 0):
@@ -198,29 +194,29 @@ def generate(data, config, scale, options, balls):
     boundary_tags = [tags[~fluid], ftag[ftag != WALL]]
     extra = []
     blocks = []
-    shells = [upper[solid], lower[faces]]
-    start = upper
-    for level, dist in enumerate(offsets[1:], 1):
-        if level == len(offsets) - 1:
-            end = lower
-        else:
-            end = np.full_like(upper, -1)
-            end[nodes] = len(xyz) + len(extra) * n + np.arange(n)
-            extra.append(points[nodes] - dist * directions)
-            shells.append(end[wall])
-        cells, strip = _band(wall, rims, start, end)
+    patches = []
+    shells = [upper[solid], lower[caps]]
+    reserved = len(xyz)
+    for level, start, end, moving, distance in plan.steps(reserved):
+        if len(moving):
+            extra.append(points[nodes[moving]] - directions[moving] * distance[moving, None])
+        cells, owners, strip, keep, changed = cad_patches.band(wall, rims, start, end, plan.zone)
         blocks.append(cells)
+        patches.append(owners)
         boundary_faces.append(strip)
-        boundary_tags.append(np.tile(rim_tags, 2))
-        shells.append(strip)
-        start = end
+        boundary_tags.append(np.tile(rim_tags, 2)[keep])
+        shells.extend([end[wall[changed]], strip])
     test = np.vstack([xyz, *extra])
     for block in blocks:
         _metrics(test, block)
     check_intersections(test, np.vstack(shells), context="CAD boundary layers")
-    reserved = len(xyz)
-    xyz, tets, regions = _fill(xyz, lower[faces], upper[solid], options, balls)
-    # Move internal column IDs past the two unstructured volume interiors.
+
+    # Unlayered triangles belong to both closed shells exactly once.
+    shared = ~active[wall].any(axis=1)
+    omit = np.zeros(len(solid), bool)
+    omit[tags[solid_mask] == WALL] = shared
+    core = np.vstack([lower[caps], plan.top[wall[~shared]]])
+    xyz, tets, regions = _fill(xyz, core, upper[solid[~omit]], options, balls, wall[shared])
     for block in [*blocks, *boundary_faces]:
         block[block >= reserved] += len(xyz) - reserved
     xyz = np.vstack([xyz, *extra])
@@ -236,13 +232,17 @@ def generate(data, config, scale, options, balls):
             *[np.full(len(block), k + 1, dtype=np.int64) for k, block in enumerate(blocks)],
         ]
     )
-    return (
-        xyz * scale,
-        np.vstack([tets, *blocks]),
-        np.where(layer < 0, SOLID, FLUID),
-        boundary,
-        layer,
-    )
+    data = (xyz * scale, np.vstack([tets, *blocks]), np.where(layer < 0, SOLID, FLUID), boundary)
+    if cad_patches.local(config):
+        mapping = dict(
+            zip(
+                map(tuple, np.sort(wall, axis=1).tolist()),
+                zip(ids.tolist(), plan.selected.tolist()),
+            )
+        )
+        patch_ids = np.concatenate([np.zeros(len(tets), dtype=np.int32), *patches])
+        return (*data, (mapping, patch_ids), layer)
+    return (*data, layer)
 
 
 def _canonical(tets):
@@ -250,82 +250,156 @@ def _canonical(tets):
     return rows[np.lexsort(rows.T)]
 
 
-def audit(geom, scale, points, cells, regions, layer, analysis, tags):
-    """Replay column displacement, tetrahedra and rim labels from the exported mesh."""
-    offsets, smooth = settings(geom)
-    offsets *= scale
-    count = len(offsets) - 1
+def audit(geom, scale, points, cells, regions, layer, analysis, tags, fields=None):
+    """Rebuild a sparse layer layout without requiring Gmsh or the input file."""
+    import hashlib
+
+    specs, smooth = settings(geom)
+    interface = analysis.neighbors >= 0
+    if cad_patches.local(geom):
+        if fields is None:
+            raise ValueError("missing CAD patch data")
+        entity, selection, zones = fields
+    else:
+        # Legacy full-wall bundles contain only LayerID. Treat the wall as
+        # one implicit patch so both formats share the same connectivity audit.
+        if layer is None:
+            raise ValueError("missing CAD LayerID")
+        entity = selection = interface.astype(np.int32)
+        zones = (layer > 0).astype(np.int32)
+    for data, shape in [
+        (entity, interface.shape),
+        (selection, interface.shape),
+        (zones, regions.shape),
+        (layer, regions.shape),
+    ]:
+        if data is None or data.shape != shape or data.dtype.kind != "i":
+            raise ValueError("invalid CAD layer labels")
     if (
-        layer is None
-        or layer.shape != regions.shape
-        or layer.dtype.kind != "i"
-        or set(layer) != set(range(-1, count + 1))
+        not np.array_equal(interface, tags == WALL)
+        or not np.array_equal(interface, entity > 0)
+        or np.any(entity[~interface])
+        or np.any(selection[~interface])
         or not np.array_equal(regions, np.where(layer < 0, SOLID, FLUID))
+        or np.any(zones[layer <= 0])
+        or not np.array_equal(zones > 0, layer > 0)
     ):
-        raise ValueError("invalid CAD LayerID or region assignment")
-    fluid = regions[analysis.owners] == FLUID
-    faces = analysis.faces[fluid]
-    physical = tags[fluid]
-    interface = analysis.neighbors[fluid] >= 0
-    if not np.array_equal(interface, physical == WALL):
-        raise ValueError("invalid CAD layer interface tag")
-    wall = faces[interface]
+        raise ValueError("inconsistent CAD layer interface, LayerID or physical regions")
+    wall = analysis.faces[interface]
     nodes = np.unique(wall)
     n = len(nodes)
-    if not n or not np.array_equal(nodes, np.arange(n)) or (count + 1) * n > len(points):
-        raise ValueError("invalid CAD layer node layout")
-    planes, edges = port_geometry(points, faces, physical, nodes)
+    if not n or not np.array_equal(nodes, np.arange(n)):
+        raise ValueError("invalid CAD wall node layout")
+    layout = cad_patches.plan(
+        points[nodes] / scale,
+        wall,
+        entity[interface],
+        specs,
+        geom["boundary_layer"].get("max_layer_tetrahedra"),
+    )
+    count = int(layout.counts.max())
+    m = int(np.count_nonzero(layout.zone))
+    middle = len(points) - layout.intermediate
+    if (
+        not np.array_equal(layout.selected, selection[interface])
+        or middle < n + m
+        or set(layer) != set(range(-1, count + 1))
+    ):
+        raise ValueError("invalid CAD layer patch selection or LayerID")
+    column_nodes = np.r_[0 : n + m, middle : len(points)]
+    for region, expected in ((-1, nodes), (0, np.sort(layout.top))):
+        if not np.array_equal(np.intersect1d(cells[layer == region], column_nodes), expected):
+            raise ValueError("invalid CAD core or solid column contact")
+    fluid = regions[analysis.owners] == FLUID
+    planes, edges = port_geometry(points, analysis.faces[fluid], tags[fluid], nodes)
     rims, rim_tags = _rim_edges(edges)
     directions = _directions(points, wall, nodes, planes, smooth, "angle")
-    boundary = dict(
-        zip(map(tuple, np.sort(faces[~interface], axis=1).tolist()), physical[~interface])
-    )
-    # File convention: wall, core contact, free nodes, then intermediate shells.
-    middle = len(points) - (count - 1) * n
-    column_nodes = np.r_[0 : 2 * n, middle : len(points)]
-    for region, expected in ((-1, nodes), (0, nodes + n)):
-        if not np.array_equal(np.intersect1d(cells[layer == region], column_nodes), expected):
-            raise ValueError("invalid CAD core or solid layer contact")
-    start = nodes
-    measurements = []
-    for level, depth in enumerate(offsets[1:], 1):
-        end = nodes + n if level == count else nodes + middle + (level - 1) * n
-        target = points[nodes] - depth * directions
-        error = np.linalg.norm(points[end] - target, axis=1)
-        height = depth - offsets[level - 1]
-        if np.max(error) > 1.0e-7 * offsets[1]:
-            raise ValueError("CAD layer node left the prescribed offset")
-        block, strip = _band(wall, rims, start, end)
-        if not np.array_equal(_canonical(cells[layer == level]), _canonical(block)):
-            raise ValueError("CAD layer tetrahedra do not match the interface")
-        if any(
-            boundary.get(tuple(face)) != tag
-            for face, tag in zip(np.sort(strip, axis=1).tolist(), np.tile(rim_tags, 2))
-        ):
-            raise ValueError("CAD layer port strip tag mismatch")
-        lengths = np.linalg.norm(points[end] - points[start], axis=1)
-        measurements.append(
+    ports = fluid & ~interface
+    boundary = dict(zip(map(tuple, np.sort(analysis.faces[ports], axis=1).tolist()), tags[ports]))
+    rows = []
+    patches = []
+    for k, (p, d) in enumerate(specs, 1):
+        patches.append(
             dict(
-                layer_id=level,
-                tetrahedra=len(block),
-                target_height_m=float(height),
-                min_height_m=float(lengths.min()),
-                max_height_m=float(lengths.max()),
-                max_offset_error_m=float(error.max()),
-                min_mean_ratio=float(analysis.mean_ratio[layer == level].min()),
+                patch_id=k,
+                columns=int((layout.zone == k).sum()),
+                selected_triangles=int((layout.selected == k).sum()),
+                layers=len(d) - 1,
+                first_height_m=float(d[1] * scale),
+                growth=p.get("growth", 1.0),
+                total_thickness_m=float(d[-1] * scale),
+                tetrahedra=int((zones == k).sum()),
             )
         )
-        start = end
+    for level, start, end, _, depth in layout.steps(middle):
+        block, owners, strip, keep, _ = cad_patches.band(wall, rims, start, end, layout.zone)
+        actual = layer == level
+        if actual.sum() != len(block) or any(
+            boundary.get(tuple(face)) != tag
+            for face, tag in zip(np.sort(strip, axis=1).tolist(), np.tile(rim_tags, 2)[keep])
+        ):
+            raise ValueError("CAD layer count or port strip mismatch")
+        for k, (_, d) in enumerate(specs, 1):
+            if level >= len(d):
+                continue
+            idx = np.flatnonzero(layout.zone == k)
+            target = points[idx] - scale * depth[idx, None] * directions[idx]
+            error = np.linalg.norm(points[end[idx]] - target, axis=1)
+            if error.max() > 1.0e-7 * scale * d[1]:
+                raise ValueError("CAD layer node left the prescribed local offset")
+            mask = actual & (zones == k)
+            if not np.array_equal(_canonical(cells[mask]), _canonical(block[owners == k])):
+                raise ValueError("CAD local tetrahedra or LayerPatchID mismatch")
+            height = np.linalg.norm(points[end[idx]] - points[start[idx]], axis=1)
+            rows.append(
+                dict(
+                    patch_id=k,
+                    layer_id=level,
+                    tetrahedra=int(mask.sum()),
+                    target_height_m=float(scale * (d[level] - d[level - 1])),
+                    min_height_m=float(height.min()),
+                    max_height_m=float(height.max()),
+                    max_offset_error_m=float(error.max()),
+                    min_mean_ratio=float(analysis.mean_ratio[mask].min()),
+                )
+            )
+    if fields is None:
+        # Original full-wall receipts computed the differences in SI units.
+        # Preserve their exact rounding when replaying an existing bundle.
+        thickness = np.diff(specs[0][1] * scale)
+        for row, height in zip(rows, thickness, strict=True):
+            row.pop("patch_id")
+            row["target_height_m"] = float(height)
+        return dict(
+            algorithm="delaunay",
+            layers=count,
+            columns=n,
+            triangles_per_shell=len(wall),
+            first_height_m=patches[0]["first_height_m"],
+            growth=patches[0]["growth"],
+            total_thickness_m=patches[0]["total_thickness_m"],
+            smoothing_iterations=smooth,
+            core_tetrahedra=int((layer == 0).sum()),
+            solid_tetrahedra=int((layer == -1).sum()),
+            measurements=rows,
+        )
+    touched = (layout.zone[wall] > 0).any(axis=1)
+    identified = np.column_stack([np.sort(wall, axis=1), entity[interface]])
+    ordered = identified[np.lexsort(identified.T)].astype("<i8")
     return dict(
         algorithm="delaunay",
         layers=count,
-        columns=n,
-        triangles_per_shell=len(wall),
-        first_height_m=float(offsets[1]),
-        growth=geom["boundary_layer"].get("growth", 1.0),
-        total_thickness_m=float(offsets[-1]),
+        columns=m,
+        interface_nodes=n,
+        interface_triangles=len(wall),
+        unlayered_triangles=int((~touched).sum()),
+        transition_triangles=int((touched & (layout.selected == 0)).sum()),
+        layer_tetrahedra=int((layer > 0).sum()),
+        full_coverage_tetrahedra=3 * len(wall) * count,
         smoothing_iterations=smooth,
         core_tetrahedra=int((layer == 0).sum()),
         solid_tetrahedra=int((layer == -1).sum()),
-        measurements=measurements,
+        patches=patches,
+        measurements=rows,
+        cad_faces_sha256=hashlib.sha256(ordered.tobytes()).hexdigest(),
     )

@@ -158,7 +158,7 @@ def reverse(
 
         if near is not None:
             raise ValueError("choose either near-wall or boundary-layer")
-        settings({"boundary_layer": boundary_layer})
+        settings({"boundary_layer": boundary_layer, "size": size})
         boundary_layer = dict(boundary_layer)
     if max_error is not None:
         max_error = number(max_error, "max error")
