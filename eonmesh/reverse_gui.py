@@ -113,7 +113,14 @@ def workbench():
                 str(st.number_input("体网格目标尺寸", min_value=0.001, value=2.35, format="%.3f")),
             ]
         )
-        if st.checkbox("流体侧近壁加密"):
+        if st.checkbox("指定流体侧四面体层高", key="reverse-layered"):
+            a, b, c = st.columns(3)
+            first = a.number_input("首层高度 (mm)", min_value=0.001, value=0.16, format="%.3f")
+            layers = b.number_input("层数", min_value=1, max_value=1000, value=2)
+            growth = c.number_input("向流体核心的增长率", min_value=1.0, max_value=10.0, value=1.25)
+            st.caption("沿平滑后的内向节点方向测量层高。偏移面相交或单元翻转时会停止生成。")
+            args.extend(["--boundary-layer", str(first), str(layers), str(growth)])
+        elif st.checkbox("流体侧近壁加密"):
             cols = st.columns(3)
             sizes = [
                 col.number_input(name, min_value=0.001, value=value, format="%.3f")
@@ -160,6 +167,20 @@ def workbench():
             file = Path(tmp) / "boundaries.vtu"
             file.write_bytes(z.read("mesh/boundaries.vtu"))
             boundary = meshio.read(file)
+            if "mesh/direct.json" in z.namelist():
+                layers = json.loads(z.read("mesh/direct.json"))
+                st.table(
+                    [
+                        {
+                            "流体层": row["layer_id"],
+                            "最小列高 (mm)": 1000 * row["min_height_m"],
+                            "最大列高 (mm)": 1000 * row["max_height_m"],
+                            "四面体": row["tetrahedra"],
+                            "最低 Mean Ratio": row["min_mean_ratio"],
+                        }
+                        for row in layers["measurements"]
+                    ]
+                )
         st.plotly_chart(
             figure(
                 {"boundary": boundary, "line": None},

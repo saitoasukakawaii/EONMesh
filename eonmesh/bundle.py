@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import meshio
 import numpy as np
 
-from . import __version__, direct
+from . import __version__, cad_layers, direct
 from .config import SCALES, load_json, recipe
 from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
 from .quality import analyze
@@ -130,12 +130,21 @@ def _generate(geometry, scale, source, *, slip_evidence=None):
     return cad.generate(geometry, scale, source, slip_evidence=slip_evidence)
 
 
+def _layer_backend(geom):
+    if direct.enabled(geom):
+        return direct
+    if cad_layers.enabled(geom):
+        return cad_layers
+    return None
+
+
 def _stage(directory, cfg, source, scale, threshold):
     digest = _hash(source) if source else None
     geom = cfg["geometry"]
     slip_evidence = {} if "surface_slip" in geom else None
     points, cells, regions, boundary, *fields = _generate(geom, scale, source, slip_evidence=slip_evidence)
-    layer = fields.pop() if direct.enabled(geom) else None
+    backend = _layer_backend(geom)
+    layer = fields.pop() if backend else None
     layout = fields[0] if fields and isinstance(fields[0], dict) else None
     anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
@@ -217,7 +226,7 @@ def _stage(directory, cfg, source, scale, threshold):
     _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer)
     if layer is not None:
         _write_json(directory / "direct.json",
-                    direct.audit(geom, scale, points, cells, regions, layer, a, tags))
+                    backend.audit(geom, scale, points, cells, regions, layer, a, tags))
     if layout is not None:
         from .prisms import write
 
@@ -234,7 +243,7 @@ def _stage(directory, cfg, source, scale, threshold):
     if geom["type"] == "cad":
         versions.append("gmsh")
     if layer is not None:
-        versions += ["gmsh", "scipy"]
+        versions += ["libigl", "scipy"] if backend is cad_layers else ["gmsh", "scipy"]
     if geom["type"] == "dissection":
         versions.append("scipy")
     if lines is not None:
@@ -338,7 +347,8 @@ def check(directory):
         "eonsim.json",
     }
     cfg = load_json(directory / "recipe.json")
-    if direct.enabled(cfg["geometry"]):
+    backend = _layer_backend(cfg["geometry"])
+    if backend:
         required.add("direct.json")
     elif "boundary_layer" in cfg["geometry"]:
         from .prisms import FILES
@@ -469,10 +479,12 @@ def check(directory):
         raise ValueError("boundary VTU is inconsistent with tetrahedra")
     tags = surface.cell_data["BoundaryID"][0]
     layer = volume.cell_data.get("LayerID", [None])[0]
-    if direct.enabled(cfg["geometry"]):
-        expected = direct.audit(cfg["geometry"], SCALES[cfg["units"]], points, cells,
+    if backend:
+        expected = backend.audit(cfg["geometry"], SCALES[cfg["units"]], points, cells,
                                 regions, layer, a, tags)
         if not _consistent(load_json(directory/"direct.json"), expected):
+            if backend is cad_layers:
+                raise ValueError("inconsistent CAD layer report")
             raise ValueError("inconsistent direct tube layer report")
     elif layer is not None:
         raise ValueError("unexpected LayerID on a non-direct mesh")
@@ -487,7 +499,7 @@ def check(directory):
         verify(directory, after_slip, cells, regions, cfg["geometry"]["surface_slip"],
                physical_tags=tags, layer=layer)
     domains = split(points, cells, regions, a, tags)
-    if "boundary_layer" in cfg["geometry"] and not direct.enabled(cfg["geometry"]):
+    if "boundary_layer" in cfg["geometry"] and not backend:
         from .prisms import verify
 
         verify(directory, points, cells, regions, a, tags, cfg["geometry"], scale=SCALES[cfg["units"]])

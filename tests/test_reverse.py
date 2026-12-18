@@ -120,6 +120,8 @@ class WallTests(unittest.TestCase):
             dict(max_error=float("nan")),
             dict(near=(1, 2)),
             dict(near=(5, 1, 1)),
+            dict(boundary_layer={"first_height": 0.15, "layers": 0}),
+            dict(near=(1, 1, 1), boundary_layer={"first_height": 0.15, "layers": 1}),
             dict(balls=[[0, 0, 0, 1, 8]]),
         ):
             with self.assertRaises(ValueError):
@@ -244,8 +246,10 @@ class WallTests(unittest.TestCase):
         self.assertEqual(len(app.table), 1)
         for item, value in zip(app.number_input, [2.5, 2.5, 0.4, 1.2]):
             item.set_value(value)
+        app.checkbox(key="reverse-layered").check().run()
         app.button[0].click().run()
         self.assertFalse(list(app.exception) + list(app.error))
+        self.assertEqual(len(app.table[-1].value), 2)
         self.assertEqual(len(app.get("plotly_chart")), 1)
         self.assertEqual(len(app.get("download_button")), 1)
         app.number_input[0].set_value(2.8).run()

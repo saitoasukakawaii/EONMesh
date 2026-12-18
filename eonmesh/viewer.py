@@ -21,6 +21,7 @@ PRESETS = {
     "非结构四面体 · 分层 FSI": "direct-fsi",
     "阵面推进 · CAD 分域优化": "direct-cad-fsi",
     "Delaunay · CAD 流体近壁加密": "cad-near-wall-fsi",
+    "Delaunay · CAD 指定层高": "layered-cad-fsi",
     "主动脉夹层 · 双破口": "dissection",
     "血管分叉 · Y 型": "branch-fsi",
     "棱柱近壁层 · 混合网格": "hybrid",

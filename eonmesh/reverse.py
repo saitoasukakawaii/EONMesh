@@ -48,7 +48,7 @@ def _worker(python, folder):
         )
 
 
-def _recipe(folder, ports, order, size, near):
+def _recipe(folder, ports, order, size, near, boundary_layer=None):
     from .cad import _model, _topology
 
     report = load_json(folder / "cad.json")
@@ -96,6 +96,8 @@ def _recipe(folder, ports, order, size, near):
     )
     if near is not None:
         geometry["near_wall"] = dict(zip(("size", "thickness", "transition"), near))
+    if boundary_layer is not None:
+        geometry["boundary_layer"] = boundary_layer
     return dict(version=1, units="mm", geometry=geometry)
 
 
@@ -116,6 +118,7 @@ def reverse(
     balls=None,
     size=2.35,
     near=None,
+    boundary_layer=None,
     max_error=None,
     mmgs=None,
     freecad_python=None,
@@ -150,6 +153,13 @@ def reverse(
         near = [number(x, "near-wall") for x in near]
         if near[0] >= size:
             raise ValueError("near-wall size must be smaller than size")
+    if boundary_layer is not None:
+        from .cad_layers import settings
+
+        if near is not None:
+            raise ValueError("choose either near-wall or boundary-layer")
+        settings({"boundary_layer": boundary_layer})
+        boundary_layer = dict(boundary_layer)
     if max_error is not None:
         max_error = number(max_error, "max error")
     mmgs, python = _executables(mmgs, freecad_python)
@@ -198,7 +208,7 @@ def reverse(
         progress("Sewing STEP solids and sharing BREP faces")
         _worker(python, base)
         report["cad"] = load_json(out / "cad.json")
-        cfg = _recipe(out, ports, order, size, near)
+        cfg = _recipe(out, ports, order, size, near, boundary_layer)
         _save(out / "recipe.json", cfg)
         if mesh:
             from .bundle import build, check

@@ -271,10 +271,24 @@ def _extract(mesh, regions, exterior, scale, *, native=False):
     return points, np.vstack(cells), np.concatenate(labels), boundary
 
 
+def _background(model, balls, fields):
+    field = model.mesh.field
+    for ball in balls:
+        index = field.add("Ball")
+        for key, value in ball.items():
+            field.setNumber(index, key, value)
+        fields.append(index)
+    if fields:
+        background = field.add("Min")
+        field.setNumbers(background, "FieldsList", fields)
+        field.setAsBackgroundMesh(background)
+
+
 def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> tuple:
     """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
     keys(config, ("type", "path", "size", "volumes", "surfaces"),
-         ("refinement_balls", "surface_slip", "algorithm", "near_wall", "kernel", "optimize_netgen"))
+         ("refinement_balls", "surface_slip", "algorithm", "near_wall", "kernel", "optimize_netgen",
+          "boundary_layer"))
     if config.get("kernel", "python") not in ("python", "native"):
         raise ValueError("CAD kernel must be python or native")
     if "surface_slip" in config:
@@ -306,6 +320,15 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> t
             options["Mesh.OptimizeThreshold"] = 0.5
     if "algorithm" in config:
         options["Mesh.Algorithm3D"] = algorithm_id(config["algorithm"])
+    if "boundary_layer" in config:
+        from . import cad_layers
+
+        cad_layers.settings(config)
+        with _model(Path(path), scale, options) as model:
+            exterior = _classify(model, regions, tags)
+            _background(model, balls, [])
+            surfaces = cad_layers._surfaces(model, regions, exterior)
+        return cad_layers.generate(surfaces, config, scale, options, balls)
     if "near_wall" in config:
         if options.setdefault("Mesh.Algorithm3D", 1) != 1:
             raise ValueError("near_wall requires the CAD delaunay algorithm")
@@ -314,19 +337,10 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> t
         options["Mesh.MeshSizeMin"] = min(options["Mesh.MeshSizeMin"], number(near["size"], "near_wall.size"))
     with _model(Path(path), scale, options) as model:
         exterior = _classify(model, regions, tags)
-        field = model.mesh.field
         fields = []
         if "near_wall" in config:
             fields.append(_near_wall(model, config["near_wall"], regions, size))
-        for ball in balls:
-            index = field.add("Ball")
-            for key, value in ball.items():
-                field.setNumber(index, key, value)
-            fields.append(index)
-        if fields:
-            background = field.add("Min")
-            field.setNumbers(background, "FieldsList", fields)
-            field.setAsBackgroundMesh(background)
+        _background(model, balls, fields)
         model.mesh.generate(3)
         data = _extract(model.mesh, regions, exterior, scale, native=config.get("kernel") == "native")
         if "surface_slip" in config:

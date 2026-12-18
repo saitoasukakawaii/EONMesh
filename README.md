@@ -15,6 +15,8 @@
 安装 `python -m pip install ".[direct]"`，运行 `python -m eonmesh build examples/direct-fsi.json -o out/direct`。
 工作台在 Gmsh 和 SciPy 可用时默认打开「非结构四面体 · 分层 FSI」。选择 Delaunay 或 Frontal，直接对共用三角面的各个体域进行三维剖分。管道支持独立的流体径向层、固体层、选定端面优化与物理域内部优化。
 
+对于分叉血管等共享拓扑 CAD，可用 [指定层高的纯四面体配方](examples/layered-cad-fsi.json) 从流固界面向流体内分层。安装 `.[reverse]` 后，运行 `eonmesh build examples/layered-cad-fsi.json -o out/cad-layers`。逆向建模时可加 `--boundary-layer 0.16 2 1.25`。参见 [层高定义、单元数与使用条件](docs/direct-fsi.md#cad-指定层高)。
+
 [用法与限制](docs/direct-fsi.md) · [分层管道](examples/direct-fsi.json) · [CAD 阵面推进](examples/direct-cad-fsi.json) · [CAD 流体侧近壁加密](examples/cad-near-wall-fsi.json)
 
 ## 可选 C++20 网格内核

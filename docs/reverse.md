@@ -35,6 +35,7 @@ python -m eonmesh reverse-check out/reconstruction --source wall.stl
 | `--max-error` | 两侧 STL 顶点至样条和样条采样点至 STL 的最大采样距离都要达标。省略时仍记录误差。该值无法保证连续曲面全部位置的误差上界 |
 | `--size` | CAD 体网格背景目标尺寸。配方启用 Delaunay 直接填充和 Netgen 单元优化 |
 | `--near-wall H W T` | 流体内部在靠近界面的宽度 W 内目标尺寸为 H，经厚度 T 过渡到背景尺寸。使用距离场，不保证固定层数和首层法向高度 |
+| `--boundary-layer H N G` | 在整个共节点界面向流体内生成 N 层 Tet4，首层列高 H 毫米、增长率 G。与 `--near-wall` 互斥，详见 [CAD 指定层高](direct-fsi.md#cad-指定层高) |
 
 流体域为 10，固体域为 20。入口标签 1，出口依次为 2、100、101 等。界面两侧为 3 和 13。固体入口环为 11，各出口环共用 12，外壁为 14。分区由 BREP 的共享面拓扑和端口位置获得。重新导入独立 STEP 后面编号可能变化。
 
@@ -52,6 +53,13 @@ python -m eonmesh reverse-check out/reconstruction --source wall.stl
 | `recipe.json` | 以 shared.brep 为输入的可复用配方。已有 CAD 配方也可在 geometry 中设 `optimize_netgen` 为 true |
 | `cad.json`、`reverse.json` | CAD 回读、双向拟合误差、接缝法向差、端口分配、输入与输出的 SHA-256 |
 | `mesh/`、`topology.json` | 启用 `--mesh` 时输出分域 MSH、VTU、界面节点映射、质量与严格拓扑报告 |
+
+工作台可勾选「指定流体侧四面体层高」，或调用以下命令。使用 Python 接口时向 `eonmesh.reverse.reverse` 传入 `boundary_layer={"first_height": 0.16, "layers": 2, "growth": 1.25}`。未加 `--mesh` 时配置写入配方，实际分层和碰撞检查发生在执行 `build` 时。
+
+```bash
+python -m eonmesh reverse wall.stl --size 2.35 --boundary-layer 0.16 2 1.25 --mesh -o out/layered
+python -m eonmesh reverse-check out/layered --source wall.stl
+```
 
 `reverse-check` 对照报告核对输出文件和可选原始 STL 的哈希，复核界面与误差统计，并对网格重新执行 EONMesh 校验及严格拓扑检查。该命令不重新拟合或启动 FreeCAD。文件哈希便于发现意外更改，不能证明来源可信。
 
