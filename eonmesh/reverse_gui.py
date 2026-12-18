@@ -53,9 +53,12 @@ def _patch_controls(st):
         with st.expander(f"界面选区 {index + 1}", expanded=True):
             prefix = f"layer-patch-{index}-"
             mode = st.radio(
-                "选区方式", ["球形范围", "CAD 公共面编号"], horizontal=True, key=prefix + "mode"
+                "选区方式",
+                ["球形范围", "沿壁测地距离", "CAD 公共面编号"],
+                horizontal=True,
+                key=prefix + "mode",
             )
-            if mode == "球形范围":
+            if mode != "CAD 公共面编号":
                 cols = st.columns(4)
                 center = [
                     col.number_input(axis + " (mm)", value=0.0, format="%.3f", key=prefix + axis)
@@ -64,7 +67,10 @@ def _patch_controls(st):
                 r = cols[3].number_input(
                     "半径 (mm)", min_value=0.001, value=5.0, format="%.3f", key=prefix + "r"
                 )
-                spec = {"ball": dict(center=center, radius=r)}
+                key = "geodesic" if mode == "沿壁测地距离" else "ball"
+                spec = {key: dict(center=center, radius=r)}
+                if key == "geodesic":
+                    st.caption("以最近的界面三角形中心为起点，半径沿壁面测量。")
             else:
                 raw = st.text_input("共享 BREP 分割后的面编号，用空格分隔", key=prefix + "ids")
                 spec = {"surfaces": [int(v) for v in raw.replace(",", " ").split()]}
@@ -169,6 +175,22 @@ def workbench():
                 str(st.number_input("体网格目标尺寸", min_value=0.001, value=2.35, format="%.3f")),
             ]
         )
+        with st.expander("虚拟拓扑、自动尺寸与总量"):
+            if st.checkbox("释放平滑 CAD 接缝", key="reverse-virtual"):
+                dev = st.number_input(
+                    "局部投影厚度上限 (mm)", min_value=0.001, value=0.15, format="%.3f"
+                )
+                args.extend(["--virtual-topology", str(dev)])
+            if st.checkbox("根据曲率与壁间距控制面尺寸", key="reverse-auto"):
+                lo = st.number_input("最小面尺寸 (mm)", min_value=0.001, value=1.0, format="%.3f")
+                args.extend(["--auto-size", str(lo)])
+            if st.checkbox("指定流固总单元数"):
+                total = st.number_input("目标 Tet4 总量", min_value=1, value=110000, step=1000)
+                tol = st.number_input("允许相对偏差 (%)", min_value=0.0, max_value=99.0, value=8.0)
+                args.extend(
+                    ["--target-tetrahedra", str(total), "--target-tolerance", str(tol / 100)]
+                )
+                st.caption("体网格目标尺寸作为上限。超出容差时报告实际数量并停止发布。")
         if st.checkbox("局部流固界面分层", key="reverse-patches"):
             layer = _patch_controls(st)
         elif st.checkbox("指定流体侧四面体层高", key="reverse-layered"):
@@ -225,6 +247,11 @@ def workbench():
             file = Path(tmp) / "boundaries.vtu"
             file.write_bytes(z.read("mesh/boundaries.vtu"))
             boundary = meshio.read(file)
+            if "mesh/cad_plan.json" in z.namelist():
+                plan = json.loads(z.read("mesh/cad_plan.json"))
+                st.write(f"释放接缝节点 {plan['released_nodes']:,} 个")
+                if "budget" in plan:
+                    st.table(plan["budget"]["attempts"])
             if "mesh/direct.json" in z.namelist():
                 layers = json.loads(z.read("mesh/direct.json"))
                 st.table(

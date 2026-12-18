@@ -55,6 +55,8 @@ python -m eonmesh reverse-check out/reconstruction --source wall.stl
 | `cad.json`、`reverse.json` | CAD 回读、双向拟合误差、接缝法向差、端口分配、输入与输出的 SHA-256 |
 | `mesh/`、`topology.json` | 启用 `--mesh` 时输出分域 MSH、VTU、界面节点映射、质量与严格拓扑报告 |
 
+在 `reverse` 命令中可加 `--virtual-topology 0.15 --auto-size 1.0 --target-tetrahedra 110000 --target-tolerance 0.08`。前两个数分别为接缝投影厚度上限和最小表面尺寸，单位 mm。Python 的 `planning` 字典可传入 `virtual_topology`、`auto_size`、`target_tetrahedra` 三项。使用 `--layer-config` 可进一步指定沿壁测地距离，详见 [CAD 网格控制](cad-planning.md)。
+
 工作台的「局部流固界面分层」支持多个选区和近壁四面体总数上限。也可以将[局部分层示例](direct-fsi.md#流固界面局部分层)中的对象保存为 `layers.json`，运行 `python -m eonmesh reverse wall.stl --layer-config layers.json --mesh -o out/local`。示例中的坐标和面号只适用于对应示例几何，使用实际模型时请替换。新拟合的曲面编号可能随重建参数变化，首次可按球形范围选区，或先导出 CAD，再用 `eonmesh inspect` 查询共享 BREP 的公共面并修改配方。
 
 工作台可勾选「指定流体侧四面体层高」，或调用以下命令。使用 Python 接口时向 `eonmesh.reverse.reverse` 传入 `boundary_layer={"first_height": 0.16, "layers": 2, "growth": 1.25}`。未加 `--mesh` 时配置写入配方，实际分层和碰撞检查发生在执行 `build` 时。

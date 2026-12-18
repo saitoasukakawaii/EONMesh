@@ -39,6 +39,13 @@ def main(argv=None):
                       help="prescribe fluid-side Tet4 columns from the FSI interface")
     wall.add_argument("--layer-config", type=Path, metavar="FILE",
                       help="read a boundary_layer JSON object with local CAD patches (mm)")
+    reverse.add_argument("--virtual-topology", type=float, metavar="DEVIATION_MM",
+                         help="release smooth CAD seams within the local slab limit")
+    reverse.add_argument("--auto-size", type=float, metavar="MIN_MM",
+                         help="adapt surface sizing to curvature and wall separation")
+    reverse.add_argument("--target-tetrahedra", type=int, metavar="COUNT",
+                         help="target total fluid + solid Tet4 count")
+    reverse.add_argument("--target-tolerance", type=float, metavar="FRACTION")
     reverse.add_argument("--mesh", action="store_true", help="also build and verify Tet4")
     reverse.add_argument("--mmgs", type=Path)
     reverse.add_argument("--freecad-python", type=Path)
@@ -262,11 +269,22 @@ def main(argv=None):
                 if args.boundary_layer:
                     first, count, growth = args.boundary_layer
                     layer = dict(first_height=float(first), layers=int(count), growth=float(growth))
+                planning = {}
+                if args.virtual_topology is not None:
+                    planning["virtual_topology"] = {"deviation": args.virtual_topology}
+                if args.auto_size is not None:
+                    planning["auto_size"] = {"min_size": args.auto_size}
+                if args.target_tetrahedra is not None:
+                    planning["target_tetrahedra"] = {"count": args.target_tetrahedra}
+                if args.target_tolerance is not None:
+                    if args.target_tetrahedra is None:
+                        raise ValueError("--target-tolerance requires --target-tetrahedra")
+                    planning["target_tetrahedra"]["tolerance"] = args.target_tolerance
                 report = reconstruction.reverse(
                     args.path, args.out, units=args.units, order=args.port_order,
                     patch_size=args.patch_size, outer_patch_size=args.outer_patch_size,
                     size=args.size, near=args.near_wall, balls=args.patch_ball,
-                    boundary_layer=layer, mesh=args.mesh, mmgs=args.mmgs,
+                    boundary_layer=layer, planning=planning, mesh=args.mesh, mmgs=args.mmgs,
                     freecad_python=args.freecad_python,
                     max_error=args.max_error, progress=lambda msg: print(msg, file=sys.stderr, flush=True),
                 )

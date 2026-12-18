@@ -138,6 +138,10 @@ with mesh_tab:
     mode = "表面视图" if surface else ("平面剖切" if exact else "按单元中心筛选")
     st.caption(f"{mode}　·　拖动旋转，滚轮缩放。显示坐标单位为 mm。")
 with report_tab:
+    if "cad_plan" in data.get("operations", {}):
+        plan = data["operations"]["cad_plan"]
+        st.write("CAD 表面与体网格总量")
+        st.json({k:v for k,v in plan.items() if k not in ("virtual_fans", "recipe_sha256")}, expanded=2)
     for key, name in (("direct", "直接四面体划分"), ("cad_slip", "指定面优化"), ("repair", "体网格优化")):
         if key in data.get("operations", {}):
             st.write(name)

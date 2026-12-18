@@ -6,7 +6,7 @@ constrained Delaunay volumes and insert the prescribed interface columns.
 
 import numpy as np
 
-from . import cad_patches
+from . import cad_patches, cad_plan
 from .collision import check_intersections
 from .config import FLUID, SOLID, WALL
 from .quality import _metrics
@@ -141,7 +141,7 @@ def _fill(points, core, solid, options, balls, common=None):
     return xyz, tets, regions
 
 
-def generate(data, config, scale, options, balls):
+def generate(data, config, scale, options, balls, changes=(), report=None):
     profiles, smooth = settings(config)
     points, tri, tags, entities = data
     fluid = (tags == 1) | (tags == 2) | (tags == WALL) | (tags >= 100)
@@ -216,7 +216,19 @@ def generate(data, config, scale, options, balls):
     omit = np.zeros(len(solid), bool)
     omit[tags[solid_mask] == WALL] = shared
     core = np.vstack([lower[caps], plan.top[wall[~shared]]])
-    xyz, tets, regions = _fill(xyz, core, upper[solid[~omit]], options, balls, wall[shared])
+    report = {} if report is None else report
+    cad_plan.record(report, changes, upper)
+    xyz, tets, regions = cad_plan.fill(
+        xyz,
+        core,
+        upper[solid[~omit]],
+        options,
+        balls,
+        wall[shared],
+        config,
+        sum(map(len, blocks)),
+        report,
+    )
     for block in [*blocks, *boundary_faces]:
         block[block >= reserved] += len(xyz) - reserved
     xyz = np.vstack([xyz, *extra])

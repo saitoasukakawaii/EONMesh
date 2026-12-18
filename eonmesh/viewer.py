@@ -22,6 +22,7 @@ PRESETS = {
     "阵面推进 · CAD 分域优化": "direct-cad-fsi",
     "Delaunay · CAD 流体近壁加密": "cad-near-wall-fsi",
     "Delaunay · CAD 指定层高": "layered-cad-fsi",
+    "Delaunay · 测地选区与总量控制": "planned-cad-fsi",
     "Delaunay · 流固界面局部分层": "local-cad-fsi",
     "主动脉夹层 · 双破口": "dissection",
     "血管分叉 · Y 型": "branch-fsi",
@@ -107,7 +108,7 @@ def run(raw, uploaded=None):
             else None,
             "meshopt": load_json(out / "meshopt.json") if (out / "meshopt.json").exists() else None,
             "operations": {name: load_json(out / (name + ".json"))
-                           for name in ("direct", "cad_slip", "repair")
+                           for name in ("direct", "cad_plan", "cad_slip", "repair")
                            if (out / (name + ".json")).exists()},
             "zip": archive.getvalue(),
         }

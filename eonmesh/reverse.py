@@ -120,6 +120,7 @@ def reverse(
     size=2.35,
     near=None,
     boundary_layer=None,
+    planning=None,
     max_error=None,
     mmgs=None,
     freecad_python=None,
@@ -157,6 +158,14 @@ def reverse(
             raise ValueError("choose either near-wall or boundary-layer")
         settings({"boundary_layer": boundary_layer, "size": size})
         boundary_layer = dict(boundary_layer)
+    if planning is not None:
+        from . import cad_plan
+        from .config import keys
+
+        keys(planning, (), cad_plan.CONTROLS)
+        if planning and near is not None:
+            raise ValueError("CAD planning and near-wall are mutually exclusive")
+        cad_plan.validate({"type": "cad", "size": size, **planning})
     if max_error is not None:
         max_error = number(max_error, "max error")
     from .reverse_cage import parameterize, reference
@@ -211,6 +220,8 @@ def reverse(
         _worker(python, base)
         report["cad"] = load_json(out / "cad.json")
         cfg = _recipe(out, ports, order, size, near, boundary_layer)
+        if planning:
+            cfg["geometry"].update(planning)
         _save(out / "recipe.json", cfg)
         if mesh:
             from .bundle import build, check

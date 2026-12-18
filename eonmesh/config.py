@@ -74,6 +74,12 @@ def recipe(path):
         "tet_mesh",
     ):
         raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection, labelled_tet or tet_mesh")
+    if geometry["type"] == "cad":
+        from . import cad_plan
+
+        cad_plan.validate(geometry)
+        if cad_plan.enabled(geometry) and ("adapt" in cfg or "meshopt" in cfg):
+            raise ValueError("CAD planning requires fixed topology. Use repair for local optimization")
     if geometry["type"] == "cad" and "boundary_layer" in geometry:
         from .cad_layers import settings
 

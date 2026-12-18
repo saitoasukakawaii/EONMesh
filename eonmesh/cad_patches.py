@@ -10,7 +10,9 @@ from .layers import fractions
 
 def local(geom):
     layer = geom.get("boundary_layer")
-    return isinstance(layer, dict) and any(k in layer for k in ("patches", "ball", "surfaces"))
+    return isinstance(layer, dict) and any(
+        k in layer for k in ("patches", "ball", "surfaces", "geodesic")
+    )
 
 
 def _depths(spec):
@@ -37,6 +39,7 @@ def profiles(geom):
             "smoothing_iterations",
             "max_layer_tetrahedra",
             "ball",
+            "geodesic",
             "surfaces",
             "size",
         ),
@@ -61,7 +64,7 @@ def profiles(geom):
         outer = {}
     result = []
     for p in patches:
-        keys(p, ("first_height", "layers"), ("growth", "surfaces", "ball", "size"))
+        keys(p, ("first_height", "layers"), ("growth", "surfaces", "ball", "geodesic", "size"))
         faces = p.get("surfaces")
         if "surfaces" in p and (
             not isinstance(faces, list)
@@ -74,8 +77,14 @@ def profiles(geom):
             keys(p["ball"], ("center", "radius"))
             vector(p["ball"]["center"], "ball.center")
             number(p["ball"]["radius"], "ball.radius")
-        if local(geom) and not ("ball" in p or "surfaces" in p):
-            raise ValueError("each layer patch needs surfaces or a ball")
+        if "geodesic" in p:
+            from .geodesic import validate
+
+            validate(p["geodesic"])
+            if "ball" in p:
+                raise ValueError("choose one of ball and geodesic per patch")
+        if local(geom) and not {"ball", "surfaces", "geodesic"}.intersection(p):
+            raise ValueError("each layer patch needs surfaces, a ball or a geodesic")
         if "size" in p:
             h = number(p["size"], "layer patch size")
             if not local(geom) or h >= number(geom["size"], "cad.size"):
@@ -95,7 +104,7 @@ def surface_fields(model, exterior, profiles):
         faces = p.get("surfaces", sorted(interface))
         if not set(faces) <= interface:
             raise ValueError("layer surfaces must be FSI interface CAD face IDs")
-        if "size" not in p:
+        if "size" not in p or "geodesic" in p:
             continue
         if "ball" in p:
             f = field.add("Ball")
@@ -169,7 +178,11 @@ def plan(points, wall, cad_ids, profiles, budget=None):
                 32 * np.finfo(float).eps * np.maximum(np.max(np.abs(centers), axis=1), b["radius"])
             )
             mask &= distance <= b["radius"] + tolerance
-        if "surfaces" not in p and "ball" not in p:
+        if "geodesic" in p:
+            from .geodesic import select
+
+            mask = select(points, wall, mask, p["geodesic"])
+        if not {"ball", "surfaces", "geodesic"}.intersection(p):
             mask = selected == 0
         if np.any(selected[mask]):
             raise ValueError("overlapping CAD layer patches select the same triangle")

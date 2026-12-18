@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import meshio
 import numpy as np
 
-from . import __version__, cad_layers, cad_patches, direct
+from . import __version__, cad_layers, cad_patches, cad_plan, direct
 from .config import SCALES, load_json, recipe
 from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
 from .quality import analyze
@@ -108,7 +108,7 @@ def _report(a, domains, pairs, anatomy, regions, lines):
     }
 
 
-def _generate(geometry, scale, source, *, slip_evidence=None):
+def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None):
     if direct.enabled(geometry):
         return direct.generate(geometry, scale)
     if geometry["type"] == "tube":
@@ -133,7 +133,7 @@ def _generate(geometry, scale, source, *, slip_evidence=None):
         return surface.generate(geometry, scale, source)
     from . import cad
 
-    return cad.generate(geometry, scale, source, slip_evidence=slip_evidence)
+    return cad.generate(geometry, scale, source, slip_evidence=slip_evidence, plan_report=plan_report)
 
 
 def _layer_backend(geom):
@@ -148,7 +148,10 @@ def _stage(directory, cfg, source, scale, threshold):
     digest = _hash(source) if source else None
     geom = cfg["geometry"]
     slip_evidence = {} if "surface_slip" in geom else None
-    points, cells, regions, boundary, *fields = _generate(geom, scale, source, slip_evidence=slip_evidence)
+    planning = {} if cad_plan.enabled(geom) else None
+    points, cells, regions, boundary, *fields = _generate(
+        geom, scale, source, slip_evidence=slip_evidence, plan_report=planning
+    )
     backend = _layer_backend(geom)
     layer = fields.pop() if backend else None
     local = fields.pop() if backend is cad_layers and cad_patches.local(geom) else None
@@ -166,7 +169,7 @@ def _stage(directory, cfg, source, scale, threshold):
                                            geom["surface_slip"], slip_evidence)
         write(directory, slip_evidence, cells, regions)
     domains = split(points, cells, regions, a, tags)
-    if geom["type"] in ("labelled_tet","tet_mesh") or layer is not None:
+    if geom["type"] in ("labelled_tet","tet_mesh") or layer is not None or planning is not None:
         from .topology import audit_domains
 
         if not audit_domains(domains)["strict_pass"]:
@@ -236,6 +239,9 @@ def _stage(directory, cfg, source, scale, threshold):
         args = (geom, scale, points, cells, regions, layer, a, tags)
         result = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
         _write_json(directory / "direct.json", result)
+    if planning is not None:
+        cad_plan.verify(planning, geom, a, tags, regions, layer)
+        _write_json(directory / "cad_plan.json", planning)
     if layout is not None:
         from .prisms import write
 
@@ -251,6 +257,8 @@ def _stage(directory, cfg, source, scale, threshold):
             versions.append("scipy")
     if geom["type"] == "cad":
         versions.append("gmsh")
+        if planning is not None and layer is None:
+            versions += ["libigl", "scipy"]
     if layer is not None:
         versions += ["libigl", "scipy"] if backend is cad_layers else ["gmsh", "scipy"]
     if geom["type"] == "dissection":
@@ -357,6 +365,8 @@ def check(directory):
     }
     cfg = load_json(directory / "recipe.json")
     backend = _layer_backend(cfg["geometry"])
+    if cad_plan.enabled(cfg["geometry"]):
+        required.add("cad_plan.json")
     if backend:
         required.add("direct.json")
     elif "boundary_layer" in cfg["geometry"]:
@@ -498,6 +508,8 @@ def check(directory):
             raise ValueError("inconsistent direct tube layer report")
     elif layer is not None:
         raise ValueError("unexpected LayerID on a non-direct mesh")
+    if cad_plan.enabled(cfg["geometry"]):
+        cad_plan.verify(load_json(directory/"cad_plan.json"), cfg["geometry"], a, tags, regions, layer)
     after_slip = points
     if "repair" in cfg:
         from .repair import verify
@@ -515,7 +527,8 @@ def check(directory):
         verify(directory, points, cells, regions, a, tags, cfg["geometry"], scale=SCALES[cfg["units"]])
     if lines is not None:
         lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
-    if cfg["geometry"]["type"] in ("labelled_tet","tet_mesh") or layer is not None:
+    if (cfg["geometry"]["type"] in ("labelled_tet","tet_mesh") or layer is not None
+            or cad_plan.enabled(cfg["geometry"])):
         from .topology import audit_domains
 
         if not audit_domains(domains)["strict_pass"]:
