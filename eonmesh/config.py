@@ -58,7 +58,7 @@ def is_outlet(tag):
 
 def recipe(path):
     cfg = load_json(path)
-    keys(cfg, ("version", "units", "geometry"), ("quality", "centerline", "adapt", "meshopt", "repair"))
+    keys(cfg, ("version", "units", "geometry"), ("quality", "centerline", "adapt", "meshopt", "repair", "spr"))
     if type(cfg["version"]) is not int or cfg["version"] != 1:
         raise ValueError("version must be 1")
     if not isinstance(cfg["units"], str) or cfg["units"] not in SCALES:
@@ -104,6 +104,10 @@ def recipe(path):
     if "adapt" in cfg and isinstance(cfg["adapt"], dict) and cfg["adapt"].get("domain") == "fluid":
         if cfg["adapt"].get("preserve_surface", True) is not True or "quality_guard" not in cfg["adapt"]:
             raise ValueError("fluid-only adaptation requires preserve_surface=true and quality_guard")
+    if "spr" in cfg:
+        from .spr_audit import validate
+
+        validate(cfg)
     if "repair" in cfg:
         from .repair import settings
 

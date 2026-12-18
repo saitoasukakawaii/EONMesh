@@ -41,8 +41,10 @@ def _write_msh(path, domain):
     meshio.write(path, mesh, file_format="gmsh22", binary=False)
 
 
-def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer=None, patches=None):
+def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer=None, patches=None, metric=None):
     data = {"RegionID": [regions], "MeanRatio": [a.mean_ratio], "Volume_m3": [a.volumes]}
+    if metric is not None:
+        data["MetricMeanRatio"] = [metric]
     if anatomy is not None:
         data["AnatomyID"] = [anatomy]
     if layer is not None:
@@ -159,8 +161,18 @@ def _stage(directory, cfg, source, scale, threshold):
     anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
         raise ValueError("geometry file changed during meshing")
-    a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg or "repair" in cfg) else threshold)
+    optimizing = any(k in cfg for k in ("adapt", "meshopt", "repair", "spr"))
+    a = analyze(points, cells, regions, min_mean_ratio=0 if optimizing else threshold)
     tags = label_faces(a, boundary)
+    metric = None
+    if "spr" in cfg:
+        from . import spr_audit
+
+        prior = cad_patches.align(local, a) if local is not None else None
+        points, cells, a, metric = spr_audit.write(
+            directory, points, cells, regions, a, tags, layer, prior, cfg, scale
+        )
+        tags = label_faces(a, boundary)
     if slip_evidence is not None:
         from .cad_slip import write
 
@@ -234,7 +246,7 @@ def _stage(directory, cfg, source, scale, threshold):
     for domain in domains:
         _write_msh(directory / (domain.name + ".msh"), domain)
     patches = cad_patches.align(local, a) if local is not None else None
-    _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer, patches)
+    _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer, patches, metric)
     if layer is not None:
         args = (geom, scale, points, cells, regions, layer, a, tags)
         result = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
@@ -267,6 +279,8 @@ def _stage(directory, cfg, source, scale, threshold):
         versions += ["scipy", "scikit-image", "vtk"]
     if "adapt" in cfg:
         versions += ["scipy", "libigl"]
+    if "spr" in cfg and cfg["spr"].get("ratio", 1.5) > 1:
+        versions.append("scipy")
     if source and source.suffix.lower() == ".vtp":
         versions.append("vtk")
     _write_json(
@@ -398,6 +412,10 @@ def check(directory):
         required.update((BEFORE, REPORT))
     if "meshopt" in cfg:
         required.update(("meshopt.json", "meshopt_before.vtu"))
+    if "spr" in cfg:
+        from . import spr_audit
+
+        required.update((spr_audit.BEFORE, spr_audit.REPORT))
     if "repair" in cfg:
         from .repair import BEFORE, REPORT
 
@@ -510,6 +528,10 @@ def check(directory):
         raise ValueError("unexpected LayerID on a non-direct mesh")
     if cad_plan.enabled(cfg["geometry"]):
         cad_plan.verify(load_json(directory/"cad_plan.json"), cfg["geometry"], a, tags, regions, layer)
+    if "spr" in cfg:
+        spr_audit.verify(directory, volume, a, tags, layer, patches, cfg, SCALES[cfg["units"]])
+    elif "MetricMeanRatio" in volume.cell_data:
+        raise ValueError("unexpected SPR quality field")
     after_slip = points
     if "repair" in cfg:
         from .repair import verify

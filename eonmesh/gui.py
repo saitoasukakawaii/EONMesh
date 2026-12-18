@@ -120,6 +120,8 @@ with mesh_tab:
         views["最小雅可比"] = "MinJacobian_m3"
     else:
         views["四面体质量"] = "MeanRatio"
+        if "MetricMeanRatio" in data["mesh"].cell_data:
+            views["各向异性质量"] = "MetricMeanRatio"
     cols = st.columns([1.65, 0.85, 1.8, 1, 1])
     field = views[cols[0].selectbox("着色", list(views), key="view-" + sample)]
     surface = field in ("BoundaryID", "InterfacePatch")
@@ -142,7 +144,8 @@ with report_tab:
         plan = data["operations"]["cad_plan"]
         st.write("CAD 表面与体网格总量")
         st.json({k:v for k,v in plan.items() if k not in ("virtual_fans", "recipe_sha256")}, expanded=2)
-    for key, name in (("direct", "直接四面体划分"), ("cad_slip", "指定面优化"), ("repair", "体网格优化")):
+    for key, name in (("direct", "直接四面体划分"), ("cad_slip", "指定面优化"), ("repair", "体网格优化"),
+                      ("spr", "Growing SPR 与各向异性优化")):
         if key in data.get("operations", {}):
             st.write(name)
             st.json(data["operations"][key], expanded=1)

@@ -23,6 +23,7 @@ PRESETS = {
     "Delaunay · CAD 流体近壁加密": "cad-near-wall-fsi",
     "Delaunay · CAD 指定层高": "layered-cad-fsi",
     "Delaunay · 测地选区与总量控制": "planned-cad-fsi",
+    "Growing SPR · 各向异性优化": "spr-fsi",
     "Delaunay · 流固界面局部分层": "local-cad-fsi",
     "主动脉夹层 · 双破口": "dissection",
     "血管分叉 · Y 型": "branch-fsi",
@@ -108,7 +109,7 @@ def run(raw, uploaded=None):
             else None,
             "meshopt": load_json(out / "meshopt.json") if (out / "meshopt.json").exists() else None,
             "operations": {name: load_json(out / (name + ".json"))
-                           for name in ("direct", "cad_plan", "cad_slip", "repair")
+                           for name in ("direct", "cad_plan", "cad_slip", "repair", "spr")
                            if (out / (name + ".json")).exists()},
             "zip": archive.getvalue(),
         }
@@ -220,7 +221,7 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
         points, tri, values = _shell(data["mesh"], axis, cut, field)
     points = points * 1000
     fig = go.Figure()
-    continuous = field in ("MeanRatio", "MinJacobian_m3")
+    continuous = field in ("MeanRatio", "MetricMeanRatio", "MinJacobian_m3")
     names = {"AnatomyID": ANATOMY, "BoundaryID": PATCH, "RegionID": {10: "流体", 20: "固体"}}
     if field in ("InterfacePatch", "LayerPatchID"):
         names[field] = {i: "局部选区" if i else "选区以外" for i in np.unique(values)}
@@ -240,7 +241,7 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
                 "colorscale": "Viridis",
                 "colorbar": {"title": field, "thickness": 12, "len": 0.72},
             }
-            if field == "MeanRatio":
+            if field in ("MeanRatio", "MetricMeanRatio"):
                 options.update(cmin=0, cmax=1)
             title = field
         else:

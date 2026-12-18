@@ -19,6 +19,8 @@
 
 [虚拟拓扑、测地选区、自动尺寸和总量控制](docs/cad-planning.md) 可在体剖分前处理 CAD 人工接缝、按壁面距离选区并按曲率及间距布置表面网格。试跑 `eonmesh build examples/planned-cad-fsi.json -o out/planned`，检查 `cad_plan.json` 的实际单元数和试算记录。
 
+[Growing SPR 与各向异性质量优化](docs/spr.md) 可在流体核心、固体或两域内进行等数量局部换连和节点移动。界面和 CAD 边界层保持锁定。运行 `eonmesh build examples/spr-fsi.json -o out/spr-demo`，打开 `spr.json` 比较优化前后的常规质量、度量质量与二面角。
+
 [流固界面局部分层](docs/direct-fsi.md#流固界面局部分层) 支持按公共 CAD 面编号、球形范围或两者交集分别设置首层高度、层数、增长率与面尺寸。默认只在选区及其边缘过渡区生成近壁 Tet4。用 `eonmesh build examples/local-cad-fsi.json -o out/local` 试跑[双选区示例](examples/local-cad-fsi.json)。
 
 [用法与限制](docs/direct-fsi.md) · [分层管道](examples/direct-fsi.json) · [CAD 阵面推进](examples/direct-cad-fsi.json) · [CAD 流体侧近壁加密](examples/cad-near-wall-fsi.json)
