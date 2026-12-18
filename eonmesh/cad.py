@@ -274,7 +274,7 @@ def _extract(mesh, regions, exterior, scale, *, native=False):
 def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> tuple:
     """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
     keys(config, ("type", "path", "size", "volumes", "surfaces"),
-         ("refinement_balls", "surface_slip", "algorithm", "near_wall", "kernel"))
+         ("refinement_balls", "surface_slip", "algorithm", "near_wall", "kernel", "optimize_netgen"))
     if config.get("kernel", "python") not in ("python", "native"):
         raise ValueError("CAD kernel must be python or native")
     if "surface_slip" in config:
@@ -298,6 +298,12 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None) -> t
         "Mesh.ElementOrder": 1,
         "Mesh.RecombineAll": 0,
     }
+    if "optimize_netgen" in config:
+        if type(config["optimize_netgen"]) is not bool:
+            raise ValueError("cad.optimize_netgen must be a boolean")
+        options["Mesh.OptimizeNetgen"] = int(config["optimize_netgen"])
+        if config["optimize_netgen"]:
+            options["Mesh.OptimizeThreshold"] = 0.5
     if "algorithm" in config:
         options["Mesh.Algorithm3D"] = algorithm_id(config["algorithm"])
     if "near_wall" in config:

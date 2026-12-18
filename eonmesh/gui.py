@@ -31,6 +31,16 @@ st.markdown(
 with st.sidebar:
     st.markdown(f"## EONMesh　·　{__version__}")
     st.caption("CFD  /  FSI　网格工作台")
+    reverse_mode = st.toggle("STL 逆向建模", key="reverse-mode")
+if reverse_mode:
+    from eonmesh.reverse_gui import workbench
+
+    try:
+        workbench()
+    except (ValueError, OSError, RuntimeError, ImportError) as exc:
+        st.error(str(exc))
+    st.stop()
+with st.sidebar:
     default = "direct-fsi" if find_spec("gmsh") and find_spec("scipy") else "tube-fsi"
     title = st.selectbox("几何模板", list(PRESETS), index=list(PRESETS.values()).index(default))
     sample = PRESETS[title]

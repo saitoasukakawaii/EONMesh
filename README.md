@@ -6,6 +6,10 @@
 
 ![EONMesh 0.2.0 在浏览器中对双破口夹层做纵向剖切](docs/workbench.png)
 
+## 从管壁 STL 重建流固模型
+
+[逆向建模与误差验收](docs/reverse.md) 支持从闭合管壁 STL 识别环形端口，拟合双三次 B 样条，导出分域 STEP、共享拓扑 BREP 和修复后的 STL。用 `eonmesh wall-ports wall.stl` 核对端口，运行 `eonmesh reverse wall.stl --mesh -o out/reconstruction` 完成划分。需要 reverse 依赖、MMGS 和 FreeCAD Python。工作台左侧提供「STL 逆向建模」入口。
+
 ## 直接生成非结构 Tet4
 
 安装 `python -m pip install ".[direct]"`，运行 `python -m eonmesh build examples/direct-fsi.json -o out/direct`。
