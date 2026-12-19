@@ -24,6 +24,7 @@ PRESETS = {
     "Delaunay · CAD 指定层高": "layered-cad-fsi",
     "Delaunay · 测地选区与总量控制": "planned-cad-fsi",
     "Growing SPR · 各向异性优化": "spr-fsi",
+    "边界层 · 切向优化与层柱重构": "column-fsi",
     "Delaunay · 流固界面局部分层": "local-cad-fsi",
     "主动脉夹层 · 双破口": "dissection",
     "血管分叉 · Y 型": "branch-fsi",
@@ -109,7 +110,7 @@ def run(raw, uploaded=None):
             else None,
             "meshopt": load_json(out / "meshopt.json") if (out / "meshopt.json").exists() else None,
             "operations": {name: load_json(out / (name + ".json"))
-                           for name in ("direct", "cad_plan", "cad_slip", "repair", "spr")
+                           for name in ("direct", "cad_plan", "cad_slip", "repair", "spr", "layer_opt")
                            if (out / (name + ".json")).exists()},
             "zip": archive.getvalue(),
         }

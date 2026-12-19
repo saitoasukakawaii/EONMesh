@@ -11,6 +11,8 @@ python -m eonmesh topology out/spr-demo --strict
 
 工作台可选「Growing SPR · 各向异性优化」，切换「四面体质量」和「各向异性质量」查看剖面。命令行和工作台共用相同的配方。省略顶层 `spr` 时保留原流程。
 
+如需继续优化近壁层，可在同一 CAD 分层配方中启用 [切向优化和层柱协同重构](layer-opt.md)。该阶段在 SPR 完成后执行，SPR 的输出快照保存在 `layer_before.vtu`。
+
 ## 控制项
 
 [完整示例](../examples/spr-fsi.json)中，`geometry.target_tetrahedra` 控制初始剖分的数量。SPR 在这一预算内换连，禁止增删节点和单元。以下为可添加到现有 CAD 流固配方的顶层字段。
@@ -59,6 +61,6 @@ python -m eonmesh topology out/spr-demo --strict
 
 对体积 V 和六条边向量 e，常规 MeanRatio 为 12 (3V)^(2/3) / Σ‖e‖²。MetricMeanRatio 将分子乘以 det(M)^(1/3)，分母改为 Σ eᵀMe。两者越接近 1 越好。比较不同方案时应保持初始网格及度量参数一致。该场刻画指定的界面法向偏好，未使用流场、应力或离散误差估计。
 
-- `spr_before.vtu` 与 `volume.vtu` 分别包含优化前后的两种质量、区域及适用的分层标签。换连后，单元行号未必对应同一空间位置。
+- 单独运行 SPR 时，`spr_before.vtu` 与 `volume.vtu` 分别包含优化前后的两种质量、区域及适用的分层标签。换连后，单元行号未必对应同一空间位置。
 - `spr.json` 按全场、流体、流体核心、近壁层和固体给出优化前后统计。每轮的 `cavities` 为成功重构数，`over_four` 为替换超过四个单元的次数，`limited` 为达到状态上限的次数。累计移动或替换量可包含重复操作，最终差异见 `moved_nodes` 和 `changed_cells`。
 - `check` 从初始快照重建度量，复核保护节点、层单元连接、区域体积、面方向和标签、质量场及统计。搜索计数检查上下限，不重放搜索。另用 `topology --strict` 检查导出的分域网格。质量检查无法替代网格无关性或流固求解收敛验证。

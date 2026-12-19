@@ -145,7 +145,8 @@ with report_tab:
         st.write("CAD 表面与体网格总量")
         st.json({k:v for k,v in plan.items() if k not in ("virtual_fans", "recipe_sha256")}, expanded=2)
     for key, name in (("direct", "直接四面体划分"), ("cad_slip", "指定面优化"), ("repair", "体网格优化"),
-                      ("spr", "Growing SPR 与各向异性优化")):
+                      ("spr", "Growing SPR 与各向异性优化"),
+                      ("layer_opt", "切向质量与层柱重构")):
         if key in data.get("operations", {}):
             st.write(name)
             st.json(data["operations"][key], expanded=1)

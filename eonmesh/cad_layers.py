@@ -262,7 +262,7 @@ def _canonical(tets):
     return rows[np.lexsort(rows.T)]
 
 
-def audit(geom, scale, points, cells, regions, layer, analysis, tags, fields=None):
+def audit(geom, scale, points, cells, regions, layer, analysis, tags, fields=None, *, column_order=None):
     """Rebuild a sparse layer layout without requiring Gmsh or the input file."""
     import hashlib
 
@@ -343,8 +343,21 @@ def audit(geom, scale, points, cells, regions, layer, analysis, tags, fields=Non
                 tetrahedra=int((zones == k).sum()),
             )
         )
+    # Relabel the template indices only. Global point IDs, column stations
+    # and face identities stay in the original CAD numbering.
+    perm = np.arange(n)
+    if column_order is not None:
+        active = np.flatnonzero(layout.zone)
+        if not np.array_equal(np.sort(column_order), active):
+            raise ValueError("invalid CAD column order")
+        perm[active] = column_order
+        axis = points[active] - points[layout.top[active]]
+        directions[active] = axis / np.linalg.norm(axis, axis=1, keepdims=True)
+    inverse = np.argsort(perm)
     for level, start, end, _, depth in layout.steps(middle):
-        block, owners, strip, keep, _ = cad_patches.band(wall, rims, start, end, layout.zone)
+        block, owners, strip, keep, _ = cad_patches.band(
+            inverse[wall], inverse[rims], start[perm], end[perm], layout.zone[perm]
+        )
         actual = layer == level
         if actual.sum() != len(block) or any(
             boundary.get(tuple(face)) != tag

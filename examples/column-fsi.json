@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "cad",
+    "algorithm": "delaunay",
+    "path": "two-solids.brep",
+    "size": 0.48,
+    "volumes": {
+      "10": [
+        1
+      ],
+      "20": [
+        2
+      ]
+    },
+    "surfaces": {
+      "1": [
+        3
+      ],
+      "2": [
+        2
+      ],
+      "11": [
+        6
+      ],
+      "12": [
+        5
+      ]
+    },
+    "boundary_layer": {
+      "patches": [
+        {
+          "ball": {
+            "center": [
+              2,
+              1.8,
+              0
+            ],
+            "radius": 1.15
+          },
+          "size": 0.34,
+          "first_height": 0.065,
+          "layers": 2,
+          "growth": 1.25
+        },
+        {
+          "first_height": 0.085,
+          "layers": 1,
+          "geodesic": {
+            "center": [
+              6,
+              0,
+              -1.8
+            ],
+            "radius": 1
+          }
+        }
+      ]
+    },
+    "auto_size": {
+      "min_size": 0.35,
+      "angle_deg": 32,
+      "gap_factor": 0.62,
+      "gradation": 0.4
+    },
+    "virtual_topology": {
+      "deviation": 0.04,
+      "angle_deg": 15
+    },
+    "target_tetrahedra": {
+      "count": 15000,
+      "tolerance": 0.12,
+      "max_attempts": 3
+    }
+  },
+  "quality": {
+    "min_mean_ratio": 0.05
+  },
+  "spr": {
+    "max_seeds": 450,
+    "max_vertices": 8,
+    "max_states": 256,
+    "passes": 1,
+    "target": 0.7,
+    "ratio": 1.5,
+    "decay": 0.4,
+    "regions": [
+      10,
+      20
+    ],
+    "reconnect": true,
+    "smooth": true
+  },
+  "layer_opt": {
+    "patches": [
+      1,
+      2
+    ],
+    "max_tilt_deg": 5,
+    "passes": 2,
+    "reconnect": true,
+    "target": 0.2
+  }
+}

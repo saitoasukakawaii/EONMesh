@@ -161,7 +161,7 @@ def _stage(directory, cfg, source, scale, threshold):
     anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
         raise ValueError("geometry file changed during meshing")
-    optimizing = any(k in cfg for k in ("adapt", "meshopt", "repair", "spr"))
+    optimizing = any(k in cfg for k in ("adapt", "meshopt", "repair", "spr", "layer_opt"))
     a = analyze(points, cells, regions, min_mean_ratio=0 if optimizing else threshold)
     tags = label_faces(a, boundary)
     metric = None
@@ -171,6 +171,15 @@ def _stage(directory, cfg, source, scale, threshold):
         prior = cad_patches.align(local, a) if local is not None else None
         points, cells, a, metric = spr_audit.write(
             directory, points, cells, regions, a, tags, layer, prior, cfg, scale
+        )
+        tags = label_faces(a, boundary)
+    column_order = None
+    if "layer_opt" in cfg:
+        from . import layer_opt_audit
+
+        prior = cad_patches.align(local, a) if local is not None else None
+        points, cells, a, metric, column_order = layer_opt_audit.write(
+            directory, points, cells, regions, a, tags, layer, prior, cfg, scale, metric
         )
         tags = label_faces(a, boundary)
     if slip_evidence is not None:
@@ -249,7 +258,10 @@ def _stage(directory, cfg, source, scale, threshold):
     _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer, patches, metric)
     if layer is not None:
         args = (geom, scale, points, cells, regions, layer, a, tags)
-        result = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
+        if column_order is not None:
+            result = cad_layers.audit(*args, patches, column_order=column_order)
+        else:
+            result = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
         _write_json(directory / "direct.json", result)
     if planning is not None:
         cad_plan.verify(planning, geom, a, tags, regions, layer)
@@ -412,6 +424,10 @@ def check(directory):
         required.update((BEFORE, REPORT))
     if "meshopt" in cfg:
         required.update(("meshopt.json", "meshopt_before.vtu"))
+    if "layer_opt" in cfg:
+        from . import layer_opt_audit
+
+        required.update((layer_opt_audit.BEFORE, layer_opt_audit.REPORT, layer_opt_audit.ORDER))
     if "spr" in cfg:
         from . import spr_audit
 
@@ -517,9 +533,17 @@ def check(directory):
     tags = surface.cell_data["BoundaryID"][0]
     layer = volume.cell_data.get("LayerID", [None])[0]
     patches = cad_patches.read_fields(cfg["geometry"], volume, surface)
+    spr_volume, spr_analysis, column_order = volume, a, None
+    if "layer_opt" in cfg:
+        spr_volume, spr_analysis, column_order = layer_opt_audit.verify(
+            directory, volume, a, tags, layer, patches, cfg, SCALES[cfg["units"]]
+        )
     if backend:
         args = (cfg["geometry"], SCALES[cfg["units"]], points, cells, regions, layer, a, tags)
-        expected = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
+        if column_order is not None:
+            expected = cad_layers.audit(*args, patches, column_order=column_order)
+        else:
+            expected = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
         if not _consistent(load_json(directory/"direct.json"), expected):
             if backend is cad_layers:
                 raise ValueError("inconsistent CAD layer report")
@@ -529,7 +553,9 @@ def check(directory):
     if cad_plan.enabled(cfg["geometry"]):
         cad_plan.verify(load_json(directory/"cad_plan.json"), cfg["geometry"], a, tags, regions, layer)
     if "spr" in cfg:
-        spr_audit.verify(directory, volume, a, tags, layer, patches, cfg, SCALES[cfg["units"]])
+        spr_audit.verify(
+            directory, spr_volume, spr_analysis, tags, layer, patches, cfg, SCALES[cfg["units"]]
+        )
     elif "MetricMeanRatio" in volume.cell_data:
         raise ValueError("unexpected SPR quality field")
     after_slip = points
