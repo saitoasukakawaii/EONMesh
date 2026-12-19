@@ -45,8 +45,6 @@ def settings(config):
         raise ValueError("enable spr.reconnect and/or spr.smooth")
     if p.get("backend", "python") not in ("python", "native"):
         raise ValueError("spr.backend must be python or native")
-    if p.get("backend") == "native" and not p["reconnect"]:
-        raise ValueError("native SPR requires reconnect=true")
     r = p["regions"]
     if (
         not isinstance(r, list)
@@ -283,20 +281,21 @@ def _pass(points, tets, regions, skip, field, p, stats):
 def improve(points, cells, regions, analysis, layer, field, options):
     """Return independent arrays. Cell slots retain region and layer IDs."""
     p = settings(options)
+    skip, fixed = locks(cells, regions, analysis, layer, p, len(points))
+    if p.get("backend") == "native":
+        from ._native import optimize
+
+        return optimize(points, cells, regions, skip, fixed, field, p)
+
     x = points.astype(float, copy=True)
     t = cells.copy()
-    skip, fixed = locks(t, regions, analysis, layer, p, len(x))
-    reconnect = _pass
-    if p.get("backend") == "native":
-        from ._native import reconnect
-
     history = []
     for _ in range(p["passes"]):
         stats = dict(
             seeds=0, searches=0, states=0, limited=0, cavities=0, replaced=0, over_four=0, moves=0
         )
         if p["reconnect"]:
-            reconnect(x, t, regions, skip, field, p, stats)
+            _pass(x, t, regions, skip, field, p, stats)
         if p["smooth"]:
             stats["moves"] = smooth(x, t, field, fixed, p["target"])
         history.append(stats)

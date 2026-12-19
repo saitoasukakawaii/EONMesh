@@ -272,10 +272,9 @@ def _stage(directory, cfg, source, scale, threshold):
 def build(config_path, destination):
     """Publish only a verified directory. Never merge stale files into a run."""
     cfg, source, scale, threshold = recipe(config_path)
-    if cfg.get("spr", {}).get("backend") == "native":
-        from ._native import spr_kernel
+    from ._native import preflight
 
-        spr_kernel()  # Fail before starting an expensive CAD build.
+    preflight(cfg)  # Fail before starting an expensive CAD build.
     if cfg["geometry"]["type"] == "hybrid":
         from . import hybrid
 

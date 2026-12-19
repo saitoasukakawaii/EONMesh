@@ -119,12 +119,12 @@ def write(ctx: Evidence, x, t, r, a, metric, field):
 
     cfg, scale, layer, tags, patches = ctx.cfg, ctx.scale, ctx.layer, ctx.tags, ctx.patches
     p = layer_opt.settings(cfg)
-    cad_layers.audit(cfg["geometry"], scale, x, t, r, layer, a, tags, patches)
-    c = layer_opt.columns(x, t, layer, a, patches, cfg, scale)
+    _, plan = cad_layers.audit_layout(cfg["geometry"], scale, x, t, r, layer, a, tags, patches)
+    c = layer_opt.columns(x, t, layer, a, plan, p)
     if field is None:
         field = np.broadcast_to(np.eye(3), (len(x), 3, 3))
     old = a.mean_ratio if metric is None else metric
-    y, u, order, _ = layer_opt.improve(x, t, layer, a, field, c, p)
+    y, u, order, _ = layer_opt.improve(x, t, layer, a, field, c, p, regions=r)
     b = analyze(y, u, r)
     new = b.mean_ratio if metric is None else spr_metric.quality(y, u, field)
     report = _check((x, t, a, old), (y, u, b, new), r, layer, c, p, order, tags, patches)
@@ -148,8 +148,8 @@ def verify(ctx: Evidence, volume, b, prior, a, field, metric):
     x, t = prior.points, prior.cells[0].data
     y, u = volume.points, volume.cells[0].data
     r = volume.cell_data["RegionID"][0]
-    cad_layers.audit(cfg["geometry"], scale, x, t, r, layer, a, tags, patches)
-    c = layer_opt.columns(x, t, layer, a, patches, cfg, scale)
+    _, plan = cad_layers.audit_layout(cfg["geometry"], scale, x, t, r, layer, a, tags, patches)
+    c = layer_opt.columns(x, t, layer, a, plan, p)
     order = np.asarray(load_json(ctx.directory / ORDER))
     old, new = a.mean_ratio, b.mean_ratio
     if "spr" in cfg:

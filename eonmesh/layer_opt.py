@@ -4,18 +4,18 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import cad_layers, cad_patches
+from . import cad_patches
 from .schema import keys, number
 from .spr_metric import scores
 
 
 def settings(cfg):
-    if not cad_layers.enabled(cfg["geometry"]) or any(
+    if not cad_patches.enabled(cfg["geometry"]) or any(
         key in cfg for key in ("centerline", "adapt", "meshopt", "repair")
     ):
         raise ValueError("layer_opt requires CAD boundary layers, optionally after spr")
     raw = cfg["layer_opt"]
-    profiles, _ = cad_layers.settings(cfg["geometry"])
+    profiles, _ = cad_patches.settings(cfg["geometry"])
     defaults = dict(
         passes=2,
         max_columns=1000,
@@ -24,7 +24,9 @@ def settings(cfg):
         target=0.2,
         patches=list(range(1, len(profiles) + 1)),
     )
-    keys(raw, (), defaults)
+    keys(raw, (), (*defaults, "backend"))
+    if raw.get("backend", "python") not in ("python", "native"):
+        raise ValueError("layer_opt.backend must be python or native")
     p = {**defaults, **raw}
     for k, limit in (("passes", 10), ("max_columns", 100000)):
         if type(p[k]) is not int or not 1 <= p[k] <= limit:
@@ -49,10 +51,17 @@ def settings(cfg):
 class Columns:
     layout: cad_patches.Plan
     roots: np.ndarray
+    station: np.ndarray
     active: np.ndarray
     eligible: np.ndarray
     slot: np.ndarray
     shells: np.ndarray
+
+
+@dataclass
+class _IndexedColumns(Columns):
+    """Reference backend only. Native code constructs its own incidence."""
+
     nodes: dict
     stars: dict
     fans: dict
@@ -67,24 +76,20 @@ def _index(items, ids, subset):
     return {i: np.array(v, dtype=int) for i, v in groups.items()}
 
 
-def columns(x, t, layer, a, patches, cfg, scale):
-    p = settings(cfg)
-    g = cfg["geometry"]
+def columns(x, t, layer, a, plan, p):
+    """Use the audited selection. No CAD calls or new geodesic search here."""
     wall = a.faces[a.neighbors >= 0]
-    n = len(np.unique(wall))
-    profiles, _ = cad_layers.settings(g)
-    entities = patches[0][a.neighbors >= 0] if patches is not None else np.ones(len(wall), int)
-    plan = cad_patches.plan(x[:n] / scale, wall, entities, profiles)
+    n = len(plan.zone)
     active = np.flatnonzero(plan.zone)
     roots = np.full(len(x), -1, dtype=int)
     roots[:n] = np.arange(n)
     shells = []
-    nodes = {i: [] for i in active}
+    station = np.full(len(x), -1, dtype=int)
+    station[:n] = 0
     for level, start, end, _, _ in plan.steps(len(x) - plan.intermediate):
         moving = np.flatnonzero(end != start)
         roots[end[moving]] = moving
-        for i in moving:
-            nodes[i].append(end[i])
+        station[end[moving]] = level
         shells.append(end[wall[(plan.counts[wall] >= level).any(axis=1)]])
     shells = np.vstack(shells)
     # Pin caps, patch junctions and the entire one-ring of unselected columns.
@@ -103,10 +108,19 @@ def columns(x, t, layer, a, patches, cfg, scale):
         raise ValueError("invalid advancing column")
     slot = np.full(len(t), -1, dtype=int)
     slot[ids] = root[repeated].reshape(-1, 2)[:, 0]
+    return Columns(plan, roots, station, active, eligible, slot, shells)
+
+
+def _reference_index(c, t, layer):
+    roots, eligible, shells = c.roots, c.eligible, c.shells
+    nodes = {i: [] for i in c.active}
+    ids = np.flatnonzero(c.station > 0)
+    for j in ids[np.argsort(c.station[ids], kind="stable")]:
+        nodes[roots[j]].append(j)
     local = np.flatnonzero((layer >= 0) & np.isin(roots[t], eligible).any(axis=1))
     stars = _index(roots[t[local]], local, eligible)
     fans = _index(roots[shells], np.arange(len(shells)), eligible)
-    return Columns(plan, roots, active, eligible, slot, shells, nodes, stars, fans)
+    return _IndexedColumns(**vars(c), nodes=nodes, stars=stars, fans=fans)
 
 
 def _rank_candidates(rank, i, neighbors):
@@ -274,11 +288,19 @@ def worklist(t, layer, a, c, p):
     return c.eligible[np.argsort(worst[c.eligible], kind="stable")[: p["max_columns"]]]
 
 
-def improve(points, cells, layer, a, field, c, p):
+def improve(points, cells, layer, a, field, c, p, *, regions=None):
+    work = worklist(cells, layer, a, c, p)
+    if p.get("backend") == "native":
+        from ._native import columns as optimize_columns
+
+        if regions is None:
+            raise ValueError("native layer optimization requires physical region IDs")
+        return optimize_columns(points, cells, regions, layer, field, c, work, p)
+
+    c = _reference_index(c, cells, layer)
     x, t = points.copy(), cells.copy()
     rank = np.full(len(c.roots), -1.0, float)
     rank[c.active] = np.arange(len(c.active))
-    work = worklist(t, layer, a, c, p)
     p = dict(p, limits=_limits(x, t, layer, a, field, c))
     log = []
     for sweep in range(p["passes"]):

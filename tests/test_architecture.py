@@ -67,6 +67,10 @@ class TestArchitecture(unittest.TestCase):
                 }
                 self.assertFalse(unexpected, f"{name} depends on {unexpected}")
 
+        # Selection is handed in by the audit stage. Numerical optimization
+        # must not pull the CAD generator or surface construction back in.
+        self.assertFalse(reachable(graph, "layer_opt") & {"cad_layers", "cad_plan", "surface"})
+
     def test_old_validation_imports(self):
         from eonmesh import config, schema
 

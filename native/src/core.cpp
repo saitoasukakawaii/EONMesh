@@ -25,7 +25,7 @@ Audit audit(const Mesh &m, bool topology, double floor) {
   const auto n = m.points.size(), k = m.cells.size();
   require(n && k && k == m.regions.size() && floor >= 0 && floor <= 1,
           "invalid mesh size or quality threshold");
-  require(k <= std::numeric_limits<Id>::max() / 4, "mesh too large");
+  require(k <= static_cast<size_t>(std::numeric_limits<Id>::max() / 4), "mesh too large");
   {
     auto p = m.points;
     for (auto x : p)

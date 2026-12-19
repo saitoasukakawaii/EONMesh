@@ -11,39 +11,68 @@ def core():
     return _eonmesh
 
 
-def spr_kernel():
+def kernel(name):
+    """Resolve only requested entry points, including on older installations."""
     try:
-        from _eonmesh_spr import reconnect
-    except ImportError as exc:
+        import _eonmesh_spr
+
+        return getattr(_eonmesh_spr, name)
+    except (ImportError, AttributeError) as exc:
         raise ImportError(
-            "spr.backend=native requires _eonmesh_spr. Build ./native or use the "
-            "EONMESH_TET_ONLY and EONMESH_PYTHON CMake options."
+            f"native optimization needs _eonmesh_spr.{name}. Rebuild ./native or use "
+            "the EONMESH_TET_ONLY and EONMESH_PYTHON CMake options."
         ) from exc
-    return reconnect
 
 
-def reconnect(points, cells, regions, skip, field, p, stats):
-    """Cross the Python/C++ boundary once per growth sweep."""
-    kernel = spr_kernel()
+def preflight(cfg):
+    for stage, entry in (("spr", "optimize"), ("layer_opt", "columns")):
+        if cfg.get(stage, {}).get("backend") == "native":
+            kernel(entry)
+
+
+def _tensors(points, field):
     m = np.asarray(field)
     if m.shape != (len(points), 3, 3) or m.dtype.kind not in "iuf":
-        raise ValueError("expected one 3x3 SPR tensor per node")
+        raise ValueError("expected one 3x3 optimization tensor per node")
     # Dyadic products in the wall field can differ by one rounding bit
     # across the diagonal. Accept round-off only, then require exact SPD in C++.
     mt = m.swapaxes(1, 2)
     if not np.allclose(m, mt, rtol=1e-13, atol=0):
-        raise ValueError("asymmetric SPR metric")
-    symmetric = (0.5 * m + 0.5 * mt).reshape(-1, 9)
-    updated, counts = kernel(
+        raise ValueError("asymmetric optimization metric")
+    return (0.5 * m + 0.5 * mt).reshape(-1, 9)
+
+
+def optimize(points, cells, regions, skip, fixed, field, p):
+    """One ownership transfer for all growth and smoothing sweeps."""
+    return kernel("optimize")(
         points,
         cells,
         regions,
-        symmetric,
+        _tensors(points, field),
         skip.astype(np.int8),
+        fixed.astype(np.int8),
         p["max_seeds"],
         p["max_vertices"],
         p["max_states"],
         p["target"],
+        p["passes"],
+        p["reconnect"],
+        p["smooth"],
     )
-    cells[:] = updated
-    stats.update(counts)
+
+
+def columns(points, cells, regions, layer, field, layout, work, p):
+    return kernel("columns")(
+        points,
+        cells,
+        regions,
+        _tensors(points, field),
+        layer,
+        layout.roots,
+        layout.station,
+        work,
+        p["passes"],
+        p["max_tilt_deg"],
+        p["target"],
+        p["reconnect"],
+    )

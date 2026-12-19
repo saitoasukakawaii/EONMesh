@@ -47,8 +47,11 @@ def write_fixture(root, backend):
 class SprBackendSelection(unittest.TestCase):
     def test_validation_and_lazy_import(self):
         self.assertNotIn("backend", spr.settings({}))  # older format-1 reports
-        for config in ({"backend": "gpu"}, {"backend": "native", "reconnect": False}):
-            with self.assertRaisesRegex(ValueError, "backend|native"):
+        for config in (
+            {"backend": "gpu"},
+            {"backend": "native", "reconnect": False, "smooth": False},
+        ):
+            with self.assertRaisesRegex(ValueError, "backend|native|enable spr"):
                 spr.settings(config)
         with TemporaryDirectory() as tmp, patch.dict(sys.modules, {"_eonmesh_spr": None}):
             root = Path(tmp)
