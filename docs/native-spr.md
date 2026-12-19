@@ -41,6 +41,8 @@
 
 ## 构建及使用
 
+原生 CAD 体网格填充、选区重网格和薄层修复另见[约束 Delaunay 后端](native-delaunay.md)。
+
 Windows 需要 CMake 3.20 或更高版本、支持 C++20 的 Visual Studio 和所选 Python 的开发文件。在仓库根目录使用已激活的项目环境运行以下 PowerShell 命令。
 
 ```powershell

@@ -21,11 +21,15 @@ struct Range {
 struct Group {
   Range euclidean, metric, angle;
   Id under5 = 0;
+  double penalty = 0;
   void add(const detail::Score &s, double degrees, double target) {
     euclidean.add(s.quality, target);
     metric.add(s.metric, target);
     angle.add(degrees, 10.);
     under5 += degrees < 5;
+    auto deficit = std::max(0., 1. - s.quality / target);
+    auto angle_loss = std::max(0., 1. - degrees / 5.);
+    penalty += deficit * deficit + .25 * angle_loss * angle_loss;
   }
 };
 struct Assessment {
@@ -84,6 +88,43 @@ bool preserves(const Assessment &result, const Assessment &original) {
   return group(result.wall, original.wall) &&
          group(result.core, original.core) &&
          keep(result.triangles, original.triangles);
+}
+
+// During sliver repair prioritize threshold crossings in the incident
+// band. Use the post-relaxation minima as hard limits for all candidates.
+// Only a reduction in the defect counts can spend local quality headroom.
+bool rescue(const Assessment &trial, const Assessment &base,
+            const Assessment &limit) {
+  const auto &a = trial.wall, &b = base.wall;
+  if (a.euclidean.below > b.euclidean.below || a.angle.below > b.angle.below ||
+      a.under5 > b.under5)
+    return false;
+  bool fewer = a.euclidean.below < b.euclidean.below || a.under5 < b.under5 ||
+               a.angle.below < b.angle.below;
+  if (!fewer)
+    return acceptable(trial, base, limit);
+  auto safe = [](const Group &u, const Group &v, const Group &min) {
+    return !v.angle.n ||
+           (u.angle.low >= min.angle.low - 1e-10 &&
+            u.angle.below <= v.angle.below && u.under5 <= v.under5 &&
+            u.euclidean.below <= v.euclidean.below &&
+            u.euclidean.low >= min.euclidean.low - 1e-12 &&
+            u.metric.low >= min.metric.low - 1e-12 &&
+            u.euclidean.mean() >= v.euclidean.mean() - .004 &&
+            u.metric.mean() >= v.metric.mean() - .004);
+  };
+  return safe(a, b, limit.wall) && safe(trial.core, base.core, limit.core) &&
+         (!base.triangles.n ||
+          (trial.triangles.low >= limit.triangles.low - 1e-12 &&
+           trial.triangles.mean() >= base.triangles.mean() - .002));
+}
+
+double objective(const Assessment &s, bool slivers) {
+  if (!slivers)
+    return s.merit();
+  return -double(s.wall.euclidean.below) - .25 * double(s.wall.under5) -
+         .1 * double(s.wall.angle.below) - .2 * s.wall.penalty +
+         .01 * s.merit();
 }
 
 double triangle(const Points &p, Face f) {
@@ -278,7 +319,7 @@ class Columns {
     return true;
   }
 
-  bool reorder(Id root) {
+  bool reorder(Id root, bool slivers = false) {
     auto &column = cols[root];
     std::set<Id> neighbors;
     for (auto id : column.wall)
@@ -309,19 +350,23 @@ class Columns {
     std::vector<double> volumes;
     Assessment base;
     assess(column, false, base, volumes, true);
-    double best = base.merit();
+    if (slivers && !base.wall.euclidean.below && !base.wall.under5)
+      return false;
+    double best = objective(base, slivers);
     Id chosen = column.rank;
     neighbors.insert(*neighbors.rbegin() + 1);
     for (Id cut : neighbors) {
       apply(cut);
       Assessment candidate;
       if (assess(column, false, candidate, volumes) &&
-          acceptable(candidate, base, floor) && candidate.merit() > best) {
-        best = candidate.merit();
+          (slivers ? rescue(candidate, base, floor)
+                   : acceptable(candidate, base, floor)) &&
+          objective(candidate, slivers) > best) {
+        best = objective(candidate, slivers);
         chosen = cut;
       }
     }
-    if (best <= base.merit() + 1e-11)
+    if (best <= objective(base, slivers) + 1e-11)
       chosen = column.rank;
     apply(chosen);
     if (chosen == column.rank)
@@ -338,7 +383,7 @@ class Columns {
     return true;
   }
 
-  bool relax(Id root, Id sweep) {
+  bool relax(Id root, Id sweep, bool slivers = false) {
     auto &column = cols[root];
     const auto &nodes = column.nodes;
     const Vec anchor = reference[root];
@@ -368,15 +413,22 @@ class Columns {
     Assessment base;
     std::vector<double> volumes;
     assess(column, true, base, volumes, true);
-    double best = base.merit();
+    if (slivers && !base.wall.euclidean.below && !base.wall.under5)
+      return false;
+    auto score = [&](const Assessment &s) { return objective(s, slivers); };
+    double best = score(base);
     Vec selected{};
     auto apply = [&](Vec direction) {
       for (size_t j = 1; j < nodes.size(); ++j)
         mesh.points[nodes[j]] = anchor + direction * length[j];
     };
+    // Concentrate the extra search on deficient cells. Rotate a fine
+    // stencil between sweeps to reach narrow descent cones near the tilt cap.
+    int count = slivers ? 32 : 12;
     for (auto radius : {step, .25 * step})
-      for (int k = 0; k < 12; ++k) {
-        double angle = k * std::numbers::pi / 6;
+      for (int k = 0; k < count; ++k) {
+        double angle = slivers ? (k + .5 * (sweep % 2)) * std::numbers::pi / 16
+                               : k * std::numbers::pi / 6;
         auto delta =
             tangent + (u * std::cos(angle) + v * std::sin(angle)) * radius;
         delta = delta * (limit / std::max(limit, std::sqrt(norm2(delta))));
@@ -384,12 +436,14 @@ class Columns {
         apply(direction);
         Assessment candidate;
         if (assess(column, true, candidate, volumes) &&
-            acceptable(candidate, base, floor) && candidate.merit() > best) {
-          best = candidate.merit();
+            (slivers ? rescue(candidate, base, floor)
+                     : acceptable(candidate, base, floor)) &&
+            score(candidate) > best) {
+          best = score(candidate);
           selected = direction;
         }
       }
-    if (best > base.merit() + 1e-11) {
+    if (best > score(base) + 1e-11) {
       apply(selected);
       return true;
     }
@@ -422,6 +476,33 @@ public:
       if (!s.moves && !s.insertions)
         break;
     }
+    if (options.sliver_passes) {
+      auto checkpoint = mesh.points;
+      auto saved_cells = mesh.cells;
+      auto saved_order = order;
+      auto start = global();
+      auto initial = floor;
+      floor = start;
+      auto previous = history.size();
+      for (Id pass = 0; pass < options.sliver_passes; ++pass) {
+        ColumnStats s;
+        for (auto i : layout.work) {
+          if (options.reconnect)
+            s.insertions += reorder(i, true);
+          s.moves += relax(i, pass, true);
+        }
+        history.push_back(s);
+        if (!s.moves && !s.insertions)
+          break;
+      }
+      floor = initial;
+      if (!preserves(global(), initial)) {
+        mesh.cells = std::move(saved_cells);
+        order = std::move(saved_order);
+        mesh.points = std::move(checkpoint);
+        history.resize(previous);
+      }
+    }
     if (!preserves(global(), floor)) {
       mesh.points = std::move(reference);
       mesh.cells = original;
@@ -438,7 +519,9 @@ ColumnResult optimize_columns(Mesh m, const std::vector<Tensor> &metric,
                               const ColumnLayout &layout, ColumnOptions p) {
   require(p.passes >= 1 && p.passes <= 10 && p.target > 0 && p.target <= 1 &&
               p.max_tilt_deg >= 0 && p.max_tilt_deg <= 12 &&
-              (p.reconnect || p.max_tilt_deg > 0) &&
+              (p.reconnect || p.max_tilt_deg > 0) && p.sliver_passes >= 0 &&
+              p.sliver_passes <= 8 &&
+              (!p.sliver_passes || p.max_tilt_deg > 0) &&
               layout.work.size() <= 100000,
           "invalid column optimization options");
   detail::check_field(m.points, metric);

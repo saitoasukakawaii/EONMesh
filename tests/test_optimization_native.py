@@ -209,7 +209,7 @@ class TestColumnBackend(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name, options in [
-                ("both", dict(patches=[1, 2])),
+                ("both", dict(patches=[1, 2], sliver_passes=2)),
                 ("subset", dict(patches=[2], max_tilt_deg=0)),
             ]:
                 cfg["layer_opt"] = dict(options, backend="native")

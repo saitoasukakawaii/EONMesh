@@ -25,6 +25,11 @@ def kernel(name):
 
 
 def preflight(cfg):
+    if "native_delaunay" in cfg.get("geometry", {}):
+        try:
+            kernel("delaunay")
+        except ImportError as exc:
+            raise ImportError("build the native extension with EONMESH_TETGEN_SOURCE") from exc
     for stage, entry in (("spr", "optimize"), ("layer_opt", "columns")):
         if cfg.get(stage, {}).get("backend") == "native":
             kernel(entry)
@@ -75,4 +80,5 @@ def columns(points, cells, regions, layer, field, layout, work, p):
         p["max_tilt_deg"],
         p["target"],
         p["reconnect"],
+        *([p["sliver_passes"]] if p.get("sliver_passes") else []),
     )

@@ -63,6 +63,30 @@ jobs:
           name: eonmesh-native-0.4.0-ubuntu24-x64-cp312
           path: dist
           if-no-files-found: error
+  constrained-delaunay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test the optional PLC backend independently of the distributed SDK
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libglu1-mesa
+          python -m pip install '.[reverse]' 'pybind11>=2.12'
+          curl -fsSL --retry 3 https://files.pythonhosted.org/packages/source/t/tetgen/tetgen-0.8.4.tar.gz -o tetgen.tar.gz
+          echo 'b6ca979ccecf43ddc0d31fa4f5a05da3cfeb4ab0705b8128530745bbab38bb86  tetgen.tar.gz' | sha256sum -c -
+          tar -xzf tetgen.tar.gz tetgen-0.8.4/src
+          cmake -S native -B build-cdt -DCMAKE_BUILD_TYPE=Release -DEONMESH_TET_ONLY=ON -DEONMESH_PYTHON=ON -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" -DEONMESH_TETGEN_SOURCE="$PWD/tetgen-0.8.4/src"
+          cmake --build build-cdt --parallel 2
+          ctest --test-dir build-cdt --output-on-failure
+          export PYTHONPATH="$PWD/build-cdt"
+          python -c "from _eonmesh_spr import delaunay, remesh"
+          python -m unittest -v tests.test_delaunay_native tests.test_optimization_native
   windows-tet:
     runs-on: windows-latest
     timeout-minutes: 12

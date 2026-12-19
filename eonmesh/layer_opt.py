@@ -24,7 +24,7 @@ def settings(cfg):
         target=0.2,
         patches=list(range(1, len(profiles) + 1)),
     )
-    keys(raw, (), (*defaults, "backend"))
+    keys(raw, (), (*defaults, "backend", "sliver_passes"))
     if raw.get("backend", "python") not in ("python", "native"):
         raise ValueError("layer_opt.backend must be python or native")
     p = {**defaults, **raw}
@@ -32,6 +32,11 @@ def settings(cfg):
         if type(p[k]) is not int or not 1 <= p[k] <= limit:
             raise ValueError(f"invalid layer_opt.{k}")
     tilt = number(p["max_tilt_deg"], "layer_opt.max_tilt_deg", positive=False)
+    sliver = p.get("sliver_passes", 0)
+    if type(sliver) is not int or not 0 <= sliver <= 8 or (
+        sliver and (not tilt or p.get("backend") != "native")
+    ):
+        raise ValueError("sliver_passes requires native motion and at most eight passes")
     if not 0 <= tilt <= 12 or number(p["target"], "layer_opt.target") > 1:
         raise ValueError("layer_opt requires max_tilt_deg in [0,12] and target in (0,1]")
     if type(p["reconnect"]) is not bool or not (tilt or p["reconnect"]):

@@ -36,6 +36,7 @@ struct ColumnOptions {
   double max_tilt_deg = 5;
   double target = .2;
   bool reconnect = true;
+  Id sliver_passes = 0;
 };
 struct ColumnStats {
   Id insertions = 0, moves = 0;
