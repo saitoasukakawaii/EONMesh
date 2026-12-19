@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import meshio
 import numpy as np
 
-from . import __version__, direct
+from . import __version__, cad_layers, cad_patches, cad_plan, direct
 from .config import SCALES, load_json, recipe
 from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
 from .quality import analyze
@@ -41,12 +41,19 @@ def _write_msh(path, domain):
     meshio.write(path, mesh, file_format="gmsh22", binary=False)
 
 
-def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer=None):
+def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer=None, patches=None, metric=None):
     data = {"RegionID": [regions], "MeanRatio": [a.mean_ratio], "Volume_m3": [a.volumes]}
+    if metric is not None:
+        data["MetricMeanRatio"] = [metric]
     if anatomy is not None:
         data["AnatomyID"] = [anatomy]
     if layer is not None:
         data["LayerID"] = [layer]
+    patch_fields = {}
+    if patches is not None:
+        entities, selected, zones = patches
+        data["LayerPatchID"] = [zones]
+        patch_fields = {"CADFaceID": [entities], "LayerPatchID": [selected]}
     sizing = {"TargetSize_m": lines.sample(points)} if lines is not None else {}
     meshio.write_points_cells(
         directory / "volume.vtu",
@@ -62,6 +69,7 @@ def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer
         [("triangle", indices.reshape(-1, 3))],
         point_data={"VolumeNodeID": node_ids + 1},
         cell_data={
+            **patch_fields,
             "BoundaryID": [tags],
             "OtherSideID": [np.where(a.neighbors >= 0, 13, 0)],
             "OwnerRegion": [regions[a.owners]],
@@ -102,7 +110,7 @@ def _report(a, domains, pairs, anatomy, regions, lines):
     }
 
 
-def _generate(geometry, scale, source, *, slip_evidence=None):
+def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None):
     if direct.enabled(geometry):
         return direct.generate(geometry, scale)
     if geometry["type"] == "tube":
@@ -127,21 +135,53 @@ def _generate(geometry, scale, source, *, slip_evidence=None):
         return surface.generate(geometry, scale, source)
     from . import cad
 
-    return cad.generate(geometry, scale, source, slip_evidence=slip_evidence)
+    return cad.generate(geometry, scale, source, slip_evidence=slip_evidence, plan_report=plan_report)
+
+
+def _layer_backend(geom):
+    if direct.enabled(geom):
+        return direct
+    if cad_layers.enabled(geom):
+        return cad_layers
+    return None
 
 
 def _stage(directory, cfg, source, scale, threshold):
     digest = _hash(source) if source else None
     geom = cfg["geometry"]
     slip_evidence = {} if "surface_slip" in geom else None
-    points, cells, regions, boundary, *fields = _generate(geom, scale, source, slip_evidence=slip_evidence)
-    layer = fields.pop() if direct.enabled(geom) else None
+    planning = {} if cad_plan.enabled(geom) else None
+    points, cells, regions, boundary, *fields = _generate(
+        geom, scale, source, slip_evidence=slip_evidence, plan_report=planning
+    )
+    backend = _layer_backend(geom)
+    layer = fields.pop() if backend else None
+    local = fields.pop() if backend is cad_layers and cad_patches.local(geom) else None
     layout = fields[0] if fields and isinstance(fields[0], dict) else None
     anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
         raise ValueError("geometry file changed during meshing")
-    a = analyze(points, cells, regions, min_mean_ratio=0 if ("adapt" in cfg or "meshopt" in cfg or "repair" in cfg) else threshold)
+    optimizing = any(k in cfg for k in ("adapt", "meshopt", "repair", "spr", "layer_opt"))
+    a = analyze(points, cells, regions, min_mean_ratio=0 if optimizing else threshold)
     tags = label_faces(a, boundary)
+    metric = None
+    if "spr" in cfg:
+        from . import spr_audit
+
+        prior = cad_patches.align(local, a) if local is not None else None
+        points, cells, a, metric = spr_audit.write(
+            directory, points, cells, regions, a, tags, layer, prior, cfg, scale
+        )
+        tags = label_faces(a, boundary)
+    column_order = None
+    if "layer_opt" in cfg:
+        from . import layer_opt_audit
+
+        prior = cad_patches.align(local, a) if local is not None else None
+        points, cells, a, metric, column_order = layer_opt_audit.write(
+            directory, points, cells, regions, a, tags, layer, prior, cfg, scale, metric
+        )
+        tags = label_faces(a, boundary)
     if slip_evidence is not None:
         from .cad_slip import write
 
@@ -150,7 +190,7 @@ def _stage(directory, cfg, source, scale, threshold):
                                            geom["surface_slip"], slip_evidence)
         write(directory, slip_evidence, cells, regions)
     domains = split(points, cells, regions, a, tags)
-    if geom["type"] in ("labelled_tet","tet_mesh") or layer is not None:
+    if geom["type"] in ("labelled_tet","tet_mesh") or layer is not None or planning is not None:
         from .topology import audit_domains
 
         if not audit_domains(domains)["strict_pass"]:
@@ -214,10 +254,18 @@ def _stage(directory, cfg, source, scale, threshold):
         )
     for domain in domains:
         _write_msh(directory / (domain.name + ".msh"), domain)
-    _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer)
+    patches = cad_patches.align(local, a) if local is not None else None
+    _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer, patches, metric)
     if layer is not None:
-        _write_json(directory / "direct.json",
-                    direct.audit(geom, scale, points, cells, regions, layer, a, tags))
+        args = (geom, scale, points, cells, regions, layer, a, tags)
+        if column_order is not None:
+            result = cad_layers.audit(*args, patches, column_order=column_order)
+        else:
+            result = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
+        _write_json(directory / "direct.json", result)
+    if planning is not None:
+        cad_plan.verify(planning, geom, a, tags, regions, layer)
+        _write_json(directory / "cad_plan.json", planning)
     if layout is not None:
         from .prisms import write
 
@@ -233,14 +281,18 @@ def _stage(directory, cfg, source, scale, threshold):
             versions.append("scipy")
     if geom["type"] == "cad":
         versions.append("gmsh")
+        if planning is not None and layer is None:
+            versions += ["libigl", "scipy"]
     if layer is not None:
-        versions += ["gmsh", "scipy"]
+        versions += ["libigl", "scipy"] if backend is cad_layers else ["gmsh", "scipy"]
     if geom["type"] == "dissection":
         versions.append("scipy")
     if lines is not None:
         versions += ["scipy", "scikit-image", "vtk"]
     if "adapt" in cfg:
         versions += ["scipy", "libigl"]
+    if "spr" in cfg and cfg["spr"].get("ratio", 1.5) > 1:
+        versions.append("scipy")
     if source and source.suffix.lower() == ".vtp":
         versions.append("vtk")
     _write_json(
@@ -338,7 +390,10 @@ def check(directory):
         "eonsim.json",
     }
     cfg = load_json(directory / "recipe.json")
-    if direct.enabled(cfg["geometry"]):
+    backend = _layer_backend(cfg["geometry"])
+    if cad_plan.enabled(cfg["geometry"]):
+        required.add("cad_plan.json")
+    if backend:
         required.add("direct.json")
     elif "boundary_layer" in cfg["geometry"]:
         from .prisms import FILES
@@ -369,6 +424,14 @@ def check(directory):
         required.update((BEFORE, REPORT))
     if "meshopt" in cfg:
         required.update(("meshopt.json", "meshopt_before.vtu"))
+    if "layer_opt" in cfg:
+        from . import layer_opt_audit
+
+        required.update((layer_opt_audit.BEFORE, layer_opt_audit.REPORT, layer_opt_audit.ORDER))
+    if "spr" in cfg:
+        from . import spr_audit
+
+        required.update((spr_audit.BEFORE, spr_audit.REPORT))
     if "repair" in cfg:
         from .repair import BEFORE, REPORT
 
@@ -469,13 +532,32 @@ def check(directory):
         raise ValueError("boundary VTU is inconsistent with tetrahedra")
     tags = surface.cell_data["BoundaryID"][0]
     layer = volume.cell_data.get("LayerID", [None])[0]
-    if direct.enabled(cfg["geometry"]):
-        expected = direct.audit(cfg["geometry"], SCALES[cfg["units"]], points, cells,
-                                regions, layer, a, tags)
+    patches = cad_patches.read_fields(cfg["geometry"], volume, surface)
+    spr_volume, spr_analysis, column_order = volume, a, None
+    if "layer_opt" in cfg:
+        spr_volume, spr_analysis, column_order = layer_opt_audit.verify(
+            directory, volume, a, tags, layer, patches, cfg, SCALES[cfg["units"]]
+        )
+    if backend:
+        args = (cfg["geometry"], SCALES[cfg["units"]], points, cells, regions, layer, a, tags)
+        if column_order is not None:
+            expected = cad_layers.audit(*args, patches, column_order=column_order)
+        else:
+            expected = backend.audit(*args, patches) if patches is not None else backend.audit(*args)
         if not _consistent(load_json(directory/"direct.json"), expected):
+            if backend is cad_layers:
+                raise ValueError("inconsistent CAD layer report")
             raise ValueError("inconsistent direct tube layer report")
     elif layer is not None:
         raise ValueError("unexpected LayerID on a non-direct mesh")
+    if cad_plan.enabled(cfg["geometry"]):
+        cad_plan.verify(load_json(directory/"cad_plan.json"), cfg["geometry"], a, tags, regions, layer)
+    if "spr" in cfg:
+        spr_audit.verify(
+            directory, spr_volume, spr_analysis, tags, layer, patches, cfg, SCALES[cfg["units"]]
+        )
+    elif "MetricMeanRatio" in volume.cell_data:
+        raise ValueError("unexpected SPR quality field")
     after_slip = points
     if "repair" in cfg:
         from .repair import verify
@@ -487,13 +569,14 @@ def check(directory):
         verify(directory, after_slip, cells, regions, cfg["geometry"]["surface_slip"],
                physical_tags=tags, layer=layer)
     domains = split(points, cells, regions, a, tags)
-    if "boundary_layer" in cfg["geometry"] and not direct.enabled(cfg["geometry"]):
+    if "boundary_layer" in cfg["geometry"] and not backend:
         from .prisms import verify
 
         verify(directory, points, cells, regions, a, tags, cfg["geometry"], scale=SCALES[cfg["units"]])
     if lines is not None:
         lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
-    if cfg["geometry"]["type"] in ("labelled_tet","tet_mesh") or layer is not None:
+    if (cfg["geometry"]["type"] in ("labelled_tet","tet_mesh") or layer is not None
+            or cad_plan.enabled(cfg["geometry"])):
         from .topology import audit_domains
 
         if not audit_domains(domains)["strict_pass"]:

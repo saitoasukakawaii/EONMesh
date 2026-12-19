@@ -6,10 +6,22 @@
 
 ![EONMesh 0.2.0 在浏览器中对双破口夹层做纵向剖切](docs/workbench.png)
 
+## 从管壁 STL 重建流固模型
+
+[逆向建模与误差验收](docs/reverse.md) 支持从闭合管壁 STL 识别环形端口，拟合双三次 B 样条，导出分域 STEP、共享拓扑 BREP 和修复后的 STL。用 `eonmesh wall-ports wall.stl` 核对端口，运行 `eonmesh reverse wall.stl --mesh -o out/reconstruction` 完成划分。需要 reverse 依赖、MMGS 和 FreeCAD Python。工作台左侧提供「STL 逆向建模」入口。
+
 ## 直接生成非结构 Tet4
 
 安装 `python -m pip install ".[direct]"`，运行 `python -m eonmesh build examples/direct-fsi.json -o out/direct`。
 工作台在 Gmsh 和 SciPy 可用时默认打开「非结构四面体 · 分层 FSI」。选择 Delaunay 或 Frontal，直接对共用三角面的各个体域进行三维剖分。管道支持独立的流体径向层、固体层、选定端面优化与物理域内部优化。
+
+对于分叉血管等共享拓扑 CAD，可用 [指定层高的纯四面体配方](examples/layered-cad-fsi.json) 从流固界面向流体内分层。安装 `.[reverse]` 后，运行 `eonmesh build examples/layered-cad-fsi.json -o out/cad-layers`。逆向建模时可加 `--boundary-layer 0.16 2 1.25`。参见 [层高定义、单元数与使用条件](docs/direct-fsi.md#cad-指定层高)。
+
+[虚拟拓扑、测地选区、自动尺寸和总量控制](docs/cad-planning.md) 可在体剖分前处理 CAD 人工接缝、按壁面距离选区并按曲率及间距布置表面网格。试跑 `eonmesh build examples/planned-cad-fsi.json -o out/planned`，检查 `cad_plan.json` 的实际单元数和试算记录。
+
+[Growing SPR 与各向异性质量优化](docs/spr.md) 可在流体核心、固体或两域内进行等数量局部换连和节点移动。界面和 CAD 边界层保持锁定。运行 `eonmesh build examples/spr-fsi.json -o out/spr-demo`，打开 `spr.json` 比较优化前后的常规质量、度量质量与二面角。
+
+[流固界面局部分层](docs/direct-fsi.md#流固界面局部分层) 支持按公共 CAD 面编号、球形范围或两者交集分别设置首层高度、层数、增长率与面尺寸。默认只在选区及其边缘过渡区生成近壁 Tet4。用 `eonmesh build examples/local-cad-fsi.json -o out/local` 试跑[双选区示例](examples/local-cad-fsi.json)。
 
 [用法与限制](docs/direct-fsi.md) · [分层管道](examples/direct-fsi.json) · [CAD 阵面推进](examples/direct-cad-fsi.json) · [CAD 流体侧近壁加密](examples/cad-near-wall-fsi.json)
 

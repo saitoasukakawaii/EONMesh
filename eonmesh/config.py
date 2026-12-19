@@ -58,7 +58,7 @@ def is_outlet(tag):
 
 def recipe(path):
     cfg = load_json(path)
-    keys(cfg, ("version", "units", "geometry"), ("quality", "centerline", "adapt", "meshopt", "repair"))
+    keys(cfg, ("version", "units", "geometry"), ("quality", "centerline", "adapt", "meshopt", "repair", "spr", "layer_opt"))
     if type(cfg["version"]) is not int or cfg["version"] != 1:
         raise ValueError("version must be 1")
     if not isinstance(cfg["units"], str) or cfg["units"] not in SCALES:
@@ -74,6 +74,18 @@ def recipe(path):
         "tet_mesh",
     ):
         raise ValueError("geometry.type must be tube, surface, cad, hybrid, dissection, labelled_tet or tet_mesh")
+    if geometry["type"] == "cad":
+        from . import cad_plan
+
+        cad_plan.validate(geometry)
+        if cad_plan.enabled(geometry) and ("adapt" in cfg or "meshopt" in cfg):
+            raise ValueError("CAD planning requires fixed topology. Use repair for local optimization")
+    if geometry["type"] == "cad" and "boundary_layer" in geometry:
+        from .cad_layers import settings
+
+        settings(geometry)
+        if "adapt" in cfg or "meshopt" in cfg:
+            raise ValueError("CAD layers require fixed topology. Use repair for local optimization")
     if geometry["type"] == "tube" and "algorithm" in geometry:
         if "adapt" in cfg or "meshopt" in cfg:
             raise ValueError("direct tube layer boundaries require fixed topology. Use repair for local optimization")
@@ -92,12 +104,20 @@ def recipe(path):
     if "adapt" in cfg and isinstance(cfg["adapt"], dict) and cfg["adapt"].get("domain") == "fluid":
         if cfg["adapt"].get("preserve_surface", True) is not True or "quality_guard" not in cfg["adapt"]:
             raise ValueError("fluid-only adaptation requires preserve_surface=true and quality_guard")
+    if "layer_opt" in cfg:
+        from . import layer_opt
+
+        layer_opt.settings(cfg)
+    if "spr" in cfg:
+        from .spr_audit import validate
+
+        validate(cfg)
     if "repair" in cfg:
         from .repair import settings
 
         settings(cfg["repair"])
         if ("adapt" in cfg or "meshopt" in cfg or geometry["type"] == "hybrid"
-                or ("boundary_layer" in geometry and geometry["type"] != "tube")):
+                or ("boundary_layer" in geometry and geometry["type"] not in ("tube", "cad"))):
             raise ValueError("repair requires fixed Tet4 topology, without MMG/PDE/prism stages")
     if geometry["type"] == "surface" and "boundary_layer" in geometry and ("adapt" in cfg or "meshopt" in cfg):
         raise ValueError("fluid prism layers cannot be combined with adaptation or PDE optimization")

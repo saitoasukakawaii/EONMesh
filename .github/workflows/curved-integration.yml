@@ -50,7 +50,7 @@ jobs:
           test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
           state="$RUNNER_TEMP/eonsim-lock"
           build="$RUNNER_TEMP/eonsim-build"
-          bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$state"
+          bash .github/restore-petsc.sh "$state"
           export MAMBA_ROOT_PREFIX="$state/mamba"
           eval "$("$state/micromamba" shell hook -s bash)"
           micromamba activate "$state/petsc-3.23.7"
