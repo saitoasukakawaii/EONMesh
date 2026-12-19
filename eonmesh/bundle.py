@@ -1,9 +1,5 @@
 """Write and verify EONMesh solver files, diagnostics and provenance."""
 
-import hashlib
-import io
-import json
-from contextlib import redirect_stdout
 from importlib import metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,33 +8,10 @@ import meshio
 import numpy as np
 
 from . import __version__, cad_layers, cad_patches, cad_plan, direct
+from .bundle_io import _consistent, _hash, _read, _write_json, _write_msh
 from .config import SCALES, load_json, recipe
 from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
 from .quality import analyze
-
-
-def _hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _write_json(path, obj):
-    path.write_text(
-        json.dumps(obj, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
-    )
-
-
-def _write_msh(path, domain):
-    labels = [domain.tags, np.full(len(domain.cells), domain.region)]
-    mesh = meshio.Mesh(
-        domain.points,
-        [("triangle", domain.faces), ("tetra", domain.cells)],
-        cell_data={"gmsh:physical": labels, "gmsh:geometrical": labels},
-    )
-    meshio.write(path, mesh, file_format="gmsh22", binary=False)
 
 
 def _write_vtu(directory, points, cells, regions, a, tags, anatomy, lines, layer=None, patches=None, metric=None):
@@ -164,24 +137,13 @@ def _stage(directory, cfg, source, scale, threshold):
     optimizing = any(k in cfg for k in ("adapt", "meshopt", "repair", "spr", "layer_opt"))
     a = analyze(points, cells, regions, min_mean_ratio=0 if optimizing else threshold)
     tags = label_faces(a, boundary)
-    metric = None
-    if "spr" in cfg:
-        from . import spr_audit
+    metric = column_order = None
+    if "spr" in cfg or "layer_opt" in cfg:
+        from . import tet_pipeline
 
-        prior = cad_patches.align(local, a) if local is not None else None
-        points, cells, a, metric = spr_audit.write(
-            directory, points, cells, regions, a, tags, layer, prior, cfg, scale
+        points, cells, a, tags, metric, column_order = tet_pipeline.write(
+            directory, cfg, scale, points, cells, regions, a, tags, boundary, layer, local
         )
-        tags = label_faces(a, boundary)
-    column_order = None
-    if "layer_opt" in cfg:
-        from . import layer_opt_audit
-
-        prior = cad_patches.align(local, a) if local is not None else None
-        points, cells, a, metric, column_order = layer_opt_audit.write(
-            directory, points, cells, regions, a, tags, layer, prior, cfg, scale, metric
-        )
-        tags = label_faces(a, boundary)
     if slip_evidence is not None:
         from .cad_slip import write
 
@@ -310,6 +272,9 @@ def _stage(directory, cfg, source, scale, threshold):
 def build(config_path, destination):
     """Publish only a verified directory. Never merge stale files into a run."""
     cfg, source, scale, threshold = recipe(config_path)
+    from ._native import preflight
+
+    preflight(cfg)  # Fail before starting an expensive CAD build.
     if cfg["geometry"]["type"] == "hybrid":
         from . import hybrid
 
@@ -327,15 +292,6 @@ def build(config_path, destination):
             raise FileExistsError(f"output already exists: {destination}")
         staging.rename(destination)
     return report
-
-
-def _read(path):
-    try:
-        # meshio prints a blank line when it encounters a Gmsh section delimiter.
-        with redirect_stdout(io.StringIO()):
-            return meshio.read(path)
-    except SystemExit as exc:
-        raise ValueError(f"cannot parse {path.name}") from exc
 
 
 def _verify_msh(path, domain):
@@ -356,18 +312,6 @@ def _verify_msh(path, domain):
             or not np.all(m.cell_data[field][1] == domain.region)
         ):
             raise ValueError(f"{path.name}: incorrect {field} labels")
-
-
-def _consistent(actual, expected):
-    if isinstance(expected, dict):
-        return (
-            isinstance(actual, dict)
-            and actual.keys() == expected.keys()
-            and all(_consistent(actual[k], v) for k, v in expected.items())
-        )
-    if isinstance(expected, float):
-        return type(actual) is float and np.isclose(actual, expected, rtol=1e-12, atol=0)
-    return actual == expected
 
 
 def check(directory):
@@ -424,14 +368,10 @@ def check(directory):
         required.update((BEFORE, REPORT))
     if "meshopt" in cfg:
         required.update(("meshopt.json", "meshopt_before.vtu"))
-    if "layer_opt" in cfg:
-        from . import layer_opt_audit
+    if "spr" in cfg or "layer_opt" in cfg:
+        from . import tet_pipeline
 
-        required.update((layer_opt_audit.BEFORE, layer_opt_audit.REPORT, layer_opt_audit.ORDER))
-    if "spr" in cfg:
-        from . import spr_audit
-
-        required.update((spr_audit.BEFORE, spr_audit.REPORT))
+        required.update(tet_pipeline.required(cfg))
     if "repair" in cfg:
         from .repair import BEFORE, REPORT
 
@@ -533,11 +473,13 @@ def check(directory):
     tags = surface.cell_data["BoundaryID"][0]
     layer = volume.cell_data.get("LayerID", [None])[0]
     patches = cad_patches.read_fields(cfg["geometry"], volume, surface)
-    spr_volume, spr_analysis, column_order = volume, a, None
-    if "layer_opt" in cfg:
-        spr_volume, spr_analysis, column_order = layer_opt_audit.verify(
-            directory, volume, a, tags, layer, patches, cfg, SCALES[cfg["units"]]
+    column_order = None
+    if "spr" in cfg or "layer_opt" in cfg:
+        column_order = tet_pipeline.verify(
+            directory, cfg, SCALES[cfg["units"]], volume, a, tags, layer, patches
         )
+    elif "MetricMeanRatio" in volume.cell_data:
+        raise ValueError("unexpected SPR quality field")
     if backend:
         args = (cfg["geometry"], SCALES[cfg["units"]], points, cells, regions, layer, a, tags)
         if column_order is not None:
@@ -552,12 +494,6 @@ def check(directory):
         raise ValueError("unexpected LayerID on a non-direct mesh")
     if cad_plan.enabled(cfg["geometry"]):
         cad_plan.verify(load_json(directory/"cad_plan.json"), cfg["geometry"], a, tags, regions, layer)
-    if "spr" in cfg:
-        spr_audit.verify(
-            directory, spr_volume, spr_analysis, tags, layer, patches, cfg, SCALES[cfg["units"]]
-        )
-    elif "MetricMeanRatio" in volume.cell_data:
-        raise ValueError("unexpected SPR quality field")
     after_slip = points
     if "repair" in cfg:
         from .repair import verify

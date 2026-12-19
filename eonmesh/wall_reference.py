@@ -1,7 +1,7 @@
 """Transfer a continuous reference-surface normal field to mesher vertices."""
 import numpy as np
 
-from .config import WALL
+from .schema import WALL
 
 
 def interpolate(points, triangles, values, samples, tolerance):

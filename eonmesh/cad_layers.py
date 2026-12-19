@@ -7,28 +7,13 @@ constrained Delaunay volumes and insert the prescribed interface columns.
 import numpy as np
 
 from . import cad_patches, cad_plan
+from .cad_patches import enabled as enabled
+from .cad_patches import settings as settings
 from .collision import check_intersections
-from .config import FLUID, SOLID, WALL
 from .quality import _metrics
+from .schema import FLUID, SOLID, WALL
 from .surface import _directions, normals
 from .surface_layers import port_geometry
-
-
-def enabled(geom):
-    return geom.get("type") == "cad" and "boundary_layer" in geom
-
-
-def settings(geom):
-    layer = geom["boundary_layer"]
-    profiles = cad_patches.profiles(geom)
-    if any(name in geom for name in ("near_wall", "surface_slip")):
-        raise ValueError("CAD boundary_layer cannot be combined with near_wall or surface_slip")
-    if geom.get("algorithm", "delaunay") != "delaunay" or geom.get("kernel", "python") != "python":
-        raise ValueError("CAD boundary_layer requires Delaunay and the Python kernel")
-    smooth = layer.get("smoothing_iterations", 4)
-    if type(smooth) is not int or not 0 <= smooth <= 100:
-        raise ValueError("smoothing_iterations must be in [0,100]")
-    return profiles, smooth
 
 
 def _oriented(points, faces):
@@ -263,6 +248,13 @@ def _canonical(tets):
 
 
 def audit(geom, scale, points, cells, regions, layer, analysis, tags, fields=None, *, column_order=None):
+    report, _ = audit_layout(
+        geom, scale, points, cells, regions, layer, analysis, tags, fields, column_order=column_order
+    )
+    return report
+
+
+def audit_layout(geom, scale, points, cells, regions, layer, analysis, tags, fields=None, *, column_order=None):
     """Rebuild a sparse layer layout without requiring Gmsh or the input file."""
     import hashlib
 
@@ -407,7 +399,7 @@ def audit(geom, scale, points, cells, regions, layer, analysis, tags, fields=Non
             core_tetrahedra=int((layer == 0).sum()),
             solid_tetrahedra=int((layer == -1).sum()),
             measurements=rows,
-        )
+        ), layout
     touched = (layout.zone[wall] > 0).any(axis=1)
     identified = np.column_stack([np.sort(wall, axis=1), entity[interface]])
     ordered = identified[np.lexsort(identified.T)].astype("<i8")
@@ -427,4 +419,4 @@ def audit(geom, scale, points, cells, regions, layer, analysis, tags, fields=Non
         patches=patches,
         measurements=rows,
         cad_faces_sha256=hashlib.sha256(ordered.tobytes()).hexdigest(),
-    )
+    ), layout

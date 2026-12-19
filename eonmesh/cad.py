@@ -8,7 +8,7 @@ from uuid import uuid4
 import numpy as np
 
 from . import cad_plan
-from .config import EXTERIOR, FLUID, SCALES, SOLID, WALL, is_outlet, keys, number, vector
+from .schema import EXTERIOR, FLUID, SCALES, SOLID, WALL, is_outlet, keys, number, vector
 
 # Gmsh's current model and options are process-wide, even for different callers.
 _LOCK = RLock()
@@ -289,7 +289,7 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan
     """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
     keys(config, ("type", "path", "size", "volumes", "surfaces"),
          ("refinement_balls", "surface_slip", "algorithm", "near_wall", "kernel", "optimize_netgen",
-          "boundary_layer", *cad_plan.CONTROLS))
+          "boundary_layer", "native_delaunay", *cad_plan.CONTROLS))
     if config.get("kernel", "python") not in ("python", "native"):
         raise ValueError("CAD kernel must be python or native")
     if "surface_slip" in config:

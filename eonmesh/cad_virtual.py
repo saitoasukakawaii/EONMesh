@@ -7,7 +7,7 @@ of any released seam. Perform this before inserting *any* volume nodes.
 
 import numpy as np
 
-from .config import EXTERIOR, WALL, keys, number
+from .schema import EXTERIOR, WALL, keys, number
 from .surface import normals
 
 

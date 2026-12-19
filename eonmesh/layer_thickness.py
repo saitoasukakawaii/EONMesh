@@ -1,7 +1,7 @@
 """Prescribed local fluid-layer thickness on the source wall graph."""
 import numpy as np
 
-from .config import number
+from .schema import number
 from .layers import thickness_spec, thickness_values
 
 

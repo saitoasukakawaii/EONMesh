@@ -7,7 +7,7 @@ from heapq import heapify, heappop, heappush
 
 import numpy as np
 
-from .config import keys, number
+from .schema import keys, number
 
 
 def settings(cfg):

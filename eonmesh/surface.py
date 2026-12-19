@@ -5,7 +5,7 @@ from collections import defaultdict
 import numpy as np
 
 from .collision import check_intersections
-from .config import EXTERIOR, FLUID, SOLID, WALL, is_outlet, keys, number
+from .schema import EXTERIOR, FLUID, SOLID, WALL, is_outlet, keys, number
 from .surface_prep import prepare
 from .layers import fractions, thickness_spec, thickness_values
 

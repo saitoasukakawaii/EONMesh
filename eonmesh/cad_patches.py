@@ -4,8 +4,25 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .config import keys, number, vector
 from .layers import fractions
+from .schema import keys, number, vector
+
+
+def enabled(geom):
+    return geom.get("type") == "cad" and "boundary_layer" in geom
+
+
+def settings(geom):
+    layer = geom["boundary_layer"]
+    profiles_for_wall = profiles(geom)
+    if any(name in geom for name in ("near_wall", "surface_slip")):
+        raise ValueError("CAD boundary_layer cannot be combined with near_wall or surface_slip")
+    if geom.get("algorithm", "delaunay") != "delaunay" or geom.get("kernel", "python") != "python":
+        raise ValueError("CAD boundary_layer requires Delaunay and the Python kernel")
+    smooth = layer.get("smoothing_iterations", 4)
+    if type(smooth) is not int or not 0 <= smooth <= 100:
+        raise ValueError("smoothing_iterations must be in [0,100]")
+    return profiles_for_wall, smooth
 
 
 def local(geom):

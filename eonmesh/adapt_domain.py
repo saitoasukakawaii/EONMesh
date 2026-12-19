@@ -1,7 +1,7 @@
 """Fluid-only MMG on a conforming FSI complex, with immutable solid mesh."""
 import numpy as np
 
-from .config import number
+from .schema import number
 from .domains import interface_pairs, label_faces, split
 from .quality import analyze
 

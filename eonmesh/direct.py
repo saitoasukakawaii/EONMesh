@@ -9,7 +9,7 @@ import math
 import numpy as np
 
 from .cad import _extract, _session, algorithm_id
-from .config import EXTERIOR, FLUID, SOLID, WALL, keys, number
+from .schema import EXTERIOR, FLUID, SOLID, WALL, keys, number
 from .layers import fractions
 from .quality import analyze
 from .tube import _count, _profiles

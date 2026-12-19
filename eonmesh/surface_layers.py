@@ -4,7 +4,7 @@ from collections import defaultdict
 import numpy as np
 
 from .collision import check_intersections
-from .config import WALL, keys
+from .schema import WALL, keys
 from .layer_thickness import enabled, settings as thickness_settings, wall_targets
 from .domains import label_faces
 from .layers import fractions

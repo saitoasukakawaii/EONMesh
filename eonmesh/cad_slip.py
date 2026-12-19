@@ -5,7 +5,7 @@ classified on the interior of a selected exterior CAD face may move.
 """
 import numpy as np
 
-from .config import keys, number
+from .schema import keys, number
 from .quality import _metrics, analyze
 from .repair import _dominates
 
@@ -297,7 +297,7 @@ REPORT = "cad_slip.json"
 def write(directory, evidence, cells, regions):
     import meshio
 
-    from .bundle import _write_json
+    from .bundle_io import _write_json
     blocks = [("tetra", cells)]
     fields = {"RegionID": [regions]}
     if "feature_guard" in evidence["receipt"]["settings"]:
@@ -316,8 +316,8 @@ def write(directory, evidence, cells, regions):
 
 def verify(directory, points, cells, regions, cfg, *, physical_tags=None, layer=None):
     """Offline geometry acceptance; CAD trim membership requires original OCC model."""
-    from .bundle import _consistent, _read
-    from .config import load_json
+    from .bundle_io import _consistent, _read
+    from .schema import load_json
 
     p = settings(cfg)
     snapshot = _read(directory/BEFORE)

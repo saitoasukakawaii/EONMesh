@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import meshio
 import numpy as np
 
-from .config import keys, load_json, number
+from .schema import keys, load_json, number
 from .domains import split
 from .quality import analyze
 
@@ -156,7 +156,7 @@ def verify_geometry(old, new, cells, regions, cfg, threshold):
 
 
 def optimize(points, cells, regions, analysis, tags, cfg, threshold):
-    from .bundle import _read, _write_msh
+    from .bundle_io import _read, _write_msh
 
     cfg = settings(cfg)
     executable, digest = _backend()
@@ -212,7 +212,7 @@ def optimize(points, cells, regions, analysis, tags, cfg, threshold):
 
 
 def verify_bundle(directory, points, cells, regions, cfg, threshold, tags):
-    from .bundle import _consistent, _read
+    from .bundle_io import _consistent, _read
 
     cfg = settings(cfg)
     old = _read(directory / "meshopt_before.vtu")

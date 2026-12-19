@@ -44,9 +44,9 @@ jobs:
       - run: |
           python -m pip wheel ./native --no-deps -w dist
           cp mpi-benchmark.log dist/
-          python -m pip install '.[surface]' dist/*.whl
+          python -m pip install '.[surface,reverse]' dist/*.whl
           python -c "import _eonmesh"
-          python -m unittest -v tests.test_native tests.test_construction_native tests.test_cpp tests.test_labelled_tet tests.test_edge_contraction tests.test_surface_projection tests.test_cavity44
+          python -m unittest -v tests.test_native tests.test_spr_native tests.test_optimization_native tests.test_construction_native tests.test_cpp tests.test_labelled_tet tests.test_edge_contraction tests.test_surface_projection tests.test_cavity44
           python -m tests.verify_cpp_fsi
           python -m tests.benchmark_native --grid 56 --tube 64 --splits 256
       - name: Verify installed packages away from the source directory
@@ -63,6 +63,52 @@ jobs:
           name: eonmesh-native-0.4.0-ubuntu24-x64-cp312
           path: dist
           if-no-files-found: error
+  constrained-delaunay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test the optional PLC backend independently of the distributed SDK
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libglu1-mesa
+          python -m pip install '.[reverse]' 'pybind11>=2.12'
+          curl -fsSL --retry 3 https://files.pythonhosted.org/packages/source/t/tetgen/tetgen-0.8.4.tar.gz -o tetgen.tar.gz
+          echo 'b6ca979ccecf43ddc0d31fa4f5a05da3cfeb4ab0705b8128530745bbab38bb86  tetgen.tar.gz' | sha256sum -c -
+          tar -xzf tetgen.tar.gz tetgen-0.8.4/src
+          cmake -S native -B build-cdt -DCMAKE_BUILD_TYPE=Release -DEONMESH_TET_ONLY=ON -DEONMESH_PYTHON=ON -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" -DEONMESH_TETGEN_SOURCE="$PWD/tetgen-0.8.4/src"
+          cmake --build build-cdt --parallel 2
+          ctest --test-dir build-cdt --output-on-failure
+          export PYTHONPATH="$PWD/build-cdt"
+          python -c "from _eonmesh_spr import delaunay, remesh"
+          python -m unittest -v tests.test_delaunay_native tests.test_optimization_native
+  windows-tet:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the portable Tet4 kernel and run parity tests without GMP
+        shell: pwsh
+        run: |
+          python -m pip install . "pybind11>=2.12"
+          $bind = python -m pybind11 --cmakedir
+          cmake -S native -B build-tet -A x64 -DEONMESH_TET_ONLY=ON -DEONMESH_PYTHON=ON "-Dpybind11_DIR=$bind" "-DPython_EXECUTABLE=$(python -c 'import sys; print(sys.executable)')"
+          cmake --build build-tet --config Release --parallel 2
+          ctest --test-dir build-tet -C Release --output-on-failure
+          cmake --install build-tet --config Release --prefix "$pwd/tet-sdk"
+          $env:PYTHONPATH = "$pwd/tet-sdk"
+          python -c "import _eonmesh_spr"
+          python -m unittest -v tests.test_spr_native tests.test_optimization_native tests.test_architecture
   windows-studio:
     runs-on: windows-latest
     timeout-minutes: 15

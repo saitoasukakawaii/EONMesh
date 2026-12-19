@@ -6,13 +6,15 @@ import math
 
 import numpy as np
 
-from .config import EXTERIOR, WALL, keys, number
+from .schema import EXTERIOR, WALL, keys, number
 
 CONTROLS = ("auto_size", "virtual_topology", "target_tetrahedra")
 
 
 def enabled(g):
-    return g.get("type") == "cad" and any(key in g for key in CONTROLS)
+    return g.get("type") == "cad" and (
+        "native_delaunay" in g or any(key in g for key in CONTROLS)
+    )
 
 
 def target(g):
@@ -44,6 +46,10 @@ def validate(g):
         raise ValueError("CAD planning requires Delaunay and the Python kernel")
     if "surface_slip" in g or "near_wall" in g:
         raise ValueError("CAD planning cannot combine with surface_slip or near_wall")
+    if "native_delaunay" in g:
+        from . import delaunay
+
+        delaunay.settings(g)
     size = number(g.get("size"), "cad.size")
     if "virtual_topology" in g:
         cad_virtual.settings(g["virtual_topology"])
@@ -100,7 +106,13 @@ def _volume(points, tri):
 
 
 def fill(points, core, solid, options, balls, common, g, nlayer, report):
-    from .cad_layers import _fill
+    if "native_delaunay" in g:
+        from . import delaunay
+
+        def _fill(points, core, solid, opts, balls, common):
+            return delaunay.fill(points, core, solid, opts, common, g, report)
+    else:
+        from .cad_layers import _fill
 
     if "target_tetrahedra" not in g:
         return _fill(points, core, solid, options, balls, common)
@@ -184,6 +196,12 @@ def verify(report, g, a, tags, regions, layer):
     validate(g)
     if report.get("recipe_sha256") != _digest(g):
         raise ValueError("CAD plan recipe mismatch")
+    if "native_delaunay" in g:
+        from . import delaunay
+
+        delaunay.verify(report, g, regions, layer)
+    elif "native_delaunay" in report:
+        raise ValueError("unexpected native Delaunay evidence")
     fans = report["virtual_fans"]
     strips = 0 if layer is None else int(((a.neighbors < 0) & (layer[a.owners] > 0)).sum())
     if report["surface_triangles"] != len(a.faces) - strips:

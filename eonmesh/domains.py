@@ -5,7 +5,7 @@ from itertools import product
 
 import numpy as np
 
-from .config import EXTERIOR, FLUID, INTERFACE, SOLID, WALL, is_outlet
+from .schema import EXTERIOR, FLUID, INTERFACE, SOLID, WALL, is_outlet
 
 
 @dataclass
@@ -83,7 +83,7 @@ def interface_pairs(fluid, solid, tolerance=1e-10, *, backend="python"):
     ff = fluid.faces[fluid.tags == WALL]
     sf = solid.faces[solid.tags == INTERFACE]
     if backend == "native":
-        from .native import core
+        from ._native import core
         return core().match(fluid.points, ff, solid.points, sf, tolerance)
     if backend != "python":
         raise ValueError("unknown interface backend")

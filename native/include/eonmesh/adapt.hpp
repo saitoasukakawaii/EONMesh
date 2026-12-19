@@ -2,7 +2,6 @@
 #include "core.hpp"
 #include <string>
 namespace eonmesh {
-using Tensor = std::array<double, 9>;
 using EdgeId = std::array<Id, 2>;
 struct Graded {
   std::vector<Tensor> logs;

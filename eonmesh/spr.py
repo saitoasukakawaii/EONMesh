@@ -6,8 +6,8 @@ from itertools import combinations
 
 import numpy as np
 
-from .config import keys, number
 from .quality import _tet_face_order
+from .schema import keys, number
 from .spr_metric import acceptable, quality, scores, smooth
 from .tet_angles import angle_margin
 
@@ -25,7 +25,7 @@ def settings(config):
         smooth=True,
         regions=[10, 20],
     )
-    keys(config, (), defaults)
+    keys(config, (), (*defaults, "backend"))
     p = {**defaults, **config}
     for k, low, high in (
         ("passes", 1, 10),
@@ -43,6 +43,8 @@ def settings(config):
         p["reconnect"] or p["smooth"]
     ):
         raise ValueError("enable spr.reconnect and/or spr.smooth")
+    if p.get("backend", "python") not in ("python", "native"):
+        raise ValueError("spr.backend must be python or native")
     r = p["regions"]
     if (
         not isinstance(r, list)
@@ -279,9 +281,14 @@ def _pass(points, tets, regions, skip, field, p, stats):
 def improve(points, cells, regions, analysis, layer, field, options):
     """Return independent arrays. Cell slots retain region and layer IDs."""
     p = settings(options)
+    skip, fixed = locks(cells, regions, analysis, layer, p, len(points))
+    if p.get("backend") == "native":
+        from ._native import optimize
+
+        return optimize(points, cells, regions, skip, fixed, field, p)
+
     x = points.astype(float, copy=True)
     t = cells.copy()
-    skip, fixed = locks(t, regions, analysis, layer, p, len(x))
     history = []
     for _ in range(p["passes"]):
         stats = dict(

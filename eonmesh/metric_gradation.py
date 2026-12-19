@@ -1,7 +1,7 @@
 """Bounded, deterministic log-Euclidean anisotropic metric gradation."""
 import numpy as np
 
-from .config import number
+from .schema import number
 from .metric import _spd
 
 
@@ -80,7 +80,7 @@ def smooth(metrics, edges, *, factor=1.3, fixed_nodes=(),
     if np.any((movable == 0)&(initial > limit+tol)):
         raise MetricGradationError("incompatible fixed metric edge")
     if backend == "native":
-        from .native import core
+        from ._native import core
         try:
             raw, records = core().gradation(logm.reshape(-1, 9), e, np.flatnonzero(locked),
                                             limit, max_passes)

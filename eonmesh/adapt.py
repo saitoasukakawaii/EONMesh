@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import meshio
 import numpy as np
 
-from .config import keys, number
+from .schema import keys, number
 from .quality import analyze
 
 

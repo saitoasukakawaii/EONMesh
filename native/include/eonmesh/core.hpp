@@ -10,6 +10,7 @@
 namespace eonmesh {
 using Id = std::int64_t;
 using Vec = std::array<double, 3>;
+using Tensor = std::array<double, 9>;
 using Face = std::array<Id, 3>;
 using Tet = std::array<Id, 4>;
 using Triangle = std::array<Vec, 3>;

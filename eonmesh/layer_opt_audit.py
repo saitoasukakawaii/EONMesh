@@ -1,30 +1,16 @@
 """Evidence for the optional last-stage CAD layer optimizer."""
 
-import meshio
 import numpy as np
 
-from . import cad_layers, layer_opt, spr, spr_metric
-from .config import load_json
+from . import cad_layers, layer_opt, spr_metric
 from .quality import analyze
-from .spr_audit import _digest, _oriented
+from .schema import load_json
 from .tet_angles import angle_margin
+from .tet_evidence import Evidence, _digest, _oriented, check_quality
 
 BEFORE = "layer_before.vtu"
 REPORT = "layer_opt.json"
 ORDER = "column_order.json"
-
-
-def _field(directory, cfg, scale, x):
-    from .bundle import _read
-
-    if "spr" not in cfg:
-        return np.broadcast_to(np.eye(3), (len(x), 3, 3))
-    # Scores for all stages refer to the same nodal tensors.
-    m = _read(directory / "spr_before.vtu")
-    if m.points.shape != x.shape:
-        raise ValueError("inconsistent layer metric input")
-    a = analyze(m.points, m.cells[0].data, m.cell_data["RegionID"][0])
-    return spr_metric.tensors(m.points, a, spr.settings(cfg["spr"]), scale)
 
 
 def _stats(values):
@@ -128,15 +114,17 @@ def _check(old, new, regions, layer, c, p, order, tags, patches):
     )
 
 
-def write(directory, x, t, r, a, tags, layer, patches, cfg, scale, metric):
-    from .bundle import _write_json
+def write(ctx: Evidence, x, t, r, a, metric, field):
+    from .bundle_io import _write_json
 
+    cfg, scale, layer, tags, patches = ctx.cfg, ctx.scale, ctx.layer, ctx.tags, ctx.patches
     p = layer_opt.settings(cfg)
-    cad_layers.audit(cfg["geometry"], scale, x, t, r, layer, a, tags, patches)
-    c = layer_opt.columns(x, t, layer, a, patches, cfg, scale)
-    field = _field(directory, cfg, scale, x)
+    _, plan = cad_layers.audit_layout(cfg["geometry"], scale, x, t, r, layer, a, tags, patches)
+    c = layer_opt.columns(x, t, layer, a, plan, p)
+    if field is None:
+        field = np.broadcast_to(np.eye(3), (len(x), 3, 3))
     old = a.mean_ratio if metric is None else metric
-    y, u, order, _ = layer_opt.improve(x, t, layer, a, field, c, p)
+    y, u, order, _ = layer_opt.improve(x, t, layer, a, field, c, p, regions=r)
     b = analyze(y, u, r)
     new = b.mean_ratio if metric is None else spr_metric.quality(y, u, field)
     report = _check((x, t, a, old), (y, u, b, new), r, layer, c, p, order, tags, patches)
@@ -146,57 +134,30 @@ def write(directory, x, t, r, a, tags, layer, patches, cfg, scale, metric):
         report = _check((x, t, a, old), (x, t, a, old), r, layer, c, p, order, tags, patches)
     if b.mean_ratio.min() < cfg.get("quality", {}).get("min_mean_ratio", 0):
         raise ValueError("layer optimization below min_mean_ratio")
-    data = {"RegionID": [r], "LayerID": [layer], "MeanRatio": [a.mean_ratio]}
-    if metric is not None:
-        data["MetricMeanRatio"] = [old]
-    if patches is not None:
-        data["LayerPatchID"] = [patches[2]]
-    meshio.write_points_cells(directory / BEFORE, x, [("tetra", t)], cell_data=data)
-    _write_json(directory / REPORT, report)
-    _write_json(directory / ORDER, order.tolist())
+    ctx.save(BEFORE, x, t, r, a, metric)
+    _write_json(ctx.directory / REPORT, report)
+    _write_json(ctx.directory / ORDER, order.tolist())
     return y, u, b, (new if metric is not None else None), order
 
 
-def verify(directory, volume, b, tags, layer, patches, cfg, scale):
-    from .bundle import _consistent, _read
+def verify(ctx: Evidence, volume, b, prior, a, field, metric):
+    from .bundle_io import _consistent
 
+    cfg, scale, layer, tags, patches = ctx.cfg, ctx.scale, ctx.layer, ctx.tags, ctx.patches
     p = layer_opt.settings(cfg)
-    prior = _read(directory / BEFORE)
-    if [m.type for m in prior.cells] != ["tetra"] or layer is None:
-        raise ValueError("invalid layer optimization snapshot")
     x, t = prior.points, prior.cells[0].data
     y, u = volume.points, volume.cells[0].data
-    if x.shape != y.shape or t.shape != u.shape:
-        raise ValueError("layer optimization changed mesh size")
-    for k in ("RegionID", "LayerID", "LayerPatchID"):
-        if (k in prior.cell_data) != (k in volume.cell_data) or (
-            k in prior.cell_data
-            and not np.array_equal(prior.cell_data[k][0], volume.cell_data[k][0])
-        ):
-            raise ValueError("layer optimization label mismatch")
     r = volume.cell_data["RegionID"][0]
-    a = analyze(x, t, r)
-    cad_layers.audit(cfg["geometry"], scale, x, t, r, layer, a, tags, patches)
-    c = layer_opt.columns(x, t, layer, a, patches, cfg, scale)
-    order = np.asarray(load_json(directory / ORDER))
+    _, plan = cad_layers.audit_layout(cfg["geometry"], scale, x, t, r, layer, a, tags, patches)
+    c = layer_opt.columns(x, t, layer, a, plan, p)
+    order = np.asarray(load_json(ctx.directory / ORDER))
     old, new = a.mean_ratio, b.mean_ratio
     if "spr" in cfg:
-        field = _field(directory, cfg, scale, x)
-        old, new = spr_metric.quality(x, t, field), spr_metric.quality(y, u, field)
-    checks = [(prior, "MeanRatio", a.mean_ratio)]
-    if "spr" in cfg:
-        checks.extend([(prior, "MetricMeanRatio", old), (volume, "MetricMeanRatio", new)])
-    for mesh, k, values in checks:
-        actual = mesh.cell_data.get(k, [None])[0]
-        if (
-            actual is None
-            or actual.shape != values.shape
-            or not np.allclose(actual, values, rtol=1e-12, atol=0)
-        ):
-            raise ValueError("layer optimization quality mismatch")
+        old, new = metric, spr_metric.quality(y, u, field)
+        check_quality(volume, "MetricMeanRatio", new, "layer optimization")
     expected = _check((x, t, a, old), (y, u, b, new), r, layer, c, p, order, tags, patches)
     if not _safe(expected["before"], expected["after"]) or not _consistent(
-        load_json(directory / REPORT), expected
+        load_json(ctx.directory / REPORT), expected
     ):
         raise ValueError("inconsistent layer optimization report")
-    return prior, a, order
+    return order

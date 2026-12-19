@@ -103,7 +103,7 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, 
 
 
 def write(directory, points, cells, regions, analysis, tags, cfg, layout, *, scale=None):
-    from .bundle import _write_json
+    from .bundle_io import _write_json
 
     feedback = {k: v for k, v in layout.items() if k not in ("wedges", "tetra_ids")}
     v, b, r = reconstruct(points, cells, regions, analysis, tags, cfg,
@@ -116,7 +116,7 @@ def write(directory, points, cells, regions, analysis, tags, cfg, layout, *, sca
 
 
 def verify(directory, points, cells, regions, analysis, tags, cfg, *, scale=None):
-    from .bundle import _read, _consistent
+    from .bundle_io import _read, _consistent
     from .config import load_json
     from .partition import _same_mesh
 

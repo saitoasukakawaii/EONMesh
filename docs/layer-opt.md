@@ -29,6 +29,7 @@ python -m eonmesh topology out/column-case --strict
 
 | 设置 | 默认值 | 说明 |
 | --- | --- | --- |
+| backend | python | 选择 `native` 使用 [C++20 内核](native-spr.md) 处理切向移动与层柱重构。与 `spr.backend` 独立设置 |
 | patches | 全部 | 从 1 开始的层选区编号，见 direct.json。全覆盖只有一个选区时使用 [1] |
 | passes | 2 | 1 到 10 轮。没有可接受的改动时提前结束 |
 | max_columns | 1000 | 1 到 100000，按初始相邻单元最低质量从小到大选柱，限制候选数量 |

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .config import keys, number, vector
+from .schema import keys, number, vector
 
 
 def validate(spec):

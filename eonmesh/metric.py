@@ -1,7 +1,7 @@
 """SPD physical mesh metrics in inverse squared recipe units, for MMG Medit files."""
 import numpy as np
 
-from .config import keys, number
+from .schema import keys, number
 
 
 def _spd(m):
@@ -117,7 +117,7 @@ def write_snapshot(path, points, config, scale, lines):
 
 
 def verify_snapshot(path, config, scale, lines, recorded, expected_points=None):
-    from .bundle import _read, _consistent
+    from .bundle_io import _read, _consistent
 
     mesh = _read(path)
     if ([b.type for b in mesh.cells] != ["vertex"] or

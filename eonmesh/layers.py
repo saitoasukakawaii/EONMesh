@@ -1,7 +1,7 @@
 """Layer spacing and explicitly sourced wall-thickness sample fields."""
 import numpy as np
 
-from .config import keys, number, vector
+from .schema import keys, number, vector
 
 
 def fractions(layers, growth=1.0):

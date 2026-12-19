@@ -5,7 +5,7 @@ against the incident star; no topology, label or boundary modification.
 """
 import numpy as np
 
-from .config import keys, number
+from .schema import keys, number
 from .quality import _metrics, analyze
 
 BEFORE = "repair_before.vtu"
@@ -174,7 +174,7 @@ def relocate(points, cells, regions, anatomy, config, *, backend="python", tags=
     initial = analyze(base, cells, regions)
     fixed = _fixed(base, cells, np.asarray(regions), anatomy, initial, tags, p)
     if backend == "native":
-        from .native import core
+        from ._native import core
         candidate, visited, accepted, passes = core().optimize(
             base, cells, np.asarray(regions), fixed, p["target"], p["passes"],
             p["max_moves"], p["min_relative_volume"], p.get("angle_target_deg", 0.))
@@ -298,7 +298,7 @@ def _partitions(anatomy, layer):
 
 def write(directory, points, cells, regions, anatomy, tags, a, config, *, layer=None):
     from .adapt_guard import snapshot
-    from .bundle import _write_json
+    from .bundle_io import _write_json
 
     snapshot(directory / BEFORE, (points, cells, regions, a, tags), anatomy=anatomy)
     candidate, result, receipt = relocate(points, cells, regions, _partitions(anatomy, layer),
@@ -309,8 +309,8 @@ def write(directory, points, cells, regions, anatomy, tags, a, config, *, layer=
 
 def verify(directory, points, cells, regions, anatomy, tags, config, *, layer=None):
     from .adapt_guard import read_snapshot
-    from .bundle import _consistent, _read
-    from .config import load_json
+    from .bundle_io import _consistent, _read
+    from .schema import load_json
 
     old, old_cells, old_regions, _, old_tags = read_snapshot(directory / BEFORE)
     if not (np.array_equal(cells, old_cells) and np.array_equal(regions, old_regions)

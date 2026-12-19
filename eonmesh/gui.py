@@ -47,6 +47,7 @@ with st.sidebar:
     path = EXAMPLES / (sample + ".json")
     if st.button("恢复模板", width="stretch"):
         st.session_state.pop("recipe-" + sample, None)
+        st.session_state.pop("optimizer-" + sample, None)
     raw = st.text_area(
         "网格参数 · JSON",
         value=path.read_text(encoding="utf-8"),
@@ -64,6 +65,21 @@ with st.sidebar:
             except (ValueError, TypeError, KeyError):
                 st.error("请先检查几何配方的 JSON 格式。")
                 st.stop()
+    if sample in ("spr-fsi", "column-fsi"):
+        backend = st.selectbox("网格优化后端", ["使用配方设置", "C++20", "Python"],
+                               key="optimizer-" + sample)
+        if backend != "使用配方设置":
+            try:
+                override = json.loads(raw)
+                for stage in ("spr", "layer_opt"):
+                    if stage in override:
+                        override[stage]["backend"] = "native" if backend == "C++20" else "python"
+                raw = json.dumps(override, ensure_ascii=False, indent=2)
+            except (ValueError, TypeError):
+                st.error("请先检查 SPR 和层柱优化配方的 JSON 格式。")
+                st.stop()
+            if backend == "C++20" and find_spec("_eonmesh_spr") is None:
+                st.warning("当前环境缺少 _eonmesh_spr 扩展。请先安装 C++20 优化模块。")
     file = st.file_uploader(
         "替换几何文件（可选）",
         type=["stl", "obj", "ply", "vtp", "vtk", "vtu", "brep", "step", "stp"],
