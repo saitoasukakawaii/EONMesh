@@ -8,11 +8,13 @@ import numpy as np
 
 from .schema import EXTERIOR, WALL, keys, number
 
-CONTROLS = ("auto_size", "virtual_topology", "target_tetrahedra", "native_delaunay")
+CONTROLS = ("auto_size", "virtual_topology", "target_tetrahedra")
 
 
 def enabled(g):
-    return g.get("type") == "cad" and any(key in g for key in CONTROLS)
+    return g.get("type") == "cad" and (
+        "native_delaunay" in g or any(key in g for key in CONTROLS)
+    )
 
 
 def target(g):
