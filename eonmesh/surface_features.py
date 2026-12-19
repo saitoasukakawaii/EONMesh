@@ -1,7 +1,7 @@
 """Triangulated surface feature extraction, without altering CAD geometry."""
 import numpy as np
 
-from .config import number
+from .schema import number
 
 
 def classify(points, faces, tags, *, sharp_angle_deg=30., corner_angle_deg=30.):

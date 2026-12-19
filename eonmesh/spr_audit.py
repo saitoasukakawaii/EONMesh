@@ -1,14 +1,12 @@
 """Export and independently check the geometry on both sides of a G-SPR stage."""
 
-import hashlib
-
-import meshio
 import numpy as np
 
 from . import spr, spr_metric
-from .config import load_json
 from .quality import analyze
+from .schema import load_json
 from .tet_angles import dihedral_angles
+from .tet_evidence import Evidence, _digest, _oriented, check_quality
 
 BEFORE = "spr_before.vtu"
 REPORT = "spr.json"
@@ -56,16 +54,6 @@ def _summary(points, tets, regions, layer, a, metric):
     return data
 
 
-def _oriented(a):
-    # analyze sorts by face identity. Normalize the starting vertex only.
-    return np.take_along_axis(a.faces, (a.faces.argmin(axis=1)[:, None] + np.arange(3)) % 3, axis=1)
-
-
-def _digest(tags, patches):
-    labels = [tags] if patches is None else [tags, *patches[:2]]
-    return hashlib.sha256(np.column_stack(labels).astype("<i8").tobytes()).hexdigest()
-
-
 def _compare(before, after, regions, layer, p, metadata):
     x, t, a, m = before
     y, u, b, n = after
@@ -111,26 +99,22 @@ def _compare(before, after, regions, layer, p, metadata):
     )
 
 
-def write(directory, points, cells, regions, a, tags, layer, patches, cfg, scale):
-    from .bundle import _write_json
+def write(ctx: Evidence, points, cells, regions, a):
+    from .bundle_io import _write_json
 
+    cfg, layer = ctx.cfg, ctx.layer
     p = validate(cfg)
-    field = spr_metric.tensors(points, a, p, scale)
+    field = spr_metric.tensors(points, a, p, ctx.scale)
     old = spr_metric.quality(points, cells, field)
     y, u, history = spr.improve(points, cells, regions, a, layer, field, p)
     b = analyze(y, u, regions, min_mean_ratio=cfg.get("quality", {}).get("min_mean_ratio", 0))
     new = spr_metric.quality(y, u, field)
     data = _compare(
-        (points, cells, a, old), (y, u, b, new), regions, layer, p, _digest(tags, patches)
+        (points, cells, a, old), (y, u, b, new), regions, layer, p, _digest(ctx.tags, ctx.patches)
     )
-    _write_json(directory / REPORT, dict(data, sweeps=history))
-    fields = {"RegionID": [regions], "MeanRatio": [a.mean_ratio], "MetricMeanRatio": [old]}
-    if layer is not None:
-        fields["LayerID"] = [layer]
-    if patches is not None:
-        fields["LayerPatchID"] = [patches[2]]
-    meshio.write_points_cells(directory / BEFORE, points, [("tetra", cells)], cell_data=fields)
-    return y, u, b, new
+    _write_json(ctx.directory / REPORT, dict(data, sweeps=history))
+    ctx.save(BEFORE, points, cells, regions, a, old)
+    return y, u, b, new, field
 
 
 def _check_history(history, data, p):
@@ -167,44 +151,27 @@ def _check_history(history, data, p):
             raise ValueError("inconsistent SPR edit totals")
 
 
-def verify(directory, volume, b, tags, layer, patches, cfg, scale):
-    from .bundle import _consistent, _read
+def verify(ctx: Evidence, volume, b):
+    from .bundle_io import _consistent
 
-    p = validate(cfg)
-    prior = _read(directory / BEFORE)
-    if [block.type for block in prior.cells] != ["tetra"]:
-        raise ValueError("invalid SPR snapshot")
-    for name in ("RegionID", "LayerID", "LayerPatchID"):
-        if (name in prior.cell_data) != (name in volume.cell_data) or (
-            name in prior.cell_data
-            and not np.array_equal(prior.cell_data[name][0], volume.cell_data[name][0])
-        ):
-            raise ValueError("SPR region or layer changed")
+    p = validate(ctx.cfg)
+    layer = ctx.layer
+    prior, a = ctx.load(BEFORE, volume, "SPR")
     x, t = prior.points, prior.cells[0].data
     y, u = volume.points, volume.cells[0].data
-    if x.shape != y.shape or t.shape != u.shape:
-        raise ValueError("SPR changed node or cell counts")
     regions = volume.cell_data["RegionID"][0]
-    a = analyze(x, t, regions)
-    field = spr_metric.tensors(x, a, p, scale)
+    field = spr_metric.tensors(x, a, p, ctx.scale)
     old, new = spr_metric.quality(x, t, field), spr_metric.quality(y, u, field)
-    for mesh, name, values in (
-        (prior, "MeanRatio", a.mean_ratio),
-        (prior, "MetricMeanRatio", old),
-        (volume, "MetricMeanRatio", new),
-    ):
-        actual = mesh.cell_data.get(name, [None])[0]
-        if (
-            actual is None
-            or values.shape != actual.shape
-            or not np.allclose(actual, values, atol=0, rtol=1e-12)
-        ):
-            raise ValueError("inconsistent SPR quality field")
-    expected = _compare((x, t, a, old), (y, u, b, new), regions, layer, p, _digest(tags, patches))
-    data = load_json(directory / REPORT)
+    check_quality(prior, "MetricMeanRatio", old, "SPR")
+    check_quality(volume, "MetricMeanRatio", new, "SPR")
+    expected = _compare(
+        (x, t, a, old), (y, u, b, new), regions, layer, p, _digest(ctx.tags, ctx.patches)
+    )
+    data = load_json(ctx.directory / REPORT)
     if not isinstance(data, dict):
         raise ValueError("invalid SPR report")
     history = data.pop("sweeps", None)
     if not _consistent(data, expected):
         raise ValueError("inconsistent SPR report")
     _check_history(history, expected, p)
+    return field, new

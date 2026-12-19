@@ -8,7 +8,7 @@ import numpy as np
 
 from . import cad_patches, cad_plan
 from .collision import check_intersections
-from .config import FLUID, SOLID, WALL
+from .schema import FLUID, SOLID, WALL
 from .quality import _metrics
 from .surface import _directions, normals
 from .surface_layers import port_geometry

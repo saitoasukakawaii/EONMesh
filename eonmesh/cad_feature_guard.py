@@ -1,7 +1,7 @@
 """Opt-in discrete feature protection for CAD-constrained Tet4 relocation."""
 import numpy as np
 
-from .config import keys, number
+from .schema import keys, number
 from .surface_features import classify
 
 

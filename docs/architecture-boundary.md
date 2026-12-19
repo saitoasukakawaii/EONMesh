@@ -3,6 +3,9 @@
 EONMesh is the geometry, mesh and field-transfer component of EON.
 EONSim-new owns physical finite-element equations and time integration.
 
+[Tet4 architecture review and native SPR](native-spr.md) covers module dependencies,
+the portable C++ target, and independent verification of optimization stages.
+
 ## In scope for EONMesh
 
 - CAD / surface preparation and volumetric meshing, labels, boundary

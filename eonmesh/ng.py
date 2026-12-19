@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .config import number
+from .schema import number
 
 
 def _subdivide(points, faces, tags, size):

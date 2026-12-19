@@ -8,7 +8,7 @@ from uuid import uuid4
 import numpy as np
 
 from . import cad_plan
-from .config import EXTERIOR, FLUID, SCALES, SOLID, WALL, is_outlet, keys, number, vector
+from .schema import EXTERIOR, FLUID, SCALES, SOLID, WALL, is_outlet, keys, number, vector
 
 # Gmsh's current model and options are process-wide, even for different callers.
 _LOCK = RLock()

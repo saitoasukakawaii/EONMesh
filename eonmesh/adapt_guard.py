@@ -2,7 +2,7 @@
 import meshio
 import numpy as np
 
-from .config import keys, number
+from .schema import keys, number
 from .domains import split
 from .quality import analyze
 
@@ -48,7 +48,7 @@ def snapshot(path, state, *, anatomy=None):
 
 
 def read_snapshot(path):
-    from .bundle import _read
+    from .bundle_io import _read
 
     m = _read(path)
     if [b.type for b in m.cells] != ["triangle", "tetra"]:
@@ -81,7 +81,7 @@ def apply(directory, before, candidate, audit, config):
 
 def verify(directory, audit, config, selected, scale):
     from .adapt import _check_surfaces
-    from .bundle import _consistent
+    from .bundle_io import _consistent
 
     before, candidate = [read_snapshot(directory / f) for f in FILES]
     domain = config.get("domain","all")

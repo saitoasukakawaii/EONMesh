@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .config import EXTERIOR, FLUID, SOLID, WALL, keys, number
+from .schema import EXTERIOR, FLUID, SOLID, WALL, keys, number
 
 
 def _count(value, name: str, minimum: int = 1) -> int:

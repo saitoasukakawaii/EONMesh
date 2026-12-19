@@ -6,8 +6,8 @@ from itertools import combinations
 
 import numpy as np
 
-from .config import keys, number
 from .quality import _tet_face_order
+from .schema import keys, number
 from .spr_metric import acceptable, quality, scores, smooth
 from .tet_angles import angle_margin
 
@@ -25,7 +25,7 @@ def settings(config):
         smooth=True,
         regions=[10, 20],
     )
-    keys(config, (), defaults)
+    keys(config, (), (*defaults, "backend"))
     p = {**defaults, **config}
     for k, low, high in (
         ("passes", 1, 10),
@@ -43,6 +43,10 @@ def settings(config):
         p["reconnect"] or p["smooth"]
     ):
         raise ValueError("enable spr.reconnect and/or spr.smooth")
+    if p.get("backend", "python") not in ("python", "native"):
+        raise ValueError("spr.backend must be python or native")
+    if p.get("backend") == "native" and not p["reconnect"]:
+        raise ValueError("native SPR requires reconnect=true")
     r = p["regions"]
     if (
         not isinstance(r, list)
@@ -282,13 +286,17 @@ def improve(points, cells, regions, analysis, layer, field, options):
     x = points.astype(float, copy=True)
     t = cells.copy()
     skip, fixed = locks(t, regions, analysis, layer, p, len(x))
+    reconnect = _pass
+    if p.get("backend") == "native":
+        from ._native import reconnect
+
     history = []
     for _ in range(p["passes"]):
         stats = dict(
             seeds=0, searches=0, states=0, limited=0, cavities=0, replaced=0, over_four=0, moves=0
         )
         if p["reconnect"]:
-            _pass(x, t, regions, skip, field, p, stats)
+            reconnect(x, t, regions, skip, field, p, stats)
         if p["smooth"]:
             stats["moves"] = smooth(x, t, field, fixed, p["target"])
         history.append(stats)

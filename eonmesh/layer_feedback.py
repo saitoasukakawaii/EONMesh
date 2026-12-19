@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .collision import TriangleContactError, check_intersections
-from .config import WALL, keys, number
+from .schema import WALL, keys, number
 from .layer_clearance import _propagate
 
 

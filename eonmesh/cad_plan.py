@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .config import EXTERIOR, WALL, keys, number
+from .schema import EXTERIOR, WALL, keys, number
 
 CONTROLS = ("auto_size", "virtual_topology", "target_tetrahedra")
 

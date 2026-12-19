@@ -36,6 +36,7 @@ python -m eonmesh topology out/spr-demo --strict
 
 | 字段 | 默认值 | 作用 |
 | --- | --- | --- |
+| backend | python | 使用 `native` 将每轮重构交给 [C++20 Tet4 内核](native-spr.md)，需要 `reconnect=true`。节点平滑和验收流程保持一致 |
 | regions | [10, 20] | 10 为流体，20 为固体。只给一个编号可单域优化 |
 | ratio | 1.5 | 界面法向的度量伸缩比，取值 1 到 10。设为 1 时用欧氏度量 |
 | decay | 1 | 法向伸缩的指数衰减长度，单位沿用配方，必须大于 0 |

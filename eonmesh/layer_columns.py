@@ -1,7 +1,7 @@
 """Geometry-only audit of straight, oriented Wedge6 layer columns."""
 import numpy as np
 
-from .config import number
+from .schema import number
 from .layers import fractions
 
 

@@ -206,7 +206,7 @@ def analyze(points, tets, regions, *, min_mean_ratio=0.0, backend="python"):
     try:
         with np.errstate(over="raise", invalid="raise", divide="raise"):
             if backend == "native":
-                from .native import core
+                from ._native import core
                 volumes, ratios, faces, owners, neighbors, *_ = core().analyze(
                     points, tets, regions, False, float(min_mean_ratio)
                 )

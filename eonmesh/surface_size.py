@@ -2,7 +2,7 @@
 from collections import defaultdict
 import numpy as np
 
-from .config import keys, number
+from .schema import keys, number
 
 
 def settings(cfg):

@@ -2,12 +2,7 @@
 import numpy as np
 
 
-def core():
-    try:
-        import _eonmesh
-    except ImportError as exc:
-        raise ImportError("build the EONMesh extension with pip install ./native") from exc
-    return _eonmesh
+from ._native import core as core
 
 
 def topology(points, cells, regions):

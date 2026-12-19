@@ -3,7 +3,7 @@ import json
 
 import numpy as np
 
-from .config import WALL, keys, number
+from .schema import WALL, keys, number
 from .layer_feedback import CoreFeedback, settings as feedback_settings, verify_feedback
 
 FIELDS = frozenset(("feedback_points", "feedback_faces", "feedback_tags",

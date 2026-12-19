@@ -6,7 +6,7 @@ the second surface pass still evaluates points on the original OCC geometry.
 
 import numpy as np
 
-from .config import EXTERIOR, WALL, keys, number
+from .schema import EXTERIOR, WALL, keys, number
 from .surface import normals
 
 

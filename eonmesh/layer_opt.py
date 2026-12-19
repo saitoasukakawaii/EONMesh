@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import cad_layers, cad_patches
-from .config import keys, number
+from .schema import keys, number
 from .spr_metric import scores
 
 

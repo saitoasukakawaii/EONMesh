@@ -5,7 +5,7 @@ from pathlib import Path
 import meshio
 import numpy as np
 
-from .config import WALL, is_outlet, keys
+from .schema import WALL, is_outlet, keys
 
 _EPS = 64 * np.finfo(float).eps
 _PLANAR_TOL = 1e-5  # relative to the opening's bounding-box diagonal

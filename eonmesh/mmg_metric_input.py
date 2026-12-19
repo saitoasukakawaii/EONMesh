@@ -1,7 +1,7 @@
 """Source-graph metric gradation evidence for the actual MMG input."""
 import numpy as np
 
-from .config import keys, number
+from .schema import keys, number
 from .metric import _spd, field, stats
 
 FIELD = "Metric_recipe_units_minus2"
@@ -111,7 +111,7 @@ def verify_snapshot(path, state, config, scale, lines, recorded):
     Reconstruct the recipe's raw field but never rerun smooth() or MMG.
     This certifies admissibility, not a unique regularization optimum.
     """
-    from .bundle import _consistent, _read
+    from .bundle_io import _consistent, _read
 
     policy = settings(config)
     if policy is None:
