@@ -100,7 +100,7 @@ jobs:
         run: |
           python -m pip install .
           test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
-          bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$RUNNER_TEMP/eonsim-lock"
+          bash .github/restore-petsc.sh "$RUNNER_TEMP/eonsim-lock"
       - name: Build actual EONSim solver and run adaptive convergence campaign
         shell: bash
         run: |
