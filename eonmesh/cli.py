@@ -14,6 +14,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="eonmesh")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
+    hex_build = commands.add_parser("centerline-hex", help="build layered all-Hex8 lumen mesh")
+    hex_build.add_argument("recipe", type=Path)
+    hex_build.add_argument("-o", "--out", type=Path, required=True)
+    hex_verify = commands.add_parser("centerline-hex-check", help="verify Hex8 bundle")
+    hex_verify.add_argument("out", type=Path)
     inspect = commands.add_parser("inspect", help="list surface openings or CAD entity IDs")
     inspect.add_argument("path", type=Path)
     inspect.add_argument("--units", choices=SCALES, default="mm", help="input units for CAD")
@@ -210,6 +215,16 @@ def main(argv=None):
     gui.add_argument("--port", type=int, default=8501)
     args = parser.parse_args(argv)
     try:
+        if args.command in ("centerline-hex", "centerline-hex-check"):
+            from . import centerline_hex
+
+            if args.command == "centerline-hex":
+                result = centerline_hex.build(args.recipe, args.out)
+            else:
+                result = centerline_hex.verify(args.out)
+            print(f"OK {args.out} | {result['hex8']} Hex8 | {result['layer_count']} layers | "
+                  f"min scaled Jacobian {result['corner_scaled_jacobian']['min']:.6g}")
+            return 0
         if args.command == "optimize-mixed":
             from .mixed_workflow import optimize
             from .config import load_json

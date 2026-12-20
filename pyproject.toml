@@ -11,6 +11,7 @@ requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "meshio>=5.3.5,<6"]
 
 [project.optional-dependencies]
+hex = ["scipy>=1.10", "libigl>=2.6.3,<3", "vtk>=9.2,<10", "tetgen>=0.8.3,<0.9"]
 surface = ["tetgen>=0.8.3,<0.9", "libigl>=2.6.3,<3"]
 netgen = ["netgen-mesher>=6.2.2506,<7", "libigl>=2.6.3,<3"]
 cad = ["gmsh>=4.13,<5"]
@@ -33,6 +34,7 @@ packages = ["eonmesh","eonmesh.examples"]
 "eonmesh.examples" = "examples"
 
 [tool.setuptools.package-data]
+"eonmesh" = ["hex_*.cpp"]
 "eonmesh.examples" = ["*.json","*.obj","*.brep"]
 
 [tool.ruff]

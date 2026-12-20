@@ -6,6 +6,10 @@
 
 ![EONMesh 0.2.0 在浏览器中对双破口夹层做纵向剖切](docs/workbench.png)
 
+## 中心线引导的全六面体流体网格
+
+使用 `eonmesh centerline-hex recipe.json -o mesh` 生成全 Hex8 流体域和分层近壁网格，使用 `eonmesh centerline-hex-check mesh` 复核连通性及雅可比。输入为闭合 STL、中心线和端口表，详见[输入格式、分层和质量检查](docs/centerline-hex.md)。
+
 ## 从管壁 STL 重建流固模型
 
 [逆向建模与误差验收](docs/reverse.md) 支持从闭合管壁 STL 识别环形端口，拟合双三次 B 样条，导出分域 STEP、共享拓扑 BREP 和修复后的 STL。用 `eonmesh wall-ports wall.stl` 核对端口，运行 `eonmesh reverse wall.stl --mesh -o out/reconstruction` 完成划分。需要 reverse 依赖、MMGS 和 FreeCAD Python。工作台左侧提供「STL 逆向建模」入口。
