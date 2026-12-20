@@ -14,11 +14,29 @@ def required(cfg):
     if "spr" in cfg:
         files.update((spr_audit.BEFORE, spr_audit.REPORT))
     if "layer_opt" in cfg:
+        if "interface" in cfg["layer_opt"]:
+            from . import interface_refine
+
+            files.update((interface_refine.BEFORE, interface_refine.REPORT, interface_refine.ORDER))
         files.update((layer_opt_audit.BEFORE, layer_opt_audit.REPORT, layer_opt_audit.ORDER))
     return files
 
 
-def write(directory, cfg, scale, points, cells, regions, analysis, tags, boundary, layer, local):
+def write(
+    directory,
+    cfg,
+    scale,
+    points,
+    cells,
+    regions,
+    analysis,
+    tags,
+    boundary,
+    layer,
+    local,
+    *,
+    samples=None,
+):
     def evidence():
         patches = cad_patches.align(local, analysis) if local is not None else None
         return Evidence(directory, cfg, scale, tags, layer, patches)
@@ -31,7 +49,7 @@ def write(directory, cfg, scale, points, cells, regions, analysis, tags, boundar
         tags = label_faces(analysis, boundary)
     if "layer_opt" in cfg:
         points, cells, analysis, metric, order = layer_opt_audit.write(
-            evidence(), points, cells, regions, analysis, metric, field
+            evidence(), points, cells, regions, analysis, metric, field, samples=samples
         )
         tags = label_faces(analysis, boundary)
     return points, cells, analysis, tags, metric, order

@@ -24,7 +24,7 @@ def settings(cfg):
         target=0.2,
         patches=list(range(1, len(profiles) + 1)),
     )
-    keys(raw, (), (*defaults, "backend", "sliver_passes"))
+    keys(raw, (), (*defaults, "backend", "sliver_passes", "interface"))
     if raw.get("backend", "python") not in ("python", "native"):
         raise ValueError("layer_opt.backend must be python or native")
     p = {**defaults, **raw}
@@ -49,6 +49,28 @@ def settings(cfg):
         or len(ids) != len(set(ids))
     ):
         raise ValueError("invalid layer_opt patch selection")
+    if "interface" in raw:
+        options = raw["interface"]
+        defaults = dict(max_slide=0.0, passes=4, weight_limit=0.0, joint=True)
+        keys(options, (), tuple(defaults))
+        params = {**defaults, **options}
+        if p.get("backend") != "native" or not cad_patches.local(cfg["geometry"]):
+            raise ValueError("interface requires native layer_opt and labelled CAD patches")
+        if (
+            type(params["passes"]) is not int
+            or not 1 <= params["passes"] <= 8
+            or type(params["joint"]) is not bool
+        ):
+            raise ValueError("invalid interface passes or joint flag")
+        limit = number(params["max_slide"], "interface.max_slide", positive=False)
+        weight = number(params["weight_limit"], "interface.weight_limit", positive=False)
+        if limit < 0 or not 0 <= weight <= 1 or not (params["joint"] or weight or limit):
+            raise ValueError("invalid interface displacement, weight or disabled stage")
+        if (params["joint"] or weight) and not p["reconnect"]:
+            raise ValueError("joint cavities and exudation require reconnect")
+        if weight and ("spr" not in cfg or cfg["spr"].get("ratio", 1.5) <= 1):
+            raise ValueError("interface exudation requires anisotropic spr")
+        p["interface"] = params
     return p
 
 

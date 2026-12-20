@@ -285,7 +285,7 @@ def _background(model, balls, fields):
         field.setAsBackgroundMesh(background)
 
 
-def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan_report=None) -> tuple:
+def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan_report=None, samples=None) -> tuple:
     """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
     keys(config, ("type", "path", "size", "volumes", "surfaces"),
          ("refinement_balls", "surface_slip", "algorithm", "near_wall", "kernel", "optimize_netgen",
@@ -337,6 +337,8 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan
             surfaces, changes = cad_plan.surfaces(
                 model, config, regions, exterior, balls, profiles, plan_report
             )
+            if samples is not None:
+                samples.prepare(model, surfaces, profiles, scale)
         if "boundary_layer" not in config:
             return cad_plan.plain(surfaces, config, scale, options, balls, changes, plan_report)
         return cad_layers.generate(surfaces, config, scale, options, balls, changes, plan_report)

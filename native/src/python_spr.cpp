@@ -1,3 +1,4 @@
+#include "eonmesh/interface.hpp"
 #include "eonmesh/optimization.hpp"
 #include "eonmesh/remesh.hpp"
 #include "python_arrays.hpp"
@@ -22,6 +23,35 @@ static py::dict summary(const SprStats &s) {
   return report;
 }
 PYBIND11_MODULE(_eonmesh_spr, m) {
+  m.def(
+      "refine_interface",
+      [](py::array p, py::array t, py::array r, py::array f, py::array layer,
+         py::array root, py::array level, py::array work, py::array initial,
+         py::array ids, py::array proposals, double target, double max_slide,
+         double weight_limit, Id passes, bool joint) {
+        auto input = mesh(p, t, r);
+        auto metric = read<double, 9>(f);
+        ColumnLayout layout{read<Id>(layer), read<Id>(root), read<Id>(level),
+                            read<Id>(work)};
+        auto order = read<Id>(initial);
+        auto cand = read<Id>(ids);
+        auto xyz = read<double, 3>(proposals);
+        InterfaceResult out;
+        {
+          py::gil_scoped_release release;
+          out = refine_interface(
+              std::move(input), metric, layout, std::move(order), cand, xyz,
+              {target, max_slide, weight_limit, passes, joint});
+        }
+        return py::make_tuple(array(out.mesh.points), array(out.mesh.cells),
+                              array(out.order), array(out.weights), out.slides,
+                              out.cavities, out.exudations);
+      },
+      py::arg("points"), py::arg("cells"), py::arg("regions"),
+      py::arg("metric"), py::arg("layer"), py::arg("root"), py::arg("station"),
+      py::arg("work"), py::arg("order"), py::arg("candidates"),
+      py::arg("positions"), py::arg("target"), py::arg("max_slide"),
+      py::arg("weight_limit"), py::arg("passes"), py::arg("joint"));
 #ifdef EONMESH_CDT
   m.def(
       "delaunay",

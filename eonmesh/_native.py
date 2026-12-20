@@ -33,6 +33,8 @@ def preflight(cfg):
     for stage, entry in (("spr", "optimize"), ("layer_opt", "columns")):
         if cfg.get(stage, {}).get("backend") == "native":
             kernel(entry)
+    if "interface" in cfg.get("layer_opt", {}):
+        kernel("refine_interface")
 
 
 def _tensors(points, field):

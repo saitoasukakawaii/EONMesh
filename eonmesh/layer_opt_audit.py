@@ -2,57 +2,15 @@
 
 import numpy as np
 
-from . import cad_layers, layer_opt, spr_metric
+from . import cad_layers, interface_refine, layer_opt, spr_metric
+from .layer_quality import _safe, _summary
 from .quality import analyze
 from .schema import load_json
-from .tet_angles import angle_margin
 from .tet_evidence import Evidence, _digest, _oriented, check_quality
 
 BEFORE = "layer_before.vtu"
 REPORT = "layer_opt.json"
 ORDER = "column_order.json"
-
-
-def _stats(values):
-    return dict(
-        min=float(values.min()), p05=float(np.percentile(values, 5)), mean=float(values.mean())
-    )
-
-
-def _summary(x, t, layer, a, metric, c, p):
-    data = {"tangential_triangles": _stats(layer_opt._tri_quality(x[c.shells][None])[0])}
-    masks = {"near_wall": layer > 0, "core": layer == 0}
-    for k in range(1, len(c.layout.profiles) + 1):
-        masks[f"patch_{k}"] = (layer > 0) & (c.layout.zone[c.slot] == k)
-    for name, mask in masks.items():
-        margin = angle_margin(x, t[mask])
-        q = a.mean_ratio[mask]
-        data[name] = dict(
-            tetrahedra=int(mask.sum()),
-            mean_ratio=_stats(q),
-            metric_mean_ratio=_stats(metric[mask]),
-            angle_margin_deg=_stats(margin),
-            below_target=int((q < p["target"]).sum()),
-            below_5_deg=int((margin < 5).sum()),
-            below_10_deg=int((margin < 10).sum()),
-        )
-    return data
-
-
-def _safe(before, after):
-    for name in ("near_wall", "core"):
-        a, b = before[name], after[name]
-        if any(a[k] < b[k] for k in ("below_target", "below_5_deg", "below_10_deg")):
-            return False
-        if a["angle_margin_deg"]["min"] > b["angle_margin_deg"]["min"] + 1e-9:
-            return False
-        for q in ("mean_ratio", "metric_mean_ratio"):
-            if any(a[q][k] > b[q][k] + 1e-11 for k in ("min", "mean")):
-                return False
-    return all(
-        before["tangential_triangles"][k] <= after["tangential_triangles"][k] + 1e-11
-        for k in ("min", "mean")
-    )
 
 
 def _check(old, new, regions, layer, c, p, order, tags, patches):
@@ -114,7 +72,7 @@ def _check(old, new, regions, layer, c, p, order, tags, patches):
     )
 
 
-def write(ctx: Evidence, x, t, r, a, metric, field):
+def write(ctx: Evidence, x, t, r, a, metric, field, *, samples=None):
     from .bundle_io import _write_json
 
     cfg, scale, layer, tags, patches = ctx.cfg, ctx.scale, ctx.layer, ctx.tags, ctx.patches
@@ -136,6 +94,12 @@ def write(ctx: Evidence, x, t, r, a, metric, field):
         raise ValueError("layer optimization below min_mean_ratio")
     ctx.save(BEFORE, x, t, r, a, metric)
     _write_json(ctx.directory / REPORT, report)
+    if "interface" in p:
+        _write_json(ctx.directory / interface_refine.ORDER, order.tolist())
+        work = np.sort(layer_opt.worklist(t, layer, a, c, p))
+        y, u, b, new, order = interface_refine.write(
+            ctx, (y, u, b, new), r, field, c, work, p, order, samples
+        )
     _write_json(ctx.directory / ORDER, order.tolist())
     return y, u, b, (new if metric is not None else None), order
 
@@ -145,12 +109,16 @@ def verify(ctx: Evidence, volume, b, prior, a, field, metric):
 
     cfg, scale, layer, tags, patches = ctx.cfg, ctx.scale, ctx.layer, ctx.tags, ctx.patches
     p = layer_opt.settings(cfg)
+    if "interface" in p:
+        final, analysis = volume, b
+        volume, b = ctx.load(interface_refine.BEFORE, final, "interface optimization")
     x, t = prior.points, prior.cells[0].data
     y, u = volume.points, volume.cells[0].data
     r = volume.cell_data["RegionID"][0]
     _, plan = cad_layers.audit_layout(cfg["geometry"], scale, x, t, r, layer, a, tags, patches)
     c = layer_opt.columns(x, t, layer, a, plan, p)
-    order = np.asarray(load_json(ctx.directory / ORDER))
+    name = interface_refine.ORDER if "interface" in p else ORDER
+    order = np.asarray(load_json(ctx.directory / name))
     old, new = a.mean_ratio, b.mean_ratio
     if "spr" in cfg:
         old, new = metric, spr_metric.quality(y, u, field)
@@ -160,4 +128,18 @@ def verify(ctx: Evidence, volume, b, prior, a, field, metric):
         load_json(ctx.directory / REPORT), expected
     ):
         raise ValueError("inconsistent layer optimization report")
+    if "interface" in p:
+        work = np.sort(layer_opt.worklist(t, layer, a, c, p))
+        return interface_refine.verify(
+            ctx,
+            (y, u, b, new),
+            final,
+            analysis,
+            field,
+            c,
+            work,
+            p,
+            order,
+            np.asarray(load_json(ctx.directory / ORDER)),
+        )
     return order

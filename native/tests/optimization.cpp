@@ -1,4 +1,4 @@
-#include "eonmesh/optimization.hpp"
+#include "eonmesh/interface.hpp"
 #include <iostream>
 
 using namespace eonmesh;
@@ -88,6 +88,41 @@ void columns() {
   }
   auto same = optimize_columns(mesh, field, layout, {3, 0., .2, true});
   require(same.mesh.points == mesh.points, "zero tilt moved nodes");
+  // Constrained alternatives use actual samples rather than interpolation.
+  std::vector<Id> ids;
+  std::vector<Vec> samples;
+  for (Id i : layout.work)
+    for (double d : {0.03, -0.03})
+      for (int j = 0; j < 3; ++j) {
+        ids.push_back(i);
+        samples.push_back(wall[i]);
+        samples.back()[j] += d;
+      }
+  for (bool joint : {false, true}) {
+    auto refined =
+        refine_interface(mesh, field, layout, layout.work, ids, samples,
+                         {.3, .04, joint ? 0. : .9, 4, joint});
+    require(refined.slides > 0 && refined.mesh.cells != mesh.cells,
+            "missing CAD slide or filling");
+    require(joint ? refined.cavities > 0 && !refined.exudations
+                  : !refined.cavities && refined.exudations > 0,
+            "incorrect interface operator");
+    auto &p = refined.mesh.points;
+    for (Id i : layout.work) {
+      auto delta = p[i] - wall[i];
+      for (Id v : {i + 6, i + 12})
+        require(norm2((p[v] - mesh.points[v]) - delta) < 1.e-26,
+                "layer translation changed");
+    }
+  }
+  bool rejected = false;
+  try {
+    refine_interface(mesh, field, layout, layout.work, ids, samples,
+                     {.3, .01, 0., 1, true});
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  require(rejected, "excessive slide accepted");
   layout.station[12] = std::numeric_limits<Id>::max();
   try {
     optimize_columns(mesh, field, layout);

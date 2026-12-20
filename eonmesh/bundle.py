@@ -83,7 +83,7 @@ def _report(a, domains, pairs, anatomy, regions, lines):
     }
 
 
-def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None):
+def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None, samples=None):
     if direct.enabled(geometry):
         return direct.generate(geometry, scale)
     if geometry["type"] == "tube":
@@ -108,7 +108,9 @@ def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None):
         return surface.generate(geometry, scale, source)
     from . import cad
 
-    return cad.generate(geometry, scale, source, slip_evidence=slip_evidence, plan_report=plan_report)
+    options = {} if samples is None else {"samples": samples}
+    return cad.generate(geometry, scale, source, slip_evidence=slip_evidence,
+                        plan_report=plan_report, **options)
 
 
 def _layer_backend(geom):
@@ -124,8 +126,15 @@ def _stage(directory, cfg, source, scale, threshold):
     geom = cfg["geometry"]
     slip_evidence = {} if "surface_slip" in geom else None
     planning = {} if cad_plan.enabled(geom) else None
+    samples = None
+    if "interface" in cfg.get("layer_opt", {}):
+        from . import interface_cad, layer_opt
+
+        settings = layer_opt.settings(cfg)
+        if settings["interface"]["max_slide"]:
+            samples = interface_cad.Samples(settings)
     points, cells, regions, boundary, *fields = _generate(
-        geom, scale, source, slip_evidence=slip_evidence, plan_report=planning
+        geom, scale, source, slip_evidence=slip_evidence, plan_report=planning, samples=samples
     )
     backend = _layer_backend(geom)
     layer = fields.pop() if backend else None
@@ -142,7 +151,7 @@ def _stage(directory, cfg, source, scale, threshold):
         from . import tet_pipeline
 
         points, cells, a, tags, metric, column_order = tet_pipeline.write(
-            directory, cfg, scale, points, cells, regions, a, tags, boundary, layer, local
+            directory, cfg, scale, points, cells, regions, a, tags, boundary, layer, local, samples=samples
         )
     if slip_evidence is not None:
         from .cad_slip import write

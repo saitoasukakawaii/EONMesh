@@ -32,7 +32,7 @@ function(eonmesh_kernel target)
 endfunction()
 
 # Share object files while preserving a self-contained libeonmesh_core.a.
-add_library(eonmesh_tet_objects OBJECT src/core.cpp src/spr.cpp src/smoothing.cpp src/columns.cpp src/remesh.cpp)
+add_library(eonmesh_tet_objects OBJECT src/core.cpp src/spr.cpp src/smoothing.cpp src/columns.cpp src/remesh.cpp src/interface.cpp)
 eonmesh_kernel(eonmesh_tet_objects)
 add_library(eonmesh_tet STATIC $<TARGET_OBJECTS:eonmesh_tet_objects>)
 eonmesh_kernel(eonmesh_tet)
@@ -83,7 +83,7 @@ if(BUILD_TESTING)
   add_test(NAME native_optimization COMMAND native_optimization)
 endif()
 if(EONMESH_TET_ONLY)
-  install(FILES include/eonmesh/core.hpp include/eonmesh/spr.hpp include/eonmesh/optimization.hpp include/eonmesh/remesh.hpp
+  install(FILES include/eonmesh/core.hpp include/eonmesh/spr.hpp include/eonmesh/optimization.hpp include/eonmesh/remesh.hpp include/eonmesh/interface.hpp
           DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/eonmesh)
 else()
   include(cmake/FullCore.cmake)
