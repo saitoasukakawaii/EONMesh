@@ -25,9 +25,27 @@ def algorithm_id(name):
     return ids[name]
 
 
+def defaults(geom):
+    """Resolve CAD defaults without modifying the caller or old archived recipes."""
+    if geom.get("type") != "cad":
+        return geom
+    native = "native_delaunay" in geom
+    gmsh_only = (geom.get("kernel") == "native" or geom.get("optimize_netgen")
+                 or geom.get("refinement_balls") or "near_wall" in geom or "surface_slip" in geom)
+    algo = geom.get("algorithm", "delaunay" if native or gmsh_only else "tetgen")
+    if algo == "tetgen" and (native or gmsh_only):
+        raise ValueError("tetgen cannot combine with native_delaunay or Gmsh volume options")
+    result = dict(geom, algorithm=algo)
+    if native or algo == "tetgen":
+        result.setdefault("threads", min(8, os.cpu_count() or 1))
+    return result
+
+
 def meshing_options(geom):
     # Pin old recipes to their original serial algorithm even on Gmsh 5.
-    algorithm = algorithm_id(geom.get("algorithm", "delaunay"))
+    algorithm = 1 if geom.get("type") == "cad" and geom.get("algorithm") == "tetgen" else (
+        algorithm_id(geom.get("algorithm", "delaunay"))
+    )
     threads = geom.get("threads", min(4, os.cpu_count() or 1) if algorithm == 11 else 1)
     if type(threads) is not int or not 1 <= threads <= 1024:
         raise ValueError("geometry.threads must be an integer in [1, 1024]")
@@ -343,6 +361,7 @@ def _background(model, balls, fields):
 
 def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan_report=None, samples=None) -> tuple:
     """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
+    config = defaults(config)
     keys(config, ("type", "path", "size", "volumes", "surfaces"),
          ("refinement_balls", "surface_slip", "algorithm", "threads", "near_wall", "kernel", "optimize_netgen",
           "boundary_layer", "native_delaunay", *cad_plan.CONTROLS))
@@ -405,6 +424,10 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan
         options["Mesh.MeshSizeMin"] = min(options["Mesh.MeshSizeMin"], number(near["size"], "near_wall.size"))
     with _model(Path(path), scale, options) as model:
         exterior = _classify(model, regions, tags)
+        if config["algorithm"] == "tetgen":
+            from . import cad_tetgen
+
+            return cad_tetgen.generate(model, regions, exterior, size, scale)
         fields = []
         if "near_wall" in config:
             fields.append(_near_wall(model, config["near_wall"], regions, size))

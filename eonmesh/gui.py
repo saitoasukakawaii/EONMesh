@@ -42,6 +42,8 @@ if reverse_mode:
     st.stop()
 with st.sidebar:
     default = "direct-fsi" if find_spec("gmsh") and find_spec("scipy") else "tube-fsi"
+    if all(find_spec(name) for name in ("gmsh", "tetgen", "scipy", "igl")):
+        default = "gmsh-tetgen-fsi"
     title = st.selectbox("几何模板", list(PRESETS), index=list(PRESETS.values()).index(default))
     sample = PRESETS[title]
     path = EXAMPLES / (sample + ".json")
@@ -54,10 +56,12 @@ with st.sidebar:
         height=330,
         key="recipe-" + sample,
     )
-    if sample in ("direct-fsi", "direct-cad-fsi", "cad-fsi", "cad-near-wall-fsi",
+    if sample in ("gmsh-tetgen-fsi", "direct-fsi", "direct-cad-fsi", "cad-fsi", "cad-near-wall-fsi",
                   "layered-cad-fsi", "local-cad-fsi", "planned-cad-fsi"):
         algorithms = {"使用配方设置": None, "Delaunay": "delaunay",
                       "并行 Delaunay · Gmsh 5": "pdel3d"}
+        if sample in ("gmsh-tetgen-fsi", "layered-cad-fsi", "local-cad-fsi", "planned-cad-fsi"):
+            algorithms["Gmsh 5 + TetGen"] = "tetgen"
         if sample in ("direct-fsi", "direct-cad-fsi", "cad-fsi"):
             algorithms["Frontal"] = "frontal"
         choice = st.selectbox("三维划分算法", list(algorithms),
@@ -66,9 +70,9 @@ with st.sidebar:
             try:
                 override = json.loads(raw)
                 override["geometry"]["algorithm"] = algorithms[choice]
-                if algorithms[choice] == "pdel3d":
+                if algorithms[choice] in ("pdel3d", "tetgen"):
                     override["geometry"]["threads"] = st.number_input(
-                        "Gmsh 线程数", min_value=1, max_value=1024, value=4,
+                        "Gmsh 线程数", min_value=1, max_value=1024, value=8,
                         key="threads-" + sample,
                     )
                 raw = json.dumps(override, ensure_ascii=False, indent=2)

@@ -17,7 +17,7 @@ def settings(geom):
     profiles_for_wall = profiles(geom)
     if any(name in geom for name in ("near_wall", "surface_slip")):
         raise ValueError("CAD boundary_layer cannot be combined with near_wall or surface_slip")
-    if geom.get("algorithm", "delaunay") not in ("delaunay", "pdel3d") or geom.get("kernel", "python") != "python":
+    if geom.get("algorithm", "delaunay") not in ("delaunay", "pdel3d", "tetgen") or geom.get("kernel", "python") != "python":
         raise ValueError("CAD boundary_layer requires Delaunay and the Python kernel")
     smooth = layer.get("smoothing_iterations", 4)
     if type(smooth) is not int or not 0 <= smooth <= 100:

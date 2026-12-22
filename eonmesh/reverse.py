@@ -89,13 +89,13 @@ def _recipe(folder, ports, order, size, near, boundary_layer=None):
     geometry = dict(
         type="cad",
         path="shared.brep",
-        algorithm="delaunay",
+        algorithm="tetgen" if near is None else "delaunay",
         size=size,
         volumes={"10": [fluid], "20": [wall]},
         surfaces=groups,
-        optimize_netgen=True,
     )
     if near is not None:
+        geometry["optimize_netgen"] = True
         geometry["near_wall"] = dict(zip(("size", "thickness", "transition"), near))
     if boundary_layer is not None:
         geometry["boundary_layer"] = boundary_layer

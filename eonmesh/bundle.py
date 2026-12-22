@@ -121,7 +121,8 @@ def _layer_backend(geom):
 
 def _stage(directory, cfg, source, scale, threshold):
     digest = _hash(source) if source else None
-    geom = cfg["geometry"]
+    geom = cad.defaults(cfg["geometry"])
+    cfg = dict(cfg, geometry=geom)
     slip_evidence = {} if "surface_slip" in geom else None
     planning = {} if cad_plan.enabled(geom) else None
     samples = None
@@ -251,6 +252,8 @@ def _stage(directory, cfg, source, scale, threshold):
             versions.append("scipy")
     if geom["type"] == "cad":
         versions.append("gmsh")
+        if geom["algorithm"] == "tetgen":
+            versions.append("tetgen")
         if planning is not None and layer is None:
             versions += ["libigl", "scipy"]
     if layer is not None:

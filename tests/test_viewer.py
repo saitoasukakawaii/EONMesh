@@ -65,7 +65,9 @@ class ViewerTests(unittest.TestCase):
         self.assertFalse(list(app.exception) + list(app.error))
         self.assertEqual(len(app.get("plotly_chart")), 1)
         if find_spec("gmsh") and find_spec("scipy"):
-            self.assertEqual(app.sidebar.selectbox[0].value, "非结构四面体 · 分层 FSI")
+            default = ("Gmsh 5 + TetGen · 分层 FSI" if find_spec("tetgen") and find_spec("igl")
+                       else "非结构四面体 · 分层 FSI")
+            self.assertEqual(app.sidebar.selectbox[0].value, default)
             self.assertIn("流体核心与分层", app.main.selectbox[0].options)
             self.assertGreater(int(app.metric[1].value.replace(",", "")), 0)
             import gmsh

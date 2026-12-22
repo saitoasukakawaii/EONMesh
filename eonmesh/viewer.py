@@ -17,6 +17,7 @@ if not EXAMPLES.is_dir():
     EXAMPLES = EXAMPLES.parent.parent / "examples"
 
 PRESETS = {
+    "Gmsh 5 + TetGen · 分层 FSI": "gmsh-tetgen-fsi",
     "变径管 · FSI": "tube-fsi",
     "非结构四面体 · 分层 FSI": "direct-fsi",
     "阵面推进 · CAD 分域优化": "direct-cad-fsi",

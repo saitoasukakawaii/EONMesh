@@ -42,15 +42,15 @@ def validate(g):
 
     if not enabled(g):
         return
-    if g.get("algorithm", "delaunay") not in ("delaunay", "pdel3d") or g.get("kernel", "python") != "python":
+    if g.get("algorithm", "delaunay") not in ("delaunay", "pdel3d", "tetgen") or g.get("kernel", "python") != "python":
         raise ValueError("CAD planning requires Delaunay and the Python kernel")
     if "surface_slip" in g or "near_wall" in g:
         raise ValueError("CAD planning cannot combine with surface_slip or near_wall")
     if "native_delaunay" in g:
         from . import delaunay
 
-        if g.get("algorithm") == "pdel3d":
-            raise ValueError("native_delaunay uses TetGen and cannot be combined with pdel3d")
+        if g.get("algorithm", "delaunay") != "delaunay":
+            raise ValueError("native_delaunay requires the native TetGen path with algorithm=delaunay")
         delaunay.settings(g)
     size = number(g.get("size"), "cad.size")
     if "virtual_topology" in g:
@@ -113,6 +113,8 @@ def fill(points, core, solid, options, balls, common, g, nlayer, report):
 
         def _fill(points, core, solid, opts, balls, common):
             return delaunay.fill(points, core, solid, opts, common, g, report)
+    elif g.get("algorithm") == "tetgen":
+        from .cad_tetgen import fill as _fill
     else:
         from .cad_layers import _fill
 

@@ -28,8 +28,13 @@ class RecipeTests(unittest.TestCase):
         for name, code in (("delaunay", 1), ("frontal", 4), ("pdel3d", 11)):
             self.assertEqual(cad.algorithm_id(name), code)
 
-    def test_legacy_cad_defaults_are_serial(self):
-        settings = cad.meshing_options({})
+    def test_default_tetgen_and_explicit_serial(self):
+        with patch("eonmesh.cad.os.cpu_count", return_value=12):
+            self.assertEqual(cad.defaults({"type": "cad"}),
+                             {"type": "cad", "algorithm": "tetgen", "threads": 8})
+        for key in ("near_wall", "native_delaunay", "surface_slip"):
+            self.assertEqual(cad.defaults({"type": "cad", key: {}})["algorithm"], "delaunay")
+        settings = cad.meshing_options(cad.defaults({"type": "cad", "algorithm": "delaunay"}))
         self.assertEqual(tuple(settings[key] for key in OPTIONS), (1, 1, 1))
 
     def test_parallel_default_and_explicit_single_thread(self):
@@ -71,6 +76,28 @@ class RecipeTests(unittest.TestCase):
 
 @unittest.skipUnless(GMSH5, "install Gmsh 5")
 class ParallelFillTests(unittest.TestCase):
+    @unittest.skipUnless(all(find_spec(p) for p in ("tetgen", "scipy", "igl")), "install eonmesh[reverse]")
+    def test_default_both_plain_and_layered_use_tetgen(self):
+        from eonmesh import surface
+
+        for layered in (False, True):
+            recipe = load_json(EXAMPLES / "gmsh-tetgen-fsi.json")
+            geom = recipe["geometry"]
+            geom["path"] = str(EXAMPLES / geom["path"])
+            if not layered:
+                del geom["boundary_layer"]
+            with self.subTest(layered=layered), tempfile.TemporaryDirectory() as tmp:
+                src, out = Path(tmp) / "case.json", Path(tmp) / "mesh"
+                src.write_text(json.dumps(recipe))
+                with (patch.object(gmsh.model.mesh, "generate", wraps=gmsh.model.mesh.generate) as mesh,
+                      patch.object(surface, "_tetgen", wraps=surface._tetgen) as fill):
+                    report = build(src, out)
+                self.assertEqual([call.args[0] for call in mesh.call_args_list], [2])
+                self.assertEqual(fill.call_count, 2)
+                self.assertEqual(report, check(out))
+                self.assertTrue(audit_bundle(out)["strict_pass"])
+                self.assertIn("tetgen", load_json(out / "manifest.json")["dependencies"])
+
     def run_case(self, geom):
         if "path" in geom:
             geom["path"] = str(EXAMPLES / geom["path"])

@@ -14,8 +14,9 @@ python -m eonmesh angle-check out/parallel --threshold 10
 
 已有配方在 `geometry` 内添加或修改 `"algorithm": "pdel3d", "threads": 8`。工作台中选择“并行 Delaunay · Gmsh 5”后调整线程数。参见[完整配方](../examples/parallel-cad-fsi.json)。
 
-- `cad`、`direct`、`reverse` 安装选项使用 Gmsh 5.x。旧配方中 `delaunay` 仍选 1，`frontal` 仍选 4，未指定算法的普通 CAD 固定为 1。无 `algorithm` 的参数化管道仍走原有拉伸法。原来的 `.msh` 输出格式不变。
-- `pdel3d` 对应 `Mesh.Algorithm3D=11`，支持直接管道、常规 CAD、近壁尺寸场、指定层高、局部层及带预算的 CAD 规划。`geometry.threads` 同时设置 `General.NumThreads` 和 `Mesh.MaxNumThreads3D`。取 1 至 1024 的整数。并行算法缺省使用至多 4 个逻辑处理器，其他算法缺省 1。设置 1 可以单独测试新算法。不要超过作业分配的核心数。
+- 普通 CAD 和分层 CAD 省略 `algorithm` 时，默认由 Gmsh 5 生成表面，TetGen 锁定三角面分域填充。可显式指定 `"algorithm": "tetgen"`。表面阶段默认使用至多 8 个逻辑处理器，体填充不使用这个线程数。见[默认配方](../examples/gmsh-tetgen-fsi.json)。构建时保存解析后的算法与线程数。
+- 已有 `delaunay` 仍选 1，`frontal` 仍选 4。仅支持 Gmsh 体算法的局部加密球、近壁场、表面滑移、Netgen 优化和原生 Gmsh 内核在省略算法时沿用串行 Delaunay。无 `algorithm` 的参数化管道仍走原有拉伸法。原来的 `.msh` 输出格式不变。
+- `pdel3d` 对应 `Mesh.Algorithm3D=11`，支持直接管道、常规 CAD、近壁尺寸场、指定层高、局部层及带预算的 CAD 规划。`geometry.threads` 同时设置 `General.NumThreads` 和 `Mesh.MaxNumThreads3D`。取 1 至 1024 的整数。并行算法缺省使用至多 4 个逻辑处理器，串行 Gmsh 体算法缺省 1。不要超过作业分配的核心数。
 - `native_delaunay` 用 Gmsh 做 CAD 和表面、TetGen 做体填充。可设置 `threads` 供 Gmsh 阶段使用。要将体填充切换到 `pdel3d`，需移除 `native_delaunay`，原来嵌套的 TetGen 局部优化也会随之移除。保留原质量门槛，独立核对拓扑、流固配对、层高和质量。CAD 可试 `optimize_netgen: true`，这会增加后处理时间。表面后端、中心线 Hex8 与 MMG 的算法保持原样。
 - Gmsh 有自动回退机制。普通 `build` 在 `manifest.json` 的 `gmsh_meshing.fills` 中逐次记录并行导出次数、日志观察到的线程数和是否发生串行回退。预算重试可能产生多次记录。若调用者已持有 Gmsh 会话，由调用者管理日志，空记录表示未核实。不能仅凭算法编号或设置线程数认定实际使用并行。
 - [Gmsh 5 手册](https://gmsh.info/doc/texinfo/gmsh.html#Choosing-the-right-unstructured-algorithm)说明了算法和回退行为。[预印本 `4.3](https://arxiv.org/html/2612.27461v1#S4.SS3) 的大规模结果针对不同的机器和算例，且只计体剖分阶段。
