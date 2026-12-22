@@ -167,7 +167,7 @@ def _stage(directory, cfg, source, scale, threshold):
     if geom["type"] in ("labelled_tet","tet_mesh") or layer is not None or planning is not None:
         from .topology import audit_domains
 
-        if not audit_domains(domains)["strict_pass"]:
+        if not audit_domains(domains,geometry=geom)["strict_pass"]:
             raise ValueError("imported domains fail strict connectivity/boundary audit")
     lines = None
     if "centerline" in cfg:
@@ -535,7 +535,7 @@ def check(directory):
             or cad_plan.enabled(cfg["geometry"])):
         from .topology import audit_domains
 
-        if not audit_domains(domains)["strict_pass"]:
+        if not audit_domains(domains,geometry=cfg["geometry"])["strict_pass"]:
             raise ValueError("imported domains fail strict connectivity/boundary audit")
     for domain in domains:
         _verify_msh(directory / (domain.name + ".msh"), domain)

@@ -22,6 +22,23 @@ def domain(points, cells):
 
 
 class TopologyTests(unittest.TestCase):
+    def test_separate_lumens_require_a_solid_and_two_open_caps_each(self):
+        fluid=domain(np.vstack((POINTS,POINTS+4)),np.vstack((TETS,TETS+5)))
+        solid=domain(POINTS,TETS)
+        solid.region=20
+        solid.name="solid"
+        spec={"type":"tet_mesh","fluid_components":2}
+        with self.assertRaises(ValueError):
+            audit_domains([fluid],geometry=spec)
+        for part in (fluid.faces[:,0]<5,fluid.faces[:,0]>=5):
+            fluid.tags[np.flatnonzero(part)[:2]]=[1,2]
+        self.assertFalse(audit_domains([fluid,solid])["strict_pass"])
+        self.assertTrue(audit_domains([fluid,solid],geometry=spec)["strict_pass"])
+        fluid.tags[fluid.tags==2]=3
+        self.assertFalse(audit_domains([fluid,solid],geometry=spec)["strict_pass"])
+        with self.assertRaises(ValueError):
+            audit_domains([fluid,solid],geometry=dict(spec,fluid_components=3))
+
     def test_face_connected(self):
         r = audit_domains([domain(POINTS, TETS)])
         self.assertTrue(r["strict_pass"])

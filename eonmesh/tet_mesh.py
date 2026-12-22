@@ -4,7 +4,7 @@ from .config import keys
 
 
 def generate(config,scale,source):
-    keys(config,("type","path"))
+    keys(config,("type","path"),("fluid_components",))
     if config["type"]!="tet_mesh" or source is None:
         raise ValueError("tet_mesh requires source NPZ")
     with np.load(source,allow_pickle=False) as data:

@@ -70,12 +70,37 @@ def _surface(faces):
     }
 
 
-def audit_domains(domains):
+def _separate_lumens(domain,order,paired):
+    """Each side must have its own inlet, outlet and shared solid interface."""
+    from .anatomy import _components
+    owners=order//4
+    ids=_components(len(domain.cells),owners[:-1][paired],owners[1:][paired])
+    vertex=np.full(len(domain.points),-1,dtype=int)
+    vertex[domain.cells]=ids[:,None]
+    if (vertex[domain.cells]!=ids[:,None]).any():
+        return False
+    for i in range(2):
+        use=(vertex[domain.faces]==i).all(axis=1)
+        if set(domain.tags[use])!={1,2,3}:
+            return False
+        for tag in (1,2):
+            if _surface(domain.faces[use&(domain.tags==tag)])["components"]!=1:
+                return False
+    return True
+
+
+def audit_domains(domains,*,geometry=None):
     """Audit already validated Tet4 domains, including each physical boundary tag.
 
-    Multiple components of a physical patch or a closed boundary are reported,
-    not rejected: e.g. a connected solid can enclose several cavities.
+    Domains require one face-connected component by default. A two-lumen
+    tet_mesh must explicitly request two separated through channels, each
+    with two connected caps and its own surface against a common solid.
     """
+    expected=(geometry or {}).get("fluid_components",1)
+    if type(expected)!=int or expected not in (1,2):
+        raise ValueError("expected one or two fluid components")
+    if expected==2 and (geometry["type"]!="tet_mesh" or {d.region for d in domains}!={10,20}):
+        raise ValueError("two lumens require a conforming tet_mesh with a common solid")
     report = {"format": 1, "strict_pass": True, "domains": {}}
     for domain in domains:
         from .quality import _tet_face_order
@@ -83,9 +108,12 @@ def audit_domains(domains):
         order, paired = _tet_face_order(domain.cells)
         sizes = _component_sizes(len(domain.cells), order // 4, paired)
         boundary = _surface(domain.faces)
-        passed = len(sizes) == 1 and not any(
+        required=expected if domain.region==10 else 1
+        passed = len(sizes) == required and not any(
             boundary[key] for key in ("open_edges", "nonmanifold_edges", "orientation_conflicts")
         )
+        if passed and required==2:
+            passed=_separate_lumens(domain,order,paired)
         report["strict_pass"] = report["strict_pass"] and passed
         report["domains"][domain.name] = {
             "region": int(domain.region),
@@ -118,4 +146,6 @@ def audit_bundle(directory):
     regions = volume.cell_data["RegionID"][0]
     tags = boundary.cell_data["BoundaryID"][0]
     analysis = analyze(points, cells, regions)
-    return audit_domains(split(points, cells, regions, analysis, tags))
+    from .schema import load_json
+    geometry=load_json(directory/"recipe.json")["geometry"]
+    return audit_domains(split(points, cells, regions, analysis, tags),geometry=geometry)
