@@ -54,13 +54,23 @@ with st.sidebar:
         height=330,
         key="recipe-" + sample,
     )
-    if sample in ("direct-fsi", "direct-cad-fsi"):
-        choice = st.selectbox("三维划分算法", ["使用配方设置", "Delaunay", "Frontal"],
+    if sample in ("direct-fsi", "direct-cad-fsi", "cad-fsi", "cad-near-wall-fsi",
+                  "layered-cad-fsi", "local-cad-fsi", "planned-cad-fsi"):
+        algorithms = {"使用配方设置": None, "Delaunay": "delaunay",
+                      "并行 Delaunay · Gmsh 5": "pdel3d"}
+        if sample in ("direct-fsi", "direct-cad-fsi", "cad-fsi"):
+            algorithms["Frontal"] = "frontal"
+        choice = st.selectbox("三维划分算法", list(algorithms),
                               key="algorithm-" + sample)
         if choice != "使用配方设置":
             try:
                 override = json.loads(raw)
-                override["geometry"]["algorithm"] = choice.lower()
+                override["geometry"]["algorithm"] = algorithms[choice]
+                if algorithms[choice] == "pdel3d":
+                    override["geometry"]["threads"] = st.number_input(
+                        "Gmsh 线程数", min_value=1, max_value=1024, value=4,
+                        key="threads-" + sample,
+                    )
                 raw = json.dumps(override, ensure_ascii=False, indent=2)
             except (ValueError, TypeError, KeyError):
                 st.error("请先检查几何配方的 JSON 格式。")
@@ -112,6 +122,14 @@ if "done" not in st.session_state or st.session_state.done[0] != identity:
     st.stop()
 data = st.session_state.done[1]
 report = data["summary"]
+if data.get("gmsh_meshing"):
+    fills = data["gmsh_meshing"]["fills"]
+    if any(row["serial_fallback"] for row in fills):
+        st.warning("Gmsh 在部分体域回退到串行 Delaunay，详情见 manifest.json。")
+    elif fills and all(row["parallel_exports"] for row in fills):
+        st.caption(f"Gmsh 5 · 并行 Delaunay · 设置 {data['gmsh_meshing']['threads']} 线程")
+    else:
+        st.warning("未从 Gmsh 日志确认并行体剖分。")
 metrics = [
     ("节点", f"{report['points']:,}"),
     ("四面体", f"{report['tetrahedra']:,}"),

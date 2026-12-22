@@ -21,7 +21,8 @@ python -m eonmesh build examples/cad-near-wall-fsi.json -o out/cad-wall
 
 | 配置 | 作用 |
 | --- | --- |
-| `type` 为 `tube`，`algorithm` 为 `delaunay` 或 `frontal` | 分别选择 Gmsh 三维算法 1 或 4。Frontal 使用 Netgen，内部也可能用到 Delaunay 步骤 |
+| `type` 为 `tube`，`algorithm` 为 `delaunay`、`pdel3d` 或 `frontal` | 分别选择 Gmsh 三维算法 1、11 或 4。Frontal 使用 Netgen，内部也可能用到 Delaunay 步骤 |
+| `threads` | Gmsh 线程数。并行算法和现有配方的默认值见 [Gmsh 5 使用说明](gmsh5.md) |
 | `stations` | 沿 X 轴给出半径与壁厚。全部省略 thickness 可生成单流体 CFD |
 | `size` | 非结构体网格和端面中央的目标尺寸。没有固定单元数或最大边长保证 |
 | `axial_size`、`sectors` | 沿轴向的最大站距和每圈的周向分段 |

@@ -68,6 +68,14 @@ class ViewerTests(unittest.TestCase):
             self.assertEqual(app.sidebar.selectbox[0].value, "非结构四面体 · 分层 FSI")
             self.assertIn("流体核心与分层", app.main.selectbox[0].options)
             self.assertGreater(int(app.metric[1].value.replace(",", "")), 0)
+            import gmsh
+
+            if gmsh.GMSH_API_VERSION_MAJOR >= 5:
+                app.sidebar.selectbox[1].select("并行 Delaunay · Gmsh 5").run()
+                app.sidebar.number_input[0].set_value(2)
+                app.sidebar.button[1].click().run()
+                self.assertFalse(list(app.exception) + list(app.error))
+                self.assertTrue(any("设置 2 线程" in x.value for x in app.caption))
             app.sidebar.selectbox[0].select("变径管 · FSI").run()
             app.sidebar.button[1].click().run()
             self.assertFalse(list(app.exception) + list(app.error))

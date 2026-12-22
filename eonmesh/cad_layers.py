@@ -94,7 +94,6 @@ def _fill(points, core, solid, options, balls, common=None):
         "Mesh.MeshOnlyEmpty": 1,
         "Mesh.Renumber": 0,
         "Mesh.Optimize": 1,
-        "Mesh.Algorithm3D": 1,
     }
     with cad._session(config) as model:
         if balls:
@@ -388,7 +387,7 @@ def audit_layout(geom, scale, points, cells, regions, layer, analysis, tags, fie
             row.pop("patch_id")
             row["target_height_m"] = float(height)
         return dict(
-            algorithm="delaunay",
+            algorithm=geom.get("algorithm", "delaunay"),
             layers=count,
             columns=n,
             triangles_per_shell=len(wall),
@@ -404,7 +403,7 @@ def audit_layout(geom, scale, points, cells, regions, layer, analysis, tags, fie
     identified = np.column_stack([np.sort(wall, axis=1), entity[interface]])
     ordered = identified[np.lexsort(identified.T)].astype("<i8")
     return dict(
-        algorithm="delaunay",
+        algorithm=geom.get("algorithm", "delaunay"),
         layers=count,
         columns=m,
         interface_nodes=n,

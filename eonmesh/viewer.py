@@ -100,6 +100,8 @@ def run(raw, uploaded=None):
                     z.write(f, f.relative_to(out))
         return {
             "summary": load_json(out / "quality.json"),
+            "gmsh_meshing": load_json(out / "manifest.json").get("gmsh_meshing")
+            if geom.get("algorithm") == "pdel3d" else None,
             "mesh": meshio.read(out / "volume.vtu"),
             "boundary": meshio.read(out / "boundaries.vtu"),
             "line": meshio.read(out / "centerline.vtu")

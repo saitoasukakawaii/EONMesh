@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import meshio
 import numpy as np
 
-from . import __version__, cad_layers, cad_patches, cad_plan, direct
+from . import __version__, cad, cad_layers, cad_patches, cad_plan, direct
 from .bundle_io import _consistent, _hash, _read, _write_json, _write_msh
 from .config import SCALES, load_json, recipe
 from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
@@ -106,8 +106,6 @@ def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None, 
         from . import surface
 
         return surface.generate(geometry, scale, source)
-    from . import cad
-
     options = {} if samples is None else {"samples": samples}
     return cad.generate(geometry, scale, source, slip_evidence=slip_evidence,
                         plan_report=plan_report, **options)
@@ -133,9 +131,10 @@ def _stage(directory, cfg, source, scale, threshold):
         settings = layer_opt.settings(cfg)
         if settings["interface"]["max_slide"]:
             samples = interface_cad.Samples(settings)
-    points, cells, regions, boundary, *fields = _generate(
-        geom, scale, source, slip_evidence=slip_evidence, plan_report=planning, samples=samples
-    )
+    with cad.meshing_report(geom) as gmsh_report:
+        points, cells, regions, boundary, *fields = _generate(
+            geom, scale, source, slip_evidence=slip_evidence, plan_report=planning, samples=samples
+        )
     backend = _layer_backend(geom)
     layer = fields.pop() if backend else None
     local = fields.pop() if backend is cad_layers and cad_patches.local(geom) else None
@@ -273,6 +272,7 @@ def _stage(directory, cfg, source, scale, threshold):
             "eonmesh": __version__,
             "source_sha256": digest,
             "dependencies": {k: metadata.version(k) for k in versions},
+            **({"gmsh_meshing": gmsh_report} if gmsh_report is not None else {}),
             "sha256": {path.name: _hash(path) for path in directory.iterdir()},
         },
     )

@@ -1,6 +1,9 @@
 """Import CAD solids and mesh their common OCC subdivision with Gmsh."""
 
+import os
+import re
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
@@ -12,12 +15,53 @@ from .schema import EXTERIOR, FLUID, SCALES, SOLID, WALL, is_outlet, keys, numbe
 
 # Gmsh's current model and options are process-wide, even for different callers.
 _LOCK = RLock()
+_RECEIPT = ContextVar("gmsh_receipt", default=None)
 
 
 def algorithm_id(name):
-    if name not in ("delaunay", "frontal"):
-        raise ValueError("geometry.algorithm must be delaunay or frontal")
-    return 1 if name == "delaunay" else 4
+    ids = {"delaunay": 1, "frontal": 4, "pdel3d": 11}
+    if not isinstance(name, str) or name not in ids:
+        raise ValueError("geometry.algorithm must be delaunay, frontal or pdel3d")
+    return ids[name]
+
+
+def meshing_options(geom):
+    # Pin old recipes to their original serial algorithm even on Gmsh 5.
+    algorithm = algorithm_id(geom.get("algorithm", "delaunay"))
+    threads = geom.get("threads", min(4, os.cpu_count() or 1) if algorithm == 11 else 1)
+    if type(threads) is not int or not 1 <= threads <= 1024:
+        raise ValueError("geometry.threads must be an integer in [1, 1024]")
+    return {
+        "Mesh.Algorithm3D": algorithm,
+        "General.NumThreads": threads,
+        "Mesh.MaxNumThreads3D": threads,
+    }
+
+
+@contextmanager
+def meshing_report(geom):
+    """Collect parallel meshing evidence only while publishing this bundle."""
+    report = None
+    if geom.get("algorithm") == "pdel3d":
+        report = dict(requested="pdel3d", threads=meshing_options(geom)["General.NumThreads"], fills=[])
+    token = _RECEIPT.set(report)
+    try:
+        yield report
+    finally:
+        _RECEIPT.reset(token)
+
+
+def _record_fill(report, messages):
+    # Gmsh leaves Algorithm3D set to 11 even when it falls back to del3d.
+    lines = "\n".join(messages)
+    exports = len(re.findall(r"Done exporting \d+ tets", lines))
+    fallback = "falling back to delaunay" in lines.lower()
+    if exports or fallback or "Done meshing 3D" in lines:
+        report["fills"].append(dict(
+            parallel_exports=exports,
+            observed_threads=[int(n) for n in re.findall(r"Delaunay of \d+ points on (\d+) threads?", lines)],
+            serial_fallback=fallback,
+        ))
 
 
 @contextmanager
@@ -28,6 +72,8 @@ def _session(options):
         raise RuntimeError("Install eonmesh[cad] and the Gmsh runtime (libGLU)") from exc
 
     with _LOCK:
+        if options.get("Mesh.Algorithm3D") == 11 and gmsh.GMSH_API_VERSION_MAJOR < 5:
+            raise ValueError("pdel3d requires Gmsh 5 or later. Install eonmesh[cad]")
         owned = not gmsh.isInitialized()
         if owned:
             gmsh.initialize(readConfigFiles=False, interruptible=False)
@@ -42,7 +88,17 @@ def _session(options):
                 saved[key] = opt.getNumber(key)
                 opt.setNumber(key, value)
             opt.setString("Geometry.OCCTargetUnit", "MM")
-            yield model
+            report = _RECEIPT.get()
+            if report is None or not owned:
+                # Never stop, clear or take over a caller's logger.
+                yield model
+            else:
+                gmsh.logger.start()
+                try:
+                    yield model
+                    _record_fill(report, gmsh.logger.get())
+                finally:
+                    gmsh.logger.stop()
         except (ValueError, MemoryError):
             raise
         except Exception as exc:
@@ -288,7 +344,7 @@ def _background(model, balls, fields):
 def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan_report=None, samples=None) -> tuple:
     """Mesh post-fragment CAD regions. Unassigned exterior walls use tags 3 or 14."""
     keys(config, ("type", "path", "size", "volumes", "surfaces"),
-         ("refinement_balls", "surface_slip", "algorithm", "near_wall", "kernel", "optimize_netgen",
+         ("refinement_balls", "surface_slip", "algorithm", "threads", "near_wall", "kernel", "optimize_netgen",
           "boundary_layer", "native_delaunay", *cad_plan.CONTROLS))
     if config.get("kernel", "python") not in ("python", "native"):
         raise ValueError("CAD kernel must be python or native")
@@ -304,6 +360,7 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan
     tags = _assignments(config["surfaces"], "surfaces")
     balls = list(_balls(config.get("refinement_balls", []), size))
     options = {
+        **meshing_options(config),
         "Mesh.MeshSizeMin": min((b["VIn"] for b in balls), default=size),
         "Mesh.MeshSizeMax": size,
         "Mesh.MeshSizeFactor": 1,
@@ -319,8 +376,6 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan
         options["Mesh.OptimizeNetgen"] = int(config["optimize_netgen"])
         if config["optimize_netgen"]:
             options["Mesh.OptimizeThreshold"] = 0.5
-    if "algorithm" in config:
-        options["Mesh.Algorithm3D"] = algorithm_id(config["algorithm"])
     if "boundary_layer" in config or cad_plan.enabled(config):
         from . import cad_layers
 
@@ -343,8 +398,8 @@ def generate(config: dict, scale: float, path: Path, *, slip_evidence=None, plan
             return cad_plan.plain(surfaces, config, scale, options, balls, changes, plan_report)
         return cad_layers.generate(surfaces, config, scale, options, balls, changes, plan_report)
     if "near_wall" in config:
-        if options.setdefault("Mesh.Algorithm3D", 1) != 1:
-            raise ValueError("near_wall requires the CAD delaunay algorithm")
+        if options["Mesh.Algorithm3D"] not in (1, 11):
+            raise ValueError("near_wall requires the CAD delaunay or pdel3d algorithm")
         near = config["near_wall"]
         keys(near, ("size", "thickness"), ("transition", "surfaces"))
         options["Mesh.MeshSizeMin"] = min(options["Mesh.MeshSizeMin"], number(near["size"], "near_wall.size"))

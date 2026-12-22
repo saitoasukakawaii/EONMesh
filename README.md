@@ -6,6 +6,12 @@
 
 ![EONMesh 0.2.0 在浏览器中对双破口夹层做纵向剖切](docs/workbench.png)
 
+## Gmsh 5 并行四面体
+
+安装 `python -m pip install ".[reverse]"`，运行 `python -m eonmesh build examples/parallel-cad-fsi.json -o out/parallel`。在工作台里可选择「并行 Delaunay · Gmsh 5」并设置线程数。已有配方沿用原来的三维算法。使用 `native_delaunay` 的配方仍由 TetGen 做体填充。
+
+[算法选择、实测速度与质量](docs/gmsh5.md) · [分层流固示例](examples/parallel-cad-fsi.json) · [VMTK 血管网格流程对照](docs/vmtk-meshing.md)
+
 ## 中心线引导的全六面体流体网格
 
 使用 `eonmesh centerline-hex recipe.json -o mesh` 生成全 Hex8 流体域和分层近壁网格，使用 `eonmesh centerline-hex-check mesh` 复核连通性及雅可比。输入为闭合 STL、中心线和端口表，详见[输入格式、分层和质量检查](docs/centerline-hex.md)。
@@ -17,7 +23,7 @@
 ## 直接生成非结构 Tet4
 
 安装 `python -m pip install ".[direct]"`，运行 `python -m eonmesh build examples/direct-fsi.json -o out/direct`。
-工作台在 Gmsh 和 SciPy 可用时默认打开「非结构四面体 · 分层 FSI」。选择 Delaunay 或 Frontal，直接对共用三角面的各个体域进行三维剖分。管道支持独立的流体径向层、固体层、选定端面优化与物理域内部优化。
+工作台在 Gmsh 和 SciPy 可用时默认打开「非结构四面体 · 分层 FSI」。选择 Delaunay、并行 Delaunay 或 Frontal，直接对共用三角面的各个体域进行三维剖分。管道支持独立的流体径向层、固体层、选定端面优化与物理域内部优化。
 
 对于分叉血管等共享拓扑 CAD，可用 [指定层高的纯四面体配方](examples/layered-cad-fsi.json) 从流固界面向流体内分层。安装 `.[reverse]` 后，运行 `eonmesh build examples/layered-cad-fsi.json -o out/cad-layers`。逆向建模时可加 `--boundary-layer 0.16 2 1.25`。参见 [层高定义、单元数与使用条件](docs/direct-fsi.md#cad-指定层高)。
 

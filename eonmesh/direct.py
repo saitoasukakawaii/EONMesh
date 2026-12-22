@@ -8,10 +8,10 @@ import math
 
 import numpy as np
 
-from .cad import _extract, _session, algorithm_id
-from .schema import EXTERIOR, FLUID, SOLID, WALL, keys, number
+from .cad import _extract, _session, algorithm_id, meshing_options
 from .layers import fractions
 from .quality import analyze
+from .schema import EXTERIOR, FLUID, SOLID, WALL, keys, number
 from .tube import _count, _profiles
 
 
@@ -40,9 +40,9 @@ def _geometry(geom):
     keys(
         geom,
         ("type", "algorithm", "stations", "sectors", "axial_size", "size"),
-        ("boundary_layer", "wall_layers", "surface_slip"),
+        ("boundary_layer", "wall_layers", "surface_slip", "threads"),
     )
-    algorithm_id(geom["algorithm"])
+    meshing_options(geom)
     if geom["type"] != "tube":
         raise ValueError("expected tube geometry")
     n = _count(geom["sectors"], "sectors", 3)
@@ -140,7 +140,7 @@ def generate(geom, scale):
     scale = number(scale, "scale")
     dirs = _directions(n)
     options = {
-        "Mesh.Algorithm3D": algorithm_id(geom["algorithm"]),
+        **meshing_options(geom),
         "Mesh.MeshSizeMin": size,
         "Mesh.MeshSizeMax": size,
         "Mesh.MeshSizeExtendFromBoundary": 0,

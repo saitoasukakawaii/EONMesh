@@ -59,5 +59,7 @@ if(EONMESH_GMSH AND BUILD_TESTING)
   add_executable(native_cad tests/cad.cpp)
   target_include_directories(native_cad PRIVATE ${GMSH_INCLUDE_DIR})
   target_link_libraries(native_cad PRIVATE EONMesh::core ${GMSH_LIBRARY})
-  add_test(NAME native_occ COMMAND native_cad "${CMAKE_CURRENT_SOURCE_DIR}/../examples/two-solids.brep")
+  # Avoid a non-ASCII checkout path in the SDK's narrow command-line argument.
+  add_test(NAME native_occ COMMAND native_cad two-solids.brep
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../examples")
 endif()
