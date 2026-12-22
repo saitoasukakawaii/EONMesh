@@ -26,17 +26,18 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, 
     if not np.array_equal(np.sort(expected, axis=2), np.sort(cells[g], axis=2)):
         raise ValueError("Wedge6 does not reconstruct original three-tet decomposition")
     from .layer_columns import audit_columns
-    from .layer_thickness import audit as audit_thickness, enabled
+    from .layer_thickness import audit as audit_thickness
+    from .layer_thickness import enabled
 
     policy = cfg["boundary_layer"]
     thickness_report = None
-    if "feedback_guard" in policy:
+    if "feedback_guard" in policy or "branch_repair" in policy:
         from .layer_feedback_bundle import verify as verify_feedback_bundle
 
         if feedback is None or scale is None:
             raise ValueError("feedback_guard requires source-bound feedback evidence and recipe scale")
         thickness_report = verify_feedback_bundle(points, cells, regions, analysis, tags, w, g,
-                                                   policy, scale, feedback)
+                                                   policy, scale, feedback, move_caps="port_sizing" in cfg)
     elif feedback is not None:
         raise ValueError("unexpected feedback evidence in a legacy layer bundle")
     elif enabled(policy):
@@ -116,13 +117,13 @@ def write(directory, points, cells, regions, analysis, tags, cfg, layout, *, sca
 
 
 def verify(directory, points, cells, regions, analysis, tags, cfg, *, scale=None):
-    from .bundle_io import _read, _consistent
+    from .bundle_io import _consistent, _read
     from .config import load_json
     from .partition import _same_mesh
 
     with np.load(directory / FILES[0], allow_pickle=False) as data:
         expected = {"wedges", "tetra_ids"}
-        if "feedback_guard" in cfg["boundary_layer"]:
+        if {"feedback_guard", "branch_repair"} & cfg["boundary_layer"].keys():
             from .layer_feedback_bundle import FIELDS
 
             expected.update(FIELDS)

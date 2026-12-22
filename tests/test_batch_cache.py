@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,6 +28,26 @@ class CacheTests(unittest.TestCase):
 
     def run_case(self, name):
         return run_batch(self.spec, self.root / name, cache_dir=self.cache)
+
+    @unittest.skipUnless(all(find_spec(p) for p in ("gmsh", "tetgen", "scipy", "igl")),
+                         "install eonmesh[reverse]")
+    def test_cad_cache_reuses_resolved_defaults(self):
+        cfg = load_json(EXAMPLES / "gmsh-tetgen-fsi.json")
+        geom = cfg["geometry"]
+        geom["path"] = str(EXAMPLES / geom["path"])
+        self.recipe.write_text(json.dumps(cfg))
+        first = self.run_case("first")["cases"]["one"]
+        self.assertEqual(first["status"], "passed", first)
+        self.assertFalse(first["cache"]["reused"])
+        resolved = load_json(self.root / "first" / "one" / "recipe.json")["geometry"]
+        self.assertEqual(resolved["algorithm"], "tetgen")
+        geom.update(algorithm="tetgen", threads=resolved["threads"])
+        self.recipe.write_text(json.dumps(cfg))
+        with patch("eonmesh.batch.build", side_effect=AssertionError("unexpected remesh")):
+            second = self.run_case("second")["cases"]["one"]
+        self.assertEqual(second["status"], "passed", second)
+        self.assertTrue(second["cache"]["reused"])
+        self.assertEqual(first["cache"]["key"], second["cache"]["key"])
 
     def test_reuse_without_remeshing_and_no_shared_output(self):
         first = self.run_case("first")

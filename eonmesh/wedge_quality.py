@@ -5,7 +5,7 @@ _TRI = np.array([[0, 2, 1], [3, 4, 5]])
 _QUAD = np.array([[0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5]])
 
 
-def _wedge_metrics(points, wedges):
+def _wedge_status(points, wedges):
     """解析求出整个参考棱柱上的最小雅可比行列式与积分体积。"""
     low, high = points[wedges[:, :3]], points[wedges[:, 3:]]
     lift = high - low
@@ -25,6 +25,11 @@ def _wedge_metrics(points, wedges):
     span = np.ptp(points[wedges], axis=1).max(axis=1)
     limit = 32 * np.finfo(float).eps * span**3
     bad = (minimum <= limit) | (volumes <= 0) | ~np.isfinite(minimum) | ~np.isfinite(volumes)
+    return minimum, volumes, bad
+
+
+def _wedge_metrics(points, wedges):
+    minimum, volumes, bad = _wedge_status(points, wedges)
     if bad.any():
         raise ValueError(f"Wedge6 单元 {bad.argmax()} 的雅可比非正、退化或非有限")
     return minimum, volumes

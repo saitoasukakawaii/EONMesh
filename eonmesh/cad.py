@@ -60,6 +60,8 @@ def meshing_options(geom):
 def meshing_report(geom):
     """Collect parallel meshing evidence only while publishing this bundle."""
     report = None
+    if geom.get("type") == "surface" and geom.get("backend") == "pdel3d":
+        geom = dict(geom, algorithm="pdel3d")
     if geom.get("algorithm") == "pdel3d":
         report = dict(requested="pdel3d", threads=meshing_options(geom)["General.NumThreads"], fills=[])
     token = _RECEIPT.set(report)

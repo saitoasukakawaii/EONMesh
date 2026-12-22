@@ -44,7 +44,7 @@ python -m eonmesh build examples/cad-near-wall-fsi.json -o out/cad-wall
 
 ## CAD 指定层高
 
-对已有的共享拓扑 CAD，可安装 `python -m pip install ".[reverse]"` 并直接运行下列命令。划分已有 BREP 或 STEP 只调用 Gmsh、SciPy 和 libigl，无需 MMGS 或 FreeCAD。
+对已有的共享拓扑 CAD，可安装 `python -m pip install ".[reverse]"` 并直接运行下列命令。默认配方使用 Gmsh 5、TetGen、SciPy 和 libigl，已有 BREP 或 STEP 无需 MMGS 或 FreeCAD。指定算法和兼容性详见[算法选择](gmsh5.md)。
 
 ```bash
 python -m eonmesh build examples/layered-cad-fsi.json -o out/cad-layers

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eonmesh"
-version = "0.2.0+gmsh5"
+version = "0.3.0"
 description = "Conforming tetrahedral meshes and solver boundary tags for CFD and FSI"
 readme = "README.md"
 requires-python = ">=3.10"

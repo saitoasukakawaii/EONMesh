@@ -33,7 +33,7 @@ python -m eonmesh reverse-check out/reconstruction --source wall.stl
 | `--patch-size`、`--outer-patch-size` | 控制二维参数化的粗细，命令行默认 6 mm，外壁默认使用同一值。工作台提供独立的外壁起始值 5.2 mm |
 | `--patch-ball X Y Z R H` | 可重复。以坐标 XYZ 为球心，半径 R 内向 MMGS 提供局部目标长度 H，再平滑过渡。H 需小于两侧分片尺度。仅影响曲面拟合 |
 | `--max-error` | 两侧 STL 顶点至样条和样条采样点至 STL 的最大采样距离都要达标。省略时仍记录误差。该值无法保证连续曲面全部位置的误差上界 |
-| `--size` | CAD 体网格背景目标尺寸。配方启用 Delaunay 直接填充和 Netgen 单元优化 |
+| `--size` | CAD 网格目标尺寸。默认由 Gmsh 5 生成表面、TetGen 分域填充。指定 `--near-wall` 时使用 Gmsh Delaunay 和 Netgen 单元优化 |
 | `--near-wall H W T` | 流体内部在靠近界面的宽度 W 内目标尺寸为 H，经厚度 T 过渡到背景尺寸。使用距离场，不保证固定层数和首层法向高度 |
 | `--boundary-layer H N G` | 在整个共节点界面向流体内生成 N 层 Tet4，首层列高 H 毫米、增长率 G。与 `--near-wall` 互斥，详见 [CAD 指定层高](direct-fsi.md#cad-指定层高) |
 | `--layer-config FILE` | 读取独立的 `boundary_layer` JSON 对象，支持按球形范围或公共面独立设置层高、层数、增长率和面尺寸。与上述两个选项互斥 |

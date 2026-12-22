@@ -12,6 +12,18 @@
 
 [算法选择、实测速度与质量](docs/gmsh5.md) · [分层流固示例](examples/parallel-cad-fsi.json) · [VMTK 血管网格流程对照](docs/vmtk-meshing.md)
 
+## 血管分叉网格
+
+从工作台打开「分叉 FSI · 中心线加密与棱柱层」，或运行[完整 Y 形分叉算例](examples/vmtk-branch-fsi.json)。
+
+```sh
+python -m pip install ".[reverse,centerline]"
+python -m eonmesh build examples/vmtk-branch-fsi.json -o out/branch-layers
+python -m eonmesh topology out/branch-layers --strict
+```
+
+[中心线和局部管径](docs/vmtk-sizing.md)控制壁面尺寸，[端面尺寸](docs/port-sizing.md)按入口、出口标签指定。[分叉层修复](docs/branch-repair.md)会在折叠或发生碰撞的局部减薄，实际厚度写在 `prisms.json`。这些控制项按需启用。可复用同一内表面，切换 [TetGen 与并行 Delaunay](docs/vmtk-meshing.md)。
+
 ## 中心线引导的全六面体流体网格
 
 使用 `eonmesh centerline-hex recipe.json -o mesh` 生成全 Hex8 流体域和分层近壁网格，使用 `eonmesh centerline-hex-check mesh` 复核连通性及雅可比。输入为闭合 STL、中心线和端口表，详见[输入格式、分层和质量检查](docs/centerline-hex.md)。

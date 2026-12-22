@@ -3,8 +3,9 @@ import json
 
 import numpy as np
 
+from .layer_feedback import CoreFeedback, _inner, verify_feedback
+from .layer_feedback import settings as feedback_settings
 from .schema import WALL, keys, number
-from .layer_feedback import CoreFeedback, settings as feedback_settings, verify_feedback
 
 FIELDS = frozenset(("feedback_points", "feedback_faces", "feedback_tags",
                     "feedback_core_ids", "feedback_outer_ids",
@@ -46,7 +47,8 @@ def inputs(points, faces, tags, config, scale, *, outward=None):
     """Reconstruct requested field, directions and optional ray caps from source."""
     from .layer_thickness import wall_targets
     from .surface import _directions
-    from .surface_layers import port_geometry, settings as layer_settings
+    from .surface_layers import port_geometry
+    from .surface_layers import settings as layer_settings
 
     layer_settings(config)
     p, f, t = _source(points, faces, tags)
@@ -124,7 +126,8 @@ def _receipt(raw):
     return json.loads(raw.tobytes().decode("utf-8"), object_pairs_hook=unique, parse_constant=reject)
 
 
-def verify(points, cells, regions, analysis, tags, wedges, groups, config, scale, evidence):
+def verify(points, cells, regions, analysis, tags, wedges, groups, config, scale, evidence,
+           *, move_caps=False):
     """Replay source feedback and bind it to the exact final Tet4/Wedge6 mesh.
 
     Source points are retained in recipe units so the original numerical
@@ -143,19 +146,36 @@ def verify(points, cells, regions, analysis, tags, wedges, groups, config, scale
     scale = number(scale, "feedback coordinate scale")
     c = _mapping(evidence["feedback_core_ids"], len(p), len(points))
     o = _mapping(evidence["feedback_outer_ids"], len(p), len(points))
-    nodes, inward, requested, initial, policy, report, ray_report = inputs(p, f, t, config, scale)
+    record = _receipt(evidence["feedback_receipt"])
+    if not isinstance(record, dict):
+        raise ValueError("invalid feedback receipt")
+    branch = "branch_repair" in config
+    if branch:
+        from .layer_branch import repair
+        from .layer_thickness import wall_targets
+
+        solved = repair(p, f, t, config, scale, replay=record)
+        nodes, requested, report = wall_targets(p*scale, f[t == WALL], config, scale)
+        ray_report = solved.report.get("clearance_guard")
+    else:
+        nodes, inward, requested, initial, policy, report, ray_report = inputs(p, f, t, config, scale)
     nonwall = np.setdiff1d(np.arange(len(p)), nodes)
     if (not np.array_equal(c[nonwall], o[nonwall])
             or np.intersect1d(c, o[nodes]).size
-            or not np.array_equal(points[o], p*scale)):
+            or not np.array_equal(points[o[nodes]], p[nodes]*scale)
+            or (not (branch or move_caps) and not np.array_equal(points[o[nonwall]], p[nonwall]*scale))):
         raise ValueError("feedback original wall or fixed port coordinates differ")
     h = np.asarray(evidence["feedback_thickness"])
     if (h.shape != requested.shape or h.dtype.kind not in "iuf"
             or not np.isfinite(h).all() or np.any(h <= 0)):
         raise ValueError("invalid retained feedback thickness")
     h = h.astype(float, copy=False)
-    inner = p.copy()
-    inner[nodes] += h[:, None]*inward
+    if branch:
+        if not np.array_equal(h, solved.thickness):
+            raise ValueError("branch_repair thickness differs from replay")
+        inner = solved.inner
+    else:
+        inner = _inner(p, nodes, inward, h, move_caps=move_caps, faces=f, tags=t)
     if not np.array_equal(points[c], inner*scale):
         raise ValueError("feedback retained core coordinates differ")
     # Every original source triangle must be a real boundary face of the
@@ -179,18 +199,23 @@ def verify(points, cells, regions, analysis, tags, wedges, groups, config, scale
     targets = column_targets(points, wedges, config["layers"], o[nodes], c[nodes], h*scale)
     column_report = audit_columns(points, wedges, layers=config["layers"],
                                   growth=config.get("growth", 1), thickness=targets)
-    record = _receipt(evidence["feedback_receipt"])
-    result = CoreFeedback(inner, nodes, h, record)
-    replay = verify_feedback(p, f, t, inward, requested, policy, result, initial=initial)
+    if branch:
+        report.update(branch_repair=record, branch_replay=dict(
+            retries=record["retries"], contact_witnesses_checked=True,
+            final_stack_verified=True, effective_thickness_verified=True))
+    else:
+        result = CoreFeedback(inner, nodes, h, record)
+        replay = verify_feedback(p, f, t, inward, requested, policy, result, initial=initial,
+                                 move_caps=move_caps)
+        report.update(feedback_guard=record, feedback_replay=replay)
     reduced = bool(np.any(h < requested*(1-1e-10)))
     report.update(column_thickness=column_report, coordinate_scale_to_m=float(scale),
                   wall_identities_verified=True, prescribed_thickness_verified=not reduced,
                   automatic_thickness_reduction=reduced, effective_thickness_verified=True,
-                  feedback_guard=record, feedback_replay=replay,
                   source_core_boundary_verified=True, source_port_tags_verified=True)
     if ray_report is not None:
         report["clearance_guard"] = ray_report
-    if config["feedback_guard"].get("swept_shell_guard", False):
+    if branch or config["feedback_guard"].get("swept_shell_guard", False):
         from .layer_shell_audit import audit_fill, audit_shells
 
         fluid_boundary = regions[analysis.owners] == 10

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "surface",
+    "path": "branch.obj",
+    "ports": [{"id": 1, "tag": 101}, {"id": 2, "tag": 1}, {"id": 3, "tag": 102}],
+    "surface_size": {
+      "min_size": 0.35, "max_size": 0.7, "angle_deg": 60, "gradation": 0.5,
+      "centerline": {"spacing": 0.1, "samples_per_diameter": 4}
+    },
+    "port_sizing": {"sizes": {"1": 0.35, "101": 0.25, "102": 0.30}},
+    "boundary_layer": {
+      "thickness": 0.12, "layers": 2, "growth": 1.2, "max_neighbor_ratio": 1.5,
+      "branch_repair": {}
+    },
+    "backend": "tetgen",
+    "max_volume": 0.05,
+    "wall": {"thickness": 0.18, "layers": 2, "smoothing_iterations": 5, "normal_source": "reference"}
+  }
+}

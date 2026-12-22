@@ -1,18 +1,21 @@
 """Inward fluid prismatic layers with a constrained tetrahedral core."""
 from collections import defaultdict
+from dataclasses import dataclass
 
 import numpy as np
 
 from .collision import check_intersections
-from .schema import WALL, keys
-from .layer_thickness import enabled, settings as thickness_settings, wall_targets
 from .domains import label_faces
+from .layer_thickness import enabled, wall_targets
+from .layer_thickness import settings as thickness_settings
 from .layers import fractions
 from .quality import analyze
+from .schema import WALL, keys
 
 
 def settings(config):
-    keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations", "max_neighbor_ratio", "clearance_guard", "feedback_guard"))
+    keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations", "max_neighbor_ratio",
+                                         "clearance_guard", "feedback_guard", "branch_repair"))
     thickness, _ = thickness_settings(config)
     f = fractions(config["layers"], config.get("growth", 1))
     smoothing = config.get("smoothing_iterations", 0)
@@ -47,67 +50,106 @@ def port_geometry(points, faces, tags, nodes):
     return planes, edge_tags
 
 
-def generate(points, faces, tags, config, *, scale=1.):
-    from .surface import _directions, _tetgen, normals
+@dataclass(frozen=True)
+class LayerFront:
+    """Inward interface and constraints needed to attach wedges after any locked fill."""
 
-    thickness, f, smoothing = settings(config["boundary_layer"])
+    points: np.ndarray
+    faces: np.ndarray
+    tags: np.ndarray
+    nodes: np.ndarray
+    inner: np.ndarray
+    edge_tags: dict
+    policy: dict
+    scale: float
+    native: bool
+    feedback: object
+
+
+def _offset(points, faces, tags, nodes, planes, config, scale, thickness, smoothing):
+    from .surface import _directions
+
+    policy = config["boundary_layer"]
+    if "branch_repair" in policy:
+        from .layer_branch import repair
+
+        feedback = repair(points, faces, tags, policy, scale)
+        return feedback.inner, feedback
+
     wall = faces[tags == WALL]
-    if not len(wall):
-        raise ValueError("boundary layer needs wall tag 3")
-    nodes = np.unique(wall)
-    if enabled(config["boundary_layer"]):
-        _, distances, _ = wall_targets(points*scale, wall, config["boundary_layer"], scale)
-    else:
-        distances = np.full(len(nodes), thickness)
-    planes, edge_tags = port_geometry(points, faces, tags, nodes)
-    native = config.get("kernel") == "native"
-    if native:
-        from _eonmesh import split_layer, wall_normals
+    if config.get("kernel") == "native":
+        from _eonmesh import wall_normals
 
         rims = np.concatenate([rim for rim, _ in planes])
         constraints = np.vstack([np.tile(normal, (len(rim), 1)) for rim, normal in planes])
         direction = wall_normals(points, wall, nodes, rims, constraints, smoothing)
     else:
         direction = _directions(points, wall, nodes, planes, smoothing)
-    feedback = None
-    policy = config["boundary_layer"]
     if "feedback_guard" in policy:
         from .layer_feedback import repair_core
         from .layer_feedback_bundle import inputs
 
         _, inward, requested, initial, controls, _, _ = inputs(
             points, faces, tags, policy, scale, outward=direction)
-        feedback = repair_core(points, faces, tags, inward, requested, controls, initial=initial)
-        inner = feedback.inner
+        feedback = repair_core(points, faces, tags, inward, requested, controls, initial=initial,
+                               move_caps="port_sizing" in config)
+        return feedback.inner, feedback
+
+    if enabled(policy):
+        _, distances, _ = wall_targets(points * scale, wall, policy, scale)
     else:
-        if "clearance_guard" in config["boundary_layer"]:
-            from .layer_clearance import limit
-    
-            policy = config["boundary_layer"]
-            _, ratio = thickness_settings(policy)
-            distances, _ = limit(points*scale/scale, wall, nodes, -direction, distances,
-                                 policy["clearance_guard"], max_neighbor_ratio=ratio)
-        inner = points.copy()
-        inner[nodes] -= distances[:, None] * direction
+        distances = np.full(len(nodes), thickness)
+    if "clearance_guard" in policy:
+        from .layer_clearance import limit
+
+        _, ratio = thickness_settings(policy)
+        distances, _ = limit(points * scale / scale, wall, nodes, -direction, distances,
+                             policy["clearance_guard"], max_neighbor_ratio=ratio)
+    inner = points.copy()
+    inner[nodes] -= distances[:, None] * direction
+    if "port_sizing" in config:
+        from .port_sizing import move_interiors
+
+        inner = move_interiors(points, inner, faces, tags)
+    return inner, None
+
+
+def prepare_layers(points, faces, tags, config, *, scale=1.):
+    """Construct and validate the front without a tetrahedralization dependency."""
+    from .surface import normals
+
+    policy = config["boundary_layer"]
+    thickness, _, smoothing = settings(policy)
+    nodes = np.unique(faces[tags == WALL])
+    if not len(nodes):
+        raise ValueError("boundary layer needs wall tag 3")
+    planes, edge_tags = port_geometry(points, faces, tags, nodes)
+    inner, feedback = _offset(points, faces, tags, nodes, planes, config, scale, thickness, smoothing)
     check_intersections(inner, faces, context="inward layer core")
     if np.any(np.einsum("ij,ij->i", normals(inner, faces), normals(points, faces)) <= 0):
         raise ValueError("inward layer core reversed a surface triangle")
+    return LayerFront(points, faces, tags, nodes, inner, edge_tags, policy, scale,
+                      config.get("kernel") == "native", feedback)
 
-    xyz, tets, backend_faces, markers = _tetgen(inner, faces, tags, config, preserve_boundary=True)
-    a = analyze(xyz, tets, np.full(len(tets), 10))
-    lookup = {tuple(p): i for i, p in enumerate(xyz)}
-    try:
-        mapping = np.array([lookup[tuple(p)] for p in inner])
-    except KeyError as exc:
-        raise ValueError("TetGen changed a constrained core vertex") from exc
-    if len(np.unique(mapping)) != len(inner):
-        raise ValueError("TetGen merged core vertices")
-    expected = {tuple(sorted(row)): int(tag) for row, tag in zip(mapping[faces], tags)}
-    labels = label_faces(a, expected)
-    backend = {tuple(sorted(row)): int(tag) for row, tag in zip(backend_faces, markers) if tag > 0}
-    if backend != expected:
-        raise ValueError("TetGen changed constrained core boundary labels or facets")
 
+def generate(points, faces, tags, config, *, scale=1.):
+    """Compatibility entry point for callers with an already prepared surface."""
+    from .surface import fill_core
+
+    front = prepare_layers(points, faces, tags, config, scale=scale)
+    return assemble(front, fill_core(front.inner, faces, tags, config))
+
+
+def assemble(front, fill):
+    """Attach and audit the prepared layers using only the returned core mesh."""
+    from .surface import validate_core
+
+    points, faces, tags, nodes = front.points, front.faces, front.tags, front.nodes
+    policy, scale, native, feedback = front.policy, front.scale, front.native, front.feedback
+    edge_tags = front.edge_tags
+    thickness, f, _ = settings(policy)
+    xyz, tets, _, _ = fill
+    a, labels, mapping = validate_core(front.inner, faces, tags, fill)
     wall = a.faces[labels == WALL]
     nodes_core = np.unique(wall)
     if not np.array_equal(nodes_core, np.sort(mapping[nodes])):
@@ -139,6 +181,8 @@ def generate(points, faces, tags, config, *, scale=1.):
         upper = np.full(len(xyz), -1, dtype=int)
         upper[nodes_core] = len(xyz) + step * len(nodes_core) + np.arange(len(nodes_core))
         if native:
+            from _eonmesh import split_layer
+
             prism, cells = split_layer(wall, lower, upper)
         else:
             aa, bb, cc = lower[base].T
@@ -169,7 +213,7 @@ def generate(points, faces, tags, config, *, scale=1.):
     wedge_cells = np.vstack(wedges)
     layout = {"wedges": wedge_cells, "tetra_ids": np.vstack(split_ids)}
     if feedback is not None:
-        from .layer_feedback_bundle import pack, column_targets
+        from .layer_feedback_bundle import column_targets, pack
 
         outer_ids = mapping.copy()
         outer_ids[nodes] = lower[mapping[nodes]]

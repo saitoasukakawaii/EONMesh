@@ -1,13 +1,14 @@
-"""Tagged surface meshing with TetGen or Netgen and conforming wall extrusion."""
+"""Remesh a labelled lumen, construct optional layers and fill the core independently."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 
 import numpy as np
 
 from .collision import check_intersections
+from .layers import fractions, thickness_spec, thickness_values
 from .schema import EXTERIOR, FLUID, SOLID, WALL, is_outlet, keys, number
 from .surface_prep import prepare
-from .layers import fractions, thickness_spec, thickness_values
 
 
 def normals(points, triangles):
@@ -196,22 +197,99 @@ def _validate_fill(expected, expected_volume, xyz, cells, exterior, markers):
         raise ValueError("tetrahedra do not fill the input lumen volume")
 
 
-def generate(config, scale, path):
+@dataclass(frozen=True)
+class PreparedSurface:
+    """Closed triangles in input units. Retain the source for reference wall normals."""
+
+    points: np.ndarray
+    faces: np.ndarray
+    tags: np.ndarray
+    original: tuple
+    report: dict
+
+
+def prepare_surface(config, path):
+    """Prepare a reusable, labelled surface without invoking any volume mesher."""
+    original = prepare(
+        path, config.get("ports", []), config.get("face_data"), config.get("face_map"),
+        kernel=config.get("kernel", "python"),
+    )
+    points, faces, tags = original
+    check_intersections(points, faces, context="input lumen")
+    report = {"input_triangles": len(faces)}
+    if "surface_size" in config:
+        from .surface_size import refine
+
+        points, faces, tags, h = refine(points, faces, tags, config["surface_size"])
+        check_intersections(points, faces, context="refined input lumen")
+        report.update(refined_triangles=len(faces), target_size_range=[float(h.min()), float(h.max())])
+    if "port_sizing" in config:
+        from .port_sizing import refine
+
+        points, faces, tags, ports = refine(points, faces, tags, config["port_sizing"])
+        check_intersections(points, faces, context="resized ports")
+        report.update(ports)
+    report.update(surface_triangles=len(faces), wall_triangles=int(np.count_nonzero(tags == WALL)))
+    return PreparedSurface(points, faces, tags, original, report)
+
+
+def fill_core(points, faces, tags, config, *, locked=True):
+    """Tetrahedralize a closed front independently from surface and layer construction."""
     backend = config.get("backend", "tetgen")
-    common = ("kernel", "ports", "face_data", "face_map", "wall", "backend", "boundary_layer", "surface_size")
+    if backend == "tetgen":
+        return _tetgen(points, faces, tags, config, preserve_boundary=locked)
+    if backend == "pdel3d":
+        from .surface_pdel import mesh_plc
+    elif backend == "netgen" and not locked:
+        from .ng import mesh_plc
+    else:
+        raise ValueError("a constrained surface requires tetgen or pdel3d")
+    return mesh_plc(points, faces, tags, config)
+
+
+def validate_core(points, faces, tags, fill):
+    """Match both the mesher's boundary and the actual Tet4 skin to the locked front."""
+    from .domains import label_faces
+    from .quality import analyze
+
+    xyz, tets, backend_faces, markers = fill
+    a = analyze(xyz, tets, np.full(len(tets), FLUID))
+    lookup = {tuple(p): i for i, p in enumerate(xyz)}
+    try:
+        mapping = np.array([lookup[tuple(p)] for p in points])
+    except KeyError as exc:
+        raise ValueError("mesher changed a constrained core vertex") from exc
+    if len(np.unique(mapping)) != len(points):
+        raise ValueError("mesher merged core vertices")
+    expected = _boundary(mapping[faces], tags)
+    labels = label_faces(a, expected)
+    if len(backend_faces) != len(faces) or _boundary(backend_faces, markers) != expected:
+        raise ValueError("mesher changed constrained core boundary labels or facets")
+    return a, labels, mapping
+
+
+def generate(config, scale, path, *, report=None):
+    backend = config.get("backend", "tetgen")
+    common = ("kernel", "ports", "face_data", "face_map", "wall", "backend", "boundary_layer",
+              "surface_size", "port_sizing")
     if backend == "tetgen":
         keys(config, ("type", "path", "max_volume"), (*common, "min_ratio"))
+    elif backend == "pdel3d":
+        keys(config, ("type", "path", "size"), (*common, "threads"))
+        number(config["size"], "size")
     elif backend == "netgen":
         keys(config, ("type", "path", "size"), common)
         number(config["size"], "size")
+        if "port_sizing" in config or "centerline" in config.get("surface_size", {}):
+            raise ValueError("locked surface sizing requires tetgen or pdel3d")
     else:
-        raise ValueError("surface backend must be tetgen or netgen")
+        raise ValueError("surface backend must be tetgen, pdel3d or netgen")
 
     if "boundary_layer" in config:
         from .surface_layers import settings
 
-        if backend != "tetgen":
-            raise ValueError("fluid boundary layers currently require constrained TetGen")
+        if backend == "netgen":
+            raise ValueError("fluid boundary layers require constrained TetGen or pdel3d")
         settings(config["boundary_layer"])
     wall = config.get("wall")
     if "wall" in config:
@@ -230,37 +308,34 @@ def generate(config, scale, path):
         if type(smoothing) is not int or not 0 <= smoothing <= 100:
             raise ValueError("wall.smoothing_iterations must be an integer in [0, 100]")
 
-    points, faces, tags = prepare(
-        path, config.get("ports", []), config.get("face_data"), config.get("face_map"),
-        kernel=config.get("kernel", "python"),
-    )
-    check_intersections(points, faces, context="input lumen")
-    original = (points,faces,tags)
-    if "surface_size" in config:
-        from .surface_size import refine
-
-        points,faces,tags,_ = refine(points,faces,tags,config["surface_size"])
-        check_intersections(points,faces,context="refined input lumen")
+    prepared = prepare_surface(config, path)
+    points, faces, tags = prepared.points, prepared.faces, prepared.tags
     expected = _areas(points, faces, tags)
     # Compute the independent oriented volume before passing arrays to a backend.
     a, b, c = (points - points[0])[faces.T]
     expected_volume = np.einsum("ij,ij->", a, np.cross(b, c)) / 6
-    if backend == "netgen":
-        from .ng import mesh_plc
-    else:
-        mesh_plc = _tetgen
-    layout = None
+    front = layout = None
     if "boundary_layer" in config:
-        from .surface_layers import generate as generate_layers
+        from .surface_layers import assemble, prepare_layers
 
-        xyz, cells, exterior, markers, layout = generate_layers(points, faces, tags, config, scale=scale)
+        front = prepare_layers(points, faces, tags, config, scale=scale)
+    locked = (front is not None or "port_sizing" in config or backend == "pdel3d"
+              or "centerline" in config.get("surface_size", {}))
+    core = fill_core(front.inner if front else points, faces, tags, config, locked=locked)
+    if front is not None:
+        xyz, cells, exterior, markers, layout = assemble(front, core)
     else:
-        xyz, cells, exterior, markers = mesh_plc(points, faces, tags, config)
+        xyz, cells, exterior, markers = core
+        if locked:
+            validate_core(points, faces, tags, core)
+    if report is not None:
+        report.update(prepared.report, backend=backend, locked=locked, core_tetrahedra=len(core[1]),
+                      fluid_wedges=len(layout["wedges"]) if layout is not None else 0)
     _validate_fill(expected, expected_volume, xyz, cells, exterior, markers)
     if wall is not None:
         xyz, cells, regions, boundary = _extrude(
             xyz, cells, exterior, markers, thickness, layers, smoothing, growth, weighting,
-            original if normal_source == "reference" else None
+            prepared.original if normal_source == "reference" else None
         )
     else:
         regions = np.full(len(cells), FLUID)

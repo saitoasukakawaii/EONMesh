@@ -227,7 +227,7 @@ def reverse(
             from .bundle import build, check
             from .topology import audit_bundle
 
-            progress("Generating conforming Delaunay Tet4 mesh")
+            progress(f"Generating conforming Tet4 mesh with {cfg['geometry']['algorithm']}")
             quality = build(out / "recipe.json", out / "mesh")
             audit = audit_bundle(out / "mesh")
             if not audit["strict_pass"] or check(out / "mesh") != quality:

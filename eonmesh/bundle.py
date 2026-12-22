@@ -83,7 +83,8 @@ def _report(a, domains, pairs, anatomy, regions, lines):
     }
 
 
-def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None, samples=None):
+def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None, samples=None,
+              surface_report=None):
     if direct.enabled(geometry):
         return direct.generate(geometry, scale)
     if geometry["type"] == "tube":
@@ -105,7 +106,7 @@ def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None, 
     if geometry["type"] == "surface":
         from . import surface
 
-        return surface.generate(geometry, scale, source)
+        return surface.generate(geometry, scale, source, report=surface_report)
     options = {} if samples is None else {"samples": samples}
     return cad.generate(geometry, scale, source, slip_evidence=slip_evidence,
                         plan_report=plan_report, **options)
@@ -132,9 +133,11 @@ def _stage(directory, cfg, source, scale, threshold):
         settings = layer_opt.settings(cfg)
         if settings["interface"]["max_slide"]:
             samples = interface_cad.Samples(settings)
+    surface_report = {"units": cfg["units"]} if geom["type"] == "surface" else None
     with cad.meshing_report(geom) as gmsh_report:
         points, cells, regions, boundary, *fields = _generate(
-            geom, scale, source, slip_evidence=slip_evidence, plan_report=planning, samples=samples
+            geom, scale, source, slip_evidence=slip_evidence, plan_report=planning, samples=samples,
+            surface_report=surface_report
         )
     backend = _layer_backend(geom)
     layer = fields.pop() if backend else None
@@ -247,9 +250,13 @@ def _stage(directory, cfg, source, scale, threshold):
     _write_json(directory / "recipe.json", cfg)
     versions = ["numpy", "meshio"]
     if geom["type"] == "surface":
-        versions += ["libigl", "netgen-mesher" if geom.get("backend") == "netgen" else "tetgen"]
-        if isinstance(geom.get("wall", {}).get("thickness"), dict):
+        mesher = {"netgen": "netgen-mesher", "pdel3d": "gmsh", "tetgen": "tetgen"}
+        versions += ["libigl", mesher[geom.get("backend", "tetgen")]]
+        if (isinstance(geom.get("wall", {}).get("thickness"), dict) or "port_sizing" in geom
+                or "branch_repair" in geom.get("boundary_layer", {})):
             versions.append("scipy")
+        if "spacing" in geom.get("surface_size", {}).get("centerline", {}):
+            versions += ["scipy", "scikit-image", "vtk"]
     if geom["type"] == "cad":
         versions.append("gmsh")
         if geom["algorithm"] == "tetgen":
@@ -276,6 +283,7 @@ def _stage(directory, cfg, source, scale, threshold):
             "source_sha256": digest,
             "dependencies": {k: metadata.version(k) for k in versions},
             **({"gmsh_meshing": gmsh_report} if gmsh_report is not None else {}),
+            **({"surface_stages": surface_report} if surface_report is not None else {}),
             "sha256": {path.name: _hash(path) for path in directory.iterdir()},
         },
     )

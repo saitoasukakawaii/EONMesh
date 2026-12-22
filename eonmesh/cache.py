@@ -14,6 +14,7 @@ from importlib import metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from . import cad
 from .bundle import _hash, _write_json, check
 from .config import load_json
 
@@ -43,6 +44,8 @@ def runtime_identity():
 
 
 def case_identity(config, digest, runtime):
+    # Match the resolved CAD algorithm and thread count published in recipe.json.
+    config = dict(config, geometry=cad.defaults(config["geometry"]))
     binaries = {}
     if "adapt" in config:
         from .adapt import executable

@@ -79,6 +79,31 @@ with st.sidebar:
             except (ValueError, TypeError, KeyError):
                 st.error("请先检查几何配方的 JSON 格式。")
                 st.stop()
+    if sample in ("branch-fsi", "vmtk-branch-fsi", "surface-fsi"):
+        fill = st.selectbox("内部体填充", ["使用配方设置", "TetGen", "并行 Delaunay · Gmsh 5"],
+                            key="fill-" + sample)
+        if fill != "使用配方设置":
+            try:
+                override = json.loads(raw)
+                g = override["geometry"]
+                if fill == "TetGen":
+                    g.pop("threads", None)
+                    g.pop("size", None)
+                    g.update(backend="tetgen", max_volume=st.number_input(
+                        "核心目标体积上限（配方单位³）", value=float(g.get("max_volume", 0.05)),
+                        min_value=1e-12, format="%.6g", key="volume-" + sample))
+                else:
+                    g.pop("max_volume", None)
+                    g.pop("min_ratio", None)
+                    g.update(backend="pdel3d", size=st.number_input(
+                        "核心目标边长（配方单位）", value=float(g.get("size", 0.24 if sample == "vmtk-branch-fsi" else 0.5)),
+                        min_value=1e-12, format="%.6g", key="size-" + sample),
+                        threads=st.number_input("Gmsh 线程数", min_value=1, max_value=1024,
+                                                value=4, key="threads-" + sample))
+                raw = json.dumps(override, ensure_ascii=False, indent=2)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                st.error("请先检查几何配方的 JSON 格式。")
+                st.stop()
     if sample in ("spr-fsi", "column-fsi"):
         backend = st.selectbox("网格优化后端", ["使用配方设置", "C++20", "Python"],
                                key="optimizer-" + sample)
@@ -213,6 +238,12 @@ with report_tab:
             st.download_button("下载角度质量报告", json.dumps(detail, indent=2, allow_nan=False),
                                file_name="angular-quality.json", mime="application/json")
         st.caption("角度裕量为 min(最小二面角, 180° − 最大二面角)，只反映网格几何质量。")
+    if data.get("surface_stages"):
+        st.write("表面和核心网格 · 尺寸采用配方单位")
+        st.json(data["surface_stages"], expanded=2)
+    if data.get("prisms"):
+        st.write("棱柱层质量与修复记录")
+        st.json(data["prisms"], expanded=2)
     if data["adapt"]:
         st.write("MMG3D 适配前后")
         st.json(data["adapt"], expanded=2)

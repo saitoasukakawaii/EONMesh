@@ -6,7 +6,7 @@ from math import prod
 import meshio
 import numpy as np
 
-from .config import WALL, is_outlet, keys, number
+from .schema import WALL, is_outlet, keys, number
 
 
 @dataclass

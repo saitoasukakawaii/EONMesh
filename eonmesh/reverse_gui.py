@@ -167,7 +167,7 @@ def workbench():
                 raise ValueError("每个球形区域应填写五个数。")
             args.extend(["--patch-ball", *map(str, values)])
     layer = None
-    if st.checkbox("同时生成并校验 Delaunay 四面体网格", value=True):
+    if st.checkbox("同时生成并校验四面体网格", value=True):
         args.extend(
             [
                 "--mesh",

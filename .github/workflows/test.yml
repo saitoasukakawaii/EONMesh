@@ -54,7 +54,7 @@ jobs:
           for name in PRESETS.values():
               assert (EXAMPLES / (name + ".json")).is_file(), name
           PY
-          for case in netgen-fsi dissection hybrid branch-fsi mmg-fsi adaptive direct-fsi direct-cad-fsi cad-near-wall-fsi gmsh-tetgen-fsi parallel-cad-fsi; do
+          for case in netgen-fsi dissection hybrid branch-fsi vmtk-branch-fsi mmg-fsi adaptive direct-fsi direct-cad-fsi cad-near-wall-fsi gmsh-tetgen-fsi parallel-cad-fsi; do
             eonmesh build "$GITHUB_WORKSPACE/examples/$case.json" -o "$case"
             eonmesh check "$case"
           done

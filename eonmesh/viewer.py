@@ -29,6 +29,7 @@ PRESETS = {
     "Delaunay · 流固界面局部分层": "local-cad-fsi",
     "主动脉夹层 · 双破口": "dissection",
     "血管分叉 · Y 型": "branch-fsi",
+    "分叉 FSI · 中心线加密与棱柱层": "vmtk-branch-fsi",
     "棱柱近壁层 · 混合网格": "hybrid",
     "狭窄管 · 中心线与 MMG": "adaptive",
     "MMG · 固定界面": "mmg-fsi",
@@ -99,10 +100,12 @@ def run(raw, uploaded=None):
             for f in out.rglob("*"):
                 if f.is_file():
                     z.write(f, f.relative_to(out))
+        manifest = load_json(out / "manifest.json") if (out / "manifest.json").exists() else {}
         return {
             "summary": load_json(out / "quality.json"),
-            "gmsh_meshing": load_json(out / "manifest.json").get("gmsh_meshing")
-            if geom.get("algorithm") == "pdel3d" else None,
+            "gmsh_meshing": manifest.get("gmsh_meshing"),
+            "surface_stages": manifest.get("surface_stages"),
+            "prisms": load_json(out / "prisms.json") if (out / "prisms.json").exists() else None,
             "mesh": meshio.read(out / "volume.vtu"),
             "boundary": meshio.read(out / "boundaries.vtu"),
             "line": meshio.read(out / "centerline.vtu")

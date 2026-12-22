@@ -78,6 +78,12 @@ class ViewerTests(unittest.TestCase):
                 app.sidebar.button[1].click().run()
                 self.assertFalse(list(app.exception) + list(app.error))
                 self.assertTrue(any("设置 2 线程" in x.value for x in app.caption))
+                if all(find_spec(k) for k in ("vtkmodules", "skimage", "igl", "tetgen")):
+                    app.sidebar.selectbox[0].select("分叉 FSI · 中心线加密与棱柱层").run()
+                    app.sidebar.selectbox[1].select("并行 Delaunay · Gmsh 5").run()
+                    app.sidebar.button[1].click().run()
+                    self.assertFalse(list(app.exception) + list(app.error))
+                    self.assertTrue(any("棱柱层质量" in x.value for x in app.markdown))
             app.sidebar.selectbox[0].select("变径管 · FSI").run()
             app.sidebar.button[1].click().run()
             self.assertFalse(list(app.exception) + list(app.error))

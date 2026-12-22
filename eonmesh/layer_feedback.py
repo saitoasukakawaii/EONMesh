@@ -8,8 +8,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from .collision import TriangleContactError, check_intersections
-from .schema import WALL, keys, number
 from .layer_clearance import _propagate
+from .schema import WALL, keys, number
 
 
 @dataclass(frozen=True)
@@ -86,11 +86,15 @@ def _check_field(current, requested, edges, policy):
     return worst
 
 
-def _inner(p, nodes, d, h):
+def _inner(p, nodes, d, h, *, move_caps=False, faces=None, tags=None):
     x = p.copy()
     x[nodes] += h[:, None]*d
     if not np.isfinite(x).all():
         raise ValueError("nonfinite feedback core coordinates")
+    if move_caps:
+        from .port_sizing import move_interiors
+
+        x = move_interiors(p, x, faces, tags)
     return x
 
 
@@ -142,12 +146,13 @@ def _report(policy, h, initial, requested, steps, edges):
                 volume_mesh_checked=False, wedge_jacobian_checked=False)
 
 
-def repair_core(points, faces, tags, inward, requested, config, *, initial=None):
+def repair_core(points, faces, tags, inward, requested, config, *, initial=None, move_caps=False):
     """Repair only the inward core surface using structured contact feedback.
 
     All lengths use source coordinate units. Inward directions and requested
     (and optional already ray-capped initial) lengths follow sorted unique
-    wall vertex IDs. Non-wall vertices stay fixed. The caller supplies
+    wall vertex IDs. Non-wall vertices stay fixed unless the new cap
+    triangulation follows the projected rim displacements. The caller supplies
     appropriate cap-compatible directions; this does not qualify ports.
 
     Only a directly detected reversed triangle or TriangleContactError
@@ -161,7 +166,7 @@ def repair_core(points, faces, tags, inward, requested, config, *, initial=None)
     check_intersections(p, f, context="feedback source")
     steps = []
     while True:
-        inner = _inner(p, nodes, d, h)
+        inner = _inner(p, nodes, d, h, move_caps=move_caps, faces=f, tags=tags)
         reversed_face = _reversed(inner, f, scale, normal)
         if reversed_face is not None:
             kind, face_ids = "orientation", [reversed_face]
@@ -179,7 +184,7 @@ def repair_core(points, faces, tags, inward, requested, config, *, initial=None)
         steps.append(step)
 
 
-def verify_feedback(points, faces, tags, inward, requested, config, result, *, initial=None):
+def verify_feedback(points, faces, tags, inward, requested, config, result, *, initial=None, move_caps=False):
     """Replay only recorded local reductions; recheck contact witnesses and final core.
 
     Does not repeat the global collision search at each rejected attempt.
@@ -203,7 +208,7 @@ def verify_feedback(points, faces, tags, inward, requested, config, result, *, i
         kind, face_ids = recorded.get("kind"), recorded.get("triangles")
         # Validate identities before indexing the candidate triangle array.
         out, step = _advance(h, requested, f, nodes, inverse, edges, kind, face_ids, policy)
-        x = _inner(p, nodes, d, h)
+        x = _inner(p, nodes, d, h, move_caps=move_caps, faces=f, tags=tags)
         reversed_face = _reversed(x, f, scale, normal)
         if kind == "orientation":
             if [reversed_face] != face_ids:
@@ -222,7 +227,7 @@ def verify_feedback(points, faces, tags, inward, requested, config, result, *, i
             raise ValueError("recorded core feedback reduction differs")
         h = out
         steps.append(step)
-    inner = _inner(p, nodes, d, h)
+    inner = _inner(p, nodes, d, h, move_caps=move_caps, faces=f, tags=tags)
     if _reversed(inner, f, scale, normal) is not None:
         raise ValueError("replayed core reverses a triangle")
     check_intersections(inner, f, context="feedback core")
