@@ -1,0 +1,6 @@
+{
+  "layers": 2, "growth": 1.2, "first_m": 0.00005454545454545455,
+  "min_length_fraction": 0.95, "max_length_fraction": 1.05,
+  "min_normal_fraction": 0.75, "max_angle_deg": 40,
+  "min_full_coverage": 0.99
+}

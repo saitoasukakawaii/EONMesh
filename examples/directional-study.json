@@ -1,0 +1,98 @@
+{
+  "tolerances": {
+    "pressure_drop_Pa": {
+      "absolute": 0.01,
+      "relative": 0.02
+    },
+    "branch_1_m3_s": {
+      "absolute": 1e-08,
+      "relative": 0.02
+    },
+    "TAWSS_Pa": {
+      "absolute": 0.001,
+      "relative": 0.02
+    },
+    "OSI": {
+      "absolute": 0.005,
+      "relative": 0.02
+    },
+    "wall_displacement_m": {
+      "absolute": 1e-07,
+      "relative": 0.02
+    }
+  },
+  "families": {
+    "normal": [
+      {
+        "case": {
+          "geometry": "synthetic-demo",
+          "boundary_conditions": "fixed-waveform",
+          "time_step_s": 0.001,
+          "solver_tolerance": 1e-06
+        },
+        "spacing_mm": {
+          "tangential": 0.8,
+          "normal": 0.2,
+          "core": 1
+        },
+        "cells": 5000,
+        "solve_seconds": 10,
+        "qoi": {
+          "pressure_drop_Pa": 32,
+          "branch_1_m3_s": 1.2e-05,
+          "TAWSS_Pa": 1.44,
+          "OSI": 0.16,
+          "wall_displacement_m": 0.00041
+        },
+        "cycle_min_quality": 0.4
+      },
+      {
+        "case": {
+          "geometry": "synthetic-demo",
+          "boundary_conditions": "fixed-waveform",
+          "time_step_s": 0.001,
+          "solver_tolerance": 1e-06
+        },
+        "spacing_mm": {
+          "tangential": 0.8,
+          "normal": 0.1,
+          "core": 1
+        },
+        "cells": 10000,
+        "solve_seconds": 15,
+        "qoi": {
+          "pressure_drop_Pa": 30.4,
+          "branch_1_m3_s": 1.1e-05,
+          "TAWSS_Pa": 1.51,
+          "OSI": 0.145,
+          "wall_displacement_m": 0.000402
+        },
+        "cycle_min_quality": 0.38
+      },
+      {
+        "case": {
+          "geometry": "synthetic-demo",
+          "boundary_conditions": "fixed-waveform",
+          "time_step_s": 0.001,
+          "solver_tolerance": 1e-06
+        },
+        "spacing_mm": {
+          "tangential": 0.8,
+          "normal": 0.05,
+          "core": 1
+        },
+        "cells": 15000,
+        "solve_seconds": 20,
+        "qoi": {
+          "pressure_drop_Pa": 30,
+          "branch_1_m3_s": 1.1e-05,
+          "TAWSS_Pa": 1.53,
+          "OSI": 0.14,
+          "wall_displacement_m": 0.0004
+        },
+        "cycle_min_quality": 0.36000000000000004
+      }
+    ]
+  },
+  "min_quality": 0.3
+}

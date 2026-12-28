@@ -1,0 +1,9 @@
+{
+  "method":"octree",
+  "octree":{
+    "origin_m":[-0.0004,-0.0014,-0.0014],"size_m":0.0028,"min_depth":1,"max_depth":4,
+    "boundary_depth":3,"tags":[3],
+    "zones":[{"center_m":[0.001,0.001,0.0],"radius_m":0.00025,"depth":4}]
+  },
+  "simplify_traces":true, "max_fragments":40000
+}

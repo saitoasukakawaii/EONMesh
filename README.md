@@ -6,6 +6,40 @@
 
 ![EONMesh 0.2.0 在浏览器中对双破口夹层做纵向剖切](docs/workbench.png)
 
+## 网格生成、分区优化与动网格
+
+从工作台选择「FSI · 狭缝加密与近壁层验收」，或在 EONMesh 目录运行以下示例。
+
+```sh
+python -m pip install ".[surface]"
+python -m eonmesh build examples/resolution-fsi.json -o out/resolution
+python -m eonmesh check out/resolution
+```
+
+该示例按对壁距离加密，改善共面三角形，生成棱柱层和四面体核心，锁定层柱与共形界面后优化内部节点。用 `prisms.json` 查看法向首层高度、偏斜角、增长率和达标面积，用 `layered_boundaries.vtu` 定位超限面。
+
+[曲面包裹、动态分层、非匹配界面、曲边四面体和 FSI 网格研究](docs/cae-workflows.md)
+
+[局部细分、悬挂节点约束、四边形截面与混合扫掠](docs/subdivision-sweep.md)
+
+[多面体对偶、八叉树、运动边界裁切、笛卡尔核心与贴体四面体](docs/polyhedral.md)
+
+[共形混合单元的基函数、积分、矩阵组装与仿射场求解检验](docs/mixed-elements.md)
+
+[分叉凹棱端点、阶梯减层、前沿布点与核心重划](docs/adaptive-front.md)
+
+[工作台网格处理、各向异性四面体推进与棱柱重组](docs/tet-march.md)
+
+[多标签影像、分区体积约束、共形细化与简化](docs/image-tet.md)
+
+[STEP 与 BREP 自动分区、台阶截面和多材料共形扫掠](docs/cad-sweep.md)
+
+[方法、输入和验证示例](docs/cae-meshing.md) 包括四边曲线扫掠、标签体素 Hex8、固定连接的核心平滑、Tet4 解缠与多目标平滑、Tet10 升阶、给定位移的 ALE 延拓和分方向网格收敛比较。
+
+## 展开 EONSim 管壁结果
+
+安装 `python -m pip install ".[atlas]"` 后运行 `eonmesh wall-atlas fluid.msh --wall elastic_wall_rank*.csv --vtu -o out/wall`。打开 `index.html` 可在三维管壁和二维展开图之间选面，查看 WSS、TAWSS、OSI、RRT 和局部失真。Mac 版 EONStudio 可直接打开生成的 `atlas.vtu`。加入 `--compare fixed_wall_rank*.csv` 后，两组结果仅在共同有效面上计算差值。参见[管壁共形图谱、数值约定与测试](docs/wall-atlas.md)。
+
 ## 默认使用 Gmsh 5 + TetGen
 
 安装 `python -m pip install ".[reverse]"`，运行 `python -m eonmesh build examples/gmsh-tetgen-fsi.json -o out/default`。普通 CAD 默认用 Gmsh 5 划分共用表面、TetGen 分域填充。工作台也可选择「并行 Delaunay · Gmsh 5」并设置线程数。显式指定算法的旧配方沿用原有选择。

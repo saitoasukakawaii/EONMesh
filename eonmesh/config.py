@@ -1,19 +1,19 @@
 """Recipe validation and geometry path resolution. Retain the public validation helpers."""
 from pathlib import Path
 
+from .schema import EXTERIOR as EXTERIOR
+from .schema import FLUID as FLUID
+from .schema import INTERFACE as INTERFACE
 from .schema import (
-    EXTERIOR as EXTERIOR,
-    FLUID as FLUID,
-    INTERFACE as INTERFACE,
     SCALES,
-    SOLID as SOLID,
-    WALL as WALL,
-    is_outlet as is_outlet,
     keys,
     load_json,
     number,
-    vector as vector,
 )
+from .schema import SOLID as SOLID
+from .schema import WALL as WALL
+from .schema import is_outlet as is_outlet
+from .schema import vector as vector
 
 
 def recipe(path):
@@ -77,9 +77,9 @@ def recipe(path):
 
         settings(cfg["repair"])
         if ("adapt" in cfg or "meshopt" in cfg or geometry["type"] == "hybrid"
-                or ("boundary_layer" in geometry and geometry["type"] not in ("tube", "cad"))):
-            raise ValueError("repair requires fixed Tet4 topology, without MMG/PDE/prism stages")
-    if geometry["type"] == "surface" and "boundary_layer" in geometry and ("adapt" in cfg or "meshopt" in cfg):
+                or ("boundary_layer" in geometry and geometry["type"] not in ("tube", "cad", "surface"))):
+            raise ValueError("repair requires fixed Tet4 topology, without MMG/PDE or hybrid stages")
+    if geometry["type"] in ("surface","tet_mesh") and "boundary_layer" in geometry and ("adapt" in cfg or "meshopt" in cfg):
         raise ValueError("fluid prism layers cannot be combined with adaptation or PDE optimization")
     if geometry["type"] == "hybrid" and ("adapt" in cfg or "centerline" in cfg or "meshopt" in cfg):
         raise ValueError("hybrid meshes cannot use tetrahedral adaptation or centerlines")

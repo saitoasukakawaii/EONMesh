@@ -1,0 +1,6 @@
+{
+  "iterations": 0,
+  "min_mean_ratio": 0.08,
+  "simplify": {"passes":5, "min_triangle_quality":0.35, "min_reduction":0.25},
+  "flow": {"fluid":[7], "solid":[8], "inlet":"x-", "outlets":{"x+":2}}
+}

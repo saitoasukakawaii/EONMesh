@@ -15,7 +15,7 @@ class NativeStateTests(unittest.TestCase):
             (p/"manifest").write_text("EONSim_checkpoint_v3 1 3 0.006 0.002\n")
             (p/"state_rank0.h5").touch()
             selected,clock=generation(root)
-            self.assertEqual(selected,p)
+            self.assertEqual(selected,p.resolve())
             self.assertEqual(clock["step"],3)
             (root/"current").write_text("EONSim_checkpoint_v3 ../generation_123\n")
             with self.assertRaisesRegex(ValueError,"current pointer"):

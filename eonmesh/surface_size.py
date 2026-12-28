@@ -10,12 +10,19 @@ from .schema import WALL, keys, number
 
 
 def settings(cfg):
-    keys(cfg, ("min_size", "max_size"), ("angle_deg", "gradation", "max_faces", "centerline"))
+    keys(
+        cfg,
+        ("min_size", "max_size"),
+        ("angle_deg", "gradation", "max_faces", "centerline", "proximity", "flip_passes", "remesh"),
+    )
     lo = number(cfg["min_size"], "surface min_size")
     hi = number(cfg["max_size"], "surface max_size")
     angle = number(cfg.get("angle_deg", 20), "surface angle_deg")
     grad = number(cfg.get("gradation", 0.5), "surface gradation")
     cap = cfg.get("max_faces", 500000)
+    passes = cfg.get("flip_passes", 0)
+    if type(passes) is not int or not 0 <= passes <= 20:
+        raise ValueError("surface flip_passes must be in [0,20]")
     if (
         lo > hi
         or not 0 < angle <= 90
@@ -24,8 +31,20 @@ def settings(cfg):
         or not 4 <= cap <= 5000000
     ):
         raise ValueError("invalid surface sizing controls")
+    if "remesh" in cfg:
+        from .surface_remesh import settings as remesh_settings
+
+        remesh_settings(cfg["remesh"])
     if "centerline" in cfg:
         surface_centerline.settings(cfg["centerline"])
+    if "proximity" in cfg:
+        spec = cfg["proximity"]
+        keys(spec, ("samples_per_gap",), ("min_cosine",))
+        if (
+            number(spec["samples_per_gap"], "samples_per_gap") < 1
+            or number(spec.get("min_cosine", 0.5), "min_cosine") > 1
+        ):
+            raise ValueError("invalid proximity controls")
     return lo, hi, np.deg2rad(angle), grad, cap
 
 
@@ -34,11 +53,49 @@ def targets(points, faces, tags, cfg):
     return _initial(points, np.asarray(faces), np.asarray(tags), cfg, settings(cfg))[0]
 
 
+def _proximity(points, faces, tags, h, spec, lo):
+    """Cast inward rays from wall centroids. Caps and oblique first hits occlude."""
+    import igl
+
+    ids = np.flatnonzero(tags == WALL)
+    if not len(ids):
+        raise ValueError("proximity requires a wall tagged 3")
+    f = np.asarray(faces, dtype=np.int64)
+    x = np.asarray(points, dtype=float)
+    scale = np.ptp(x, axis=0).max()
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("invalid surface scale")
+    x = (x - x[0]) / scale
+    a, b, c = x[f.T]
+    normal = np.cross(b - a, c - a)
+    normal /= np.linalg.norm(normal, axis=1)[:, None]
+    tree = igl.AABB()
+    tree.init(x, f)
+    cosine = spec.get("min_cosine", 0.5)
+    for start in range(0, len(ids), 8192):
+        batch = ids[start : start + 8192]
+        origins = x[f[batch]].mean(axis=1)
+        hits = tree.intersect_ray(x, f, origins, -normal[batch])
+        for i, ray in zip(batch, hits):
+            first = min(((t, j) for j, t, _, _ in ray if j != i and t > 0), default=None)
+            if first is None:
+                continue
+            _, j = first
+            dot = -normal[i] @ normal[j]
+            if tags[j] != WALL or dot < cosine or np.any(f[i, :, None] == f[j]):
+                continue
+            # Recompute the ray-plane intersection in double precision.
+            distance = ((a[j] - (a[i] + b[i] + c[i]) / 3) @ normal[j]) * scale / dot
+            if distance > 0:
+                pair = f[[i, j]]
+                h[pair] = np.minimum(h[pair], max(lo, distance / spec["samples_per_gap"]))
+
+
 def _initial(points, faces, tags, cfg, controls):
     """Combine the curvature proxy theta / dual centroid distance with caliber.
 
-    The proxy is not a reach/medial-axis estimate and cannot detect nearby
-    nonadjacent walls. It is a resolution control on the supplied PLC.
+    The curvature proxy alone cannot detect nearby nonadjacent walls.
+    Optional proximity samples opposing facets on the supplied PLC.
     """
     lo, hi, angle, grad, _ = controls
     points = np.asarray(points, dtype=float)
@@ -72,14 +129,16 @@ def _initial(points, faces, tags, cfg, controls):
         )
         if tags[i] != tags[j]:
             # At a port rim, the angle to the cap is not wall curvature.
-            # Retain the old seam policy for recipes without a centerline.
-            value = lo if field is None else hi
+            # Preserve the legacy seam policy for curvature-only recipes.
+            value = lo if field is None and "proximity" not in cfg else hi
         elif theta > 1e-10:
             value = np.clip(angle * np.linalg.norm(cent[i] - cent[j]) / theta, lo, hi)
         else:
             value = hi
         h[u] = min(h[u], value)
         h[v] = min(h[v], value)
+    if "proximity" in cfg:
+        _proximity(points, faces, tags, h, cfg["proximity"], lo)
     _grade(h, edges, grad)
     return h, field
 
@@ -115,7 +174,84 @@ def _wall_midpoints(xyz, faces, tags, field):
     return dict(zip(map(tuple, edges.tolist()), field.sample((a + b) * 0.5)))
 
 
-def refine(points, faces, tags, cfg):
+def _triangle_scores(points, faces):
+    a, b, c = points[faces.T]
+    length2 = np.sum((b - a) ** 2 + (c - b) ** 2 + (a - c) ** 2, axis=1)
+    ratio = 2 * np.sqrt(3) * np.linalg.norm(np.cross(b - a, c - a), axis=1) / length2
+    return dict(min=float(ratio.min()), median=float(np.median(ratio)))
+
+
+def _flip(points, faces, tags, size, passes, grad, field=None, report=None):
+    """Independent coplanar flips before meshing either side of the PLC."""
+    result = faces.copy()
+    flips = 0
+    for _ in range(passes):
+        adjacent = {}
+        for i, (a, b, c) in enumerate(result.tolist()):
+            for u, v, w in ((a, b, c), (b, c, a), (c, a, b)):
+                adjacent.setdefault((min(u, v), max(u, v)), []).append((i, u, v, w))
+        candidates = []
+        for sides in adjacent.values():
+            if len(sides) != 2:
+                continue
+            (i, u, v, a), (j, y, x, b) = sides
+            if (
+                x != u
+                or y != v
+                or tags[i] != tags[j]
+                or a == b
+                or (min(a, b), max(a, b)) in adjacent
+            ):
+                continue
+            candidates.append((i, j, u, v, a, b))
+        if not candidates:
+            break
+        i, j, u, v, a, b = np.asarray(candidates).T
+        length = np.linalg.norm(points[a] - points[b], axis=1)
+        good = (length <= np.minimum(size[a], size[b]) * (1 + 1e-12)) & (
+            np.abs(size[a] - size[b]) <= grad * length * (1 + 1e-12)
+        )
+        if field is not None:
+            wall = tags[i] == WALL
+            if wall.any():
+                limit = field.sample((points[a[wall]] + points[b[wall]]) * 0.5)
+                good[wall] &= length[wall] <= limit * (1 + 1e-12)
+        p, q, r, s = points[u], points[v], points[a], points[b]
+        normal = np.cross(q - p, r - p)
+        scale = np.linalg.norm(normal, axis=1)
+        normal /= scale[:, None]
+        # Reject non-planar pairs and non-convex replacement triangles.
+        good &= np.abs(np.einsum("ij,ij->i", normal, s - p)) <= 1e-12 * length
+
+        def score(x, y, z):
+            area = np.einsum("ij,ij->i", normal, np.cross(y - x, z - x))
+            return area / np.sum((y - x) ** 2 + (z - y) ** 2 + (x - z) ** 2, axis=1)
+
+        old = np.minimum(score(p, q, r), score(q, p, s))
+        new = np.minimum(score(r, p, s), score(r, s, q))
+        valid = np.flatnonzero(good & (new > old + 1e-12) & (old > 0))
+        if not len(valid):
+            break
+        touched = set()
+        for k in valid[np.argsort((old - new)[valid], kind="stable")]:
+            edge = (min(a[k], b[k]), max(a[k], b[k]))
+            if i[k] in touched or j[k] in touched or edge in adjacent:
+                continue
+            result[i[k]] = (a[k], u[k], b[k])
+            result[j[k]] = (a[k], b[k], v[k])
+            adjacent[edge] = []
+            touched.update((i[k], j[k]))
+            flips += 1
+    if report is not None:
+        report["coplanar_flips"] = dict(
+            accepted=flips,
+            before=_triangle_scores(points, faces),
+            after=_triangle_scores(points, result),
+        )
+    return result
+
+
+def refine(points, faces, tags, cfg, *, report=None):
     """Split marked edges consistently on both incident triangles, no projection."""
     controls = settings(cfg)
     _, _, _, grad, cap = controls
@@ -123,6 +259,7 @@ def refine(points, faces, tags, cfg):
     tags = np.asarray(tags)
     if len(faces) > cap:
         raise ValueError("surface sizing face budget exceeded")
+    source = (np.asarray(points, float), faces, tags)
     h, field = _initial(points, faces, tags, cfg, controls)
     xyz = list(np.asarray(points, float))
     size = list(h)
@@ -161,10 +298,29 @@ def refine(points, faces, tags, cfg):
             if len(children) > cap:
                 raise ValueError("surface sizing face budget exceeded")
         if not mids:
+            if cfg.get("flip_passes", 0):
+                faces = _flip(
+                    np.asarray(xyz),
+                    faces,
+                    tags,
+                    np.asarray(size),
+                    cfg["flip_passes"],
+                    grad,
+                    field,
+                    report,
+                )
+            if "remesh" in cfg:
+                from .surface_remesh import remesh
+
+                return remesh(np.asarray(xyz), faces, tags, np.asarray(size), cfg, source, field, report)
             return np.asarray(xyz), faces, tags, np.asarray(size)
         faces = np.asarray(children, dtype=np.int64)
         tags = np.asarray(labels)
-        if field is not None:
+        if "proximity" in cfg:
+            refreshed = np.asarray(size)
+            _proximity(xyz, faces, tags, refreshed, cfg["proximity"], controls[0])
+            size = refreshed.tolist()
+        if field is not None or "proximity" in cfg:
             # Reapply gradation after sampling new points at constrictions.
             # Each oriented manifold edge occurs once in each direction.
             edges = [

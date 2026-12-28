@@ -1,0 +1,5 @@
+{
+  "units":"mm", "volumes":{"10":[1]}, "surfaces":{"1":[1],"2":[5]},
+  "size":0.25, "axial_size":0.25, "style":"quads", "min_tet_quality":0.4,
+  "max_chord":0.000001, "max_volume_error":1e-10, "max_face_area_error":1e-10
+}

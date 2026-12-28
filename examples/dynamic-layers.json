@@ -1,0 +1,6 @@
+{
+  "target_first_m": 0.0000275,
+  "min_layers": 2, "max_layers": 6,
+  "split_above": 1.25, "merge_below": 0.75,
+  "min_jacobian": 0.2, "method": "diffusion"
+}

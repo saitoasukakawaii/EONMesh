@@ -1,0 +1,8 @@
+{
+  "iterations": 6,
+  "max_shift_vox": 0.42,
+  "min_jacobian": 0.35,
+  "min_mean_ratio": 0.08,
+  "refine": {"labels":[7], "interface_only":true, "levels":1, "method":"all_edges"},
+  "flow": {"fluid":[7], "solid":[8], "inlet":"x-", "outlets":{"x+":2}}
+}

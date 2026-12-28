@@ -1,0 +1,4 @@
+{
+  "method": "longest", "levels": 2, "max_edge_m": 0.0011,
+  "max_cells": 100000, "min_mean_ratio": 0.05
+}

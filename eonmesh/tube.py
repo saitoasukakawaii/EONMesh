@@ -75,7 +75,7 @@ def generate(config: dict, scale: float) -> tuple[np.ndarray, np.ndarray, np.nda
     keys(
         config,
         ("type", "stations", "sectors", "radial_layers", "axial_size"),
-        ("growth", "wall_layers"),
+        ("growth", "wall_layers", "wall_band"),
     )
     if config["type"] != "tube":
         raise ValueError("Expected a geometry of type 'tube'")
@@ -93,6 +93,13 @@ def generate(config: dict, scale: float) -> tuple[np.ndarray, np.ndarray, np.nda
     elif "wall_layers" in config:
         raise ValueError("wall_layers requires a positive thickness at all stations")
 
+    band = config.get("wall_band")
+    if "wall_band" in config:
+        keys(band, ("fraction", "layers"), ("growth",))
+        depth = number(band["fraction"], "wall_band.fraction")
+        count = _count(band["layers"], "wall_band.layers")
+        if depth >= 1 or count >= radial:
+            raise ValueError("wall_band must leave a nonempty core")
     width = 1 + sectors * (radial + wall)
     with np.errstate(over="ignore", under="ignore"):
         ratios = np.diff(profiles[:, 0]) / size
@@ -109,8 +116,14 @@ def generate(config: dict, scale: float) -> tuple[np.ndarray, np.ndarray, np.nda
             for start, end, n in zip(profiles[:-1], profiles[1:], counts)
         ]
         x, radius, thickness = (np.vstack([*sections, profiles[-1]]) * scale).T
-        fractions = np.cumsum(growth ** -np.arange(radial, dtype=float))
+        core = radial if band is None else radial - count
+        fractions = np.cumsum(growth ** -np.arange(core, dtype=float))
         fractions /= fractions[-1]
+        if band is not None:
+            from .layers import fractions as spacing
+
+            steps_inward = spacing(count, band.get("growth", 1))
+            fractions = np.r_[fractions * (1 - depth), 1 - depth * steps_inward[-2::-1]]
         distances = radius[:, None] * fractions
         if wall:
             outer = radius[:, None] + thickness[:, None] * (np.arange(1, wall + 1) / wall)

@@ -64,6 +64,56 @@ class TestCenterlineHex(unittest.TestCase):
         self.assertGreater(a[:, 4].min(), 0)
         self.assertAlmostEqual(a[:, 1].sum(), 1.1**3 / 6)
 
+    def test_bernstein_restriction_and_hidden_fold(self):
+        from eonmesh.sweep_hex import generate
+
+        def single(top):
+            def section(x):
+                return dict(bottom=x[[0,1]].tolist(), top=x[[3,2]].tolist(),
+                            left=x[[0,3]].tolist(), right=x[[1,2]].tolist())
+
+            base = np.array([[-1.,-1.,0], [1.,-1.,0], [1.,1.,0], [-1.,1.,0]])
+            end = base.copy()
+            end[:, :2] = base[:, :2] @ top
+            end[:, 2] = 1.
+            args = generate(dict(sections_mm=[section(base),section(end)], divisions=[1]))
+            return self.hx.native_check(*args, unlayered=True)[0]
+
+        # 120-degree twist gives det=4*(1-3z+3z^2), middle coefficient -2
+        # but minimum 1. The reference split resolves this exactly.
+        s = np.sqrt(3)/2
+        valid = single([[-.5,s],[-s,-.5]])
+        self.assertAlmostEqual(valid[4], 1.)
+        # det=4*(1-4z)*(1-3z) is negative between 1/4 and 1/3,
+        # despite positive corners and all 27 positive stencil values.
+        folded = single(np.diag([-3., -2.]))
+        self.assertGreater(folded[0], 0)
+        self.assertGreater(folded[3], 0)
+        self.assertLessEqual(folded[4], 0)
+
+    def test_locked_core_smoothing(self):
+        hx = self.hx
+        x = np.array([[0.,0,0], [1.,0,0], [.5,np.sqrt(3)/2,0],
+                      [.5,np.sqrt(3)/6,np.sqrt(2/3)]])
+        tet = np.arange(4, dtype=np.int32)[None]
+        from eonmesh.quality import _OUTWARD
+
+        v, c, levels, f, m = hx.subdivide(
+            x, tet, (x-x.mean(0))*1.2+x.mean(0), _OUTWARD,
+            np.full(4, 3, np.int32), [.1, .12])
+        pinned = np.union1d(f, c[levels > 0])
+        interior = np.setdiff1d(np.arange(len(v)), pinned)
+        self.assertEqual(len(interior), 1)
+        v[interior, 0] += .07
+        original = v.copy()
+        before = hx.native_check(v, c, levels, f, m)
+        y = hx.native_check(v, c, levels, f, m, core_smoothing={"target": .9})
+        after = hx.native_check(y, c, levels, f, m)
+        np.testing.assert_array_equal(original, v)
+        np.testing.assert_array_equal(y[pinned], original[pinned])
+        self.assertGreater(after[levels == 0, 0].min(), before[levels == 0, 0].min())
+        self.assertGreater(after[:, 4].min(), 0)
+
     def test_plane_area(self):
         p, c, _, faces, _ = self.args
         area = self.hx.section_area(
@@ -149,3 +199,26 @@ class TestCenterlineHex(unittest.TestCase):
             self.assertEqual(result["geometry"]["surface_euler"], 2)
             self.assertEqual(result["layer_hex8"], 3 * result["wall_quad_count"])
             self.assertEqual(result["hex8"], self.hx.verify(root / "mesh")["hex8"])
+            config["core_smoothing"] = {}
+            (root / "input.json").write_text(json.dumps(config), encoding="utf8")
+            smoothed = self.hx.build(root / "input.json", root / "smooth")
+            self.assertGreater(smoothed["core_moved_nodes"], 0)
+            self.assertGreaterEqual(smoothed["corner_scaled_jacobian"]["min"],
+                                    result["corner_scaled_jacobian"]["min"]-1e-12)
+            self.assertEqual(smoothed["wall_spacing"], result["wall_spacing"])
+            self.assertEqual(self.hx.verify(root / "smooth")["core_moved_nodes"],
+                             smoothed["core_moved_nodes"])
+            config.update(layers=5, min_offset_fraction=.8,
+                          wall_spacing=dict(min_first_fraction=.75, max_angle_deg=40,
+                                            max_growth_error=.01, min_coverage=.95))
+            (root / "input.json").write_text(json.dumps(config), encoding="utf8")
+            guarded = self.hx.build(root / "input.json", root / "guarded")
+            wall = guarded["wall_spacing"]
+            self.assertGreaterEqual(wall["face_coverage"], .95)
+            self.assertLess(wall["max_relative_growth_error"], 1.e-9)
+            self.assertEqual(self.hx.verify(root / "guarded")["wall_spacing"], wall)
+            quality = root / "guarded" / "quality.json"
+            guarded["wall_spacing"]["face_coverage"] = .5
+            quality.write_text(json.dumps(guarded), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "spacing evidence"):
+                self.hx.verify(root / "guarded")

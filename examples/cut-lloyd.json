@@ -1,0 +1,5 @@
+{
+  "method": "voronoi", "site_count": 12,
+  "lloyd": {"iterations": 80, "require_convergence": true, "relative_tolerance": 0.0005, "region_weights": {"10":1,"20":2}},
+  "combine": true, "simplify_traces": true, "max_fragments": 25000
+}

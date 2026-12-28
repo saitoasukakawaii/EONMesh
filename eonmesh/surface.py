@@ -210,17 +210,23 @@ class PreparedSurface:
 
 def prepare_surface(config, path):
     """Prepare a reusable, labelled surface without invoking any volume mesher."""
-    original = prepare(
-        path, config.get("ports", []), config.get("face_data"), config.get("face_map"),
-        kernel=config.get("kernel", "python"),
-    )
+    report = {}
+    if "wrapper" in config:
+        from .surface_wrap import wrap
+
+        original, report["wrapper"] = wrap(path, config)
+    else:
+        original = prepare(
+            path, config.get("ports", []), config.get("face_data"), config.get("face_map"),
+            kernel=config.get("kernel", "python"),
+        )
     points, faces, tags = original
     check_intersections(points, faces, context="input lumen")
-    report = {"input_triangles": len(faces)}
+    report["input_triangles"] = len(faces)
     if "surface_size" in config:
         from .surface_size import refine
 
-        points, faces, tags, h = refine(points, faces, tags, config["surface_size"])
+        points, faces, tags, h = refine(points, faces, tags, config["surface_size"], report=report)
         check_intersections(points, faces, context="refined input lumen")
         report.update(refined_triangles=len(faces), target_size_range=[float(h.min()), float(h.max())])
     if "port_sizing" in config:
@@ -229,13 +235,33 @@ def prepare_surface(config, path):
         points, faces, tags, ports = refine(points, faces, tags, config["port_sizing"])
         check_intersections(points, faces, context="resized ports")
         report.update(ports)
+    if "wrapper" in config:
+        from .surface_wrap import _probes
+        from .surface_wrap import settings as wrapper_settings
+
+        report["wrapper"]["final_channels"] = _probes(
+            points, faces, wrapper_settings(config["wrapper"]))
     report.update(surface_triangles=len(faces), wall_triangles=int(np.count_nonzero(tags == WALL)))
     return PreparedSurface(points, faces, tags, original, report)
 
 
-def fill_core(points, faces, tags, config, *, locked=True):
+def fill_core(points, faces, tags, config, *, locked=True, report=None):
     """Tetrahedralize a closed front independently from surface and layer construction."""
     backend = config.get("backend", "tetgen")
+    if "front_points" in config:
+        if backend != "tetgen" or not locked:
+            raise ValueError("front_points requires a locked TetGen front")
+        from .surface_front import generate as generate_seeds
+
+        seeds, _, evidence = generate_seeds(points, faces, tags, config["front_points"])
+        fill = _tetgen(np.vstack((points, seeds)), faces, tags, config, preserve_boundary=True)
+        validate_core(points, faces, tags, fill)
+        used = set(map(tuple, fill[0][np.unique(fill[1])].tolist()))
+        if any(tuple(v) not in used for v in seeds.tolist()):
+            raise ValueError("TetGen changed or discarded an advancing point")
+        if report is not None:
+            report["front_points"] = evidence
+        return fill
     if backend == "tetgen":
         return _tetgen(points, faces, tags, config, preserve_boundary=locked)
     if backend == "pdel3d":
@@ -270,17 +296,20 @@ def validate_core(points, faces, tags, fill):
 
 def generate(config, scale, path, *, report=None):
     backend = config.get("backend", "tetgen")
-    common = ("kernel", "ports", "face_data", "face_map", "wall", "backend", "boundary_layer",
+    if not isinstance(config.get("surface_size", {}), dict):
+        raise ValueError("surface_size must be a JSON object")
+    constrained_size = "wrapper" in config or bool({"centerline", "proximity", "flip_passes", "remesh"} & config.get("surface_size", {}).keys())
+    common = ("kernel", "wrapper", "core_improve", "ports", "face_data", "face_map", "wall", "backend", "boundary_layer",
               "surface_size", "port_sizing")
     if backend == "tetgen":
-        keys(config, ("type", "path", "max_volume"), (*common, "min_ratio"))
+        keys(config, ("type", "path", "max_volume"), (*common, "min_ratio", "front_points"))
     elif backend == "pdel3d":
         keys(config, ("type", "path", "size"), (*common, "threads"))
         number(config["size"], "size")
     elif backend == "netgen":
         keys(config, ("type", "path", "size"), common)
         number(config["size"], "size")
-        if "port_sizing" in config or "centerline" in config.get("surface_size", {}):
+        if "port_sizing" in config or constrained_size:
             raise ValueError("locked surface sizing requires tetgen or pdel3d")
     else:
         raise ValueError("surface backend must be tetgen, pdel3d or netgen")
@@ -308,26 +337,54 @@ def generate(config, scale, path, *, report=None):
         if type(smoothing) is not int or not 0 <= smoothing <= 100:
             raise ValueError("wall.smoothing_iterations must be an integer in [0, 100]")
 
+    if "core_improve" in config:
+        from .tet_improve_kernel import settings as improve_settings
+
+        improve_settings(config["core_improve"])
     prepared = prepare_surface(config, path)
     points, faces, tags = prepared.points, prepared.faces, prepared.tags
     expected = _areas(points, faces, tags)
     # Compute the independent oriented volume before passing arrays to a backend.
     a, b, c = (points - points[0])[faces.T]
     expected_volume = np.einsum("ij,ij->", a, np.cross(b, c)) / 6
-    front = layout = None
-    if "boundary_layer" in config:
-        from .surface_layers import assemble, prepare_layers
+    def optimize_core(fill):
+        if "core_improve" not in config:
+            return fill
+        from .domains import label_faces
+        from .quality import analyze
+        from .tet_improve_kernel import improve
 
-        front = prepare_layers(points, faces, tags, config, scale=scale)
-    locked = (front is not None or "port_sizing" in config or backend == "pdel3d"
-              or "centerline" in config.get("surface_size", {}))
-    core = fill_core(front.inner if front else points, faces, tags, config, locked=locked)
-    if front is not None:
-        xyz, cells, exterior, markers, layout = assemble(front, core)
+        p, t, skin, mark = fill
+        reg = np.full(len(t), FLUID)
+        tags = label_faces(analyze(p, t, reg), _boundary(skin, mark))
+        (p, t, _, result, tags), evidence = improve(p, t, reg, tags, config["core_improve"])
+        if report is not None:
+            report["core_improve"] = evidence
+        return p, t, result.faces, tags
+
+    front = layout = None
+    if "adaptive_front" in config.get("boundary_layer", {}):
+        from . import adaptive_front
+
+        locked = True
+        front = adaptive_front.advance(points, faces, tags, config["boundary_layer"], scale)
+        _, plc = front.plc()
+        core = optimize_core(fill_core(*plc, config,report=report))
+        xyz, cells, exterior, markers, layout = adaptive_front.assemble((points, faces, tags), front, core)
     else:
-        xyz, cells, exterior, markers = core
-        if locked:
-            validate_core(points, faces, tags, core)
+        if "boundary_layer" in config:
+            from .surface_layers import assemble, prepare_layers
+
+            front = prepare_layers(points, faces, tags, config, scale=scale)
+        locked = (front is not None or "port_sizing" in config or "front_points" in config or backend == "pdel3d"
+                  or constrained_size)
+        core = optimize_core(fill_core(front.inner if front else points, faces, tags, config, locked=locked,report=report))
+        if front is not None:
+            xyz, cells, exterior, markers, layout = assemble(front, core)
+        else:
+            xyz, cells, exterior, markers = core
+            if locked:
+                validate_core(points, faces, tags, core)
     if report is not None:
         report.update(prepared.report, backend=backend, locked=locked, core_tetrahedra=len(core[1]),
                       fluid_wedges=len(layout["wedges"]) if layout is not None else 0)

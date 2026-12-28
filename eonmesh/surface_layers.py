@@ -15,7 +15,16 @@ from .schema import WALL, keys
 
 def settings(config):
     keys(config, ("thickness", "layers"), ("growth", "smoothing_iterations", "max_neighbor_ratio",
-                                         "clearance_guard", "feedback_guard", "branch_repair"))
+                                         "clearance_guard", "feedback_guard", "branch_repair",
+                                         "wall_spacing","adaptive_front"))
+    if "adaptive_front" in config:
+        from .adaptive_front import settings as adaptive_settings
+
+        adaptive_settings(config)
+    if "wall_spacing" in config:
+        from .wall_spacing import settings as spacing_settings
+
+        spacing_settings(config["wall_spacing"])
     thickness, _ = thickness_settings(config)
     f = fractions(config["layers"], config.get("growth", 1))
     smoothing = config.get("smoothing_iterations", 0)
@@ -77,7 +86,13 @@ def _offset(points, faces, tags, nodes, planes, config, scale, thickness, smooth
         return feedback.inner, feedback
 
     wall = faces[tags == WALL]
-    if config.get("kernel") == "native":
+    if "insertion" in config:
+        from .layer_branch import _directions as balanced
+
+        inward, _, _ = balanced(points, wall, nodes, planes, smoothing, 1e-4,
+                                config["insertion"]["balance_above_deg"])
+        direction = -inward
+    elif config.get("kernel") == "native":
         from _eonmesh import wall_normals
 
         rims = np.concatenate([rim for rim, _ in planes])
@@ -119,6 +134,8 @@ def prepare_layers(points, faces, tags, config, *, scale=1.):
     from .surface import normals
 
     policy = config["boundary_layer"]
+    if "adaptive_front" in policy:
+        raise ValueError("use adaptive_front.advance for variable-count layers")
     thickness, _, smoothing = settings(policy)
     nodes = np.unique(faces[tags == WALL])
     if not len(nodes):
@@ -136,6 +153,12 @@ def generate(points, faces, tags, config, *, scale=1.):
     """Compatibility entry point for callers with an already prepared surface."""
     from .surface import fill_core
 
+    if "adaptive_front" in config["boundary_layer"]:
+        from . import adaptive_front
+
+        front = adaptive_front.advance(points, faces, tags, config["boundary_layer"], scale)
+        _, plc = front.plc()
+        return adaptive_front.assemble((points, faces, tags), front, fill_core(*plc, config))
     front = prepare_layers(points, faces, tags, config, scale=scale)
     return assemble(front, fill_core(front.inner, faces, tags, config))
 

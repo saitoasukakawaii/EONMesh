@@ -1,0 +1,7 @@
+{
+  "version": 1, "units": "mm",
+  "geometry":{
+    "type":"cad", "path":"stepped.brep", "size":0.25,
+    "volumes":{"10":[1]}, "surfaces":{"1":[1],"2":[5]}
+  }
+}

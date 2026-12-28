@@ -1,10 +1,11 @@
 """Strict explicit Tet4 exchange format for derived meshes (SI/recipe units)."""
 import numpy as np
-from .config import keys
+
+from .schema import keys
 
 
-def generate(config,scale,source):
-    keys(config,("type","path"),("fluid_components",))
+def generate(config,scale,source, *, report=None):
+    keys(config,("type","path"),("fluid_components","untangle","boundary_layer","insertion"))
     if config["type"]!="tet_mesh" or source is None:
         raise ValueError("tet_mesh requires source NPZ")
     with np.load(source,allow_pickle=False) as data:
@@ -27,4 +28,21 @@ def generate(config,scale,source):
         raise ValueError("duplicate or degenerate exterior face")
     if not all(x in (1,2,3,11,12,14) or 100<=x<=2147483647 for x in tags.tolist()):
         raise ValueError("invalid exterior tag")
-    return p.astype(float)*scale,t.astype(np.int64),r.astype(np.int64),dict(zip(map(tuple,k.tolist()),tags.tolist()))
+    if "boundary_layer" in config:
+        from .layer_insertion import insert
+
+        if "untangle" in config:
+            raise ValueError("untangle the original core before insertion")
+        return insert(p.astype(float), t.astype(np.int64), r.astype(np.int64),
+                      dict(zip(map(tuple,k.tolist()),tags.tolist())), config["boundary_layer"],
+                      config.get("insertion",{}), scale)
+    if "insertion" in config:
+        raise ValueError("insertion requires boundary_layer")
+    p, t, r = p.astype(float)*scale, t.astype(np.int64), r.astype(np.int64)
+    if "untangle" in config:
+        from .untangle import untangle
+
+        p, receipt = untangle(p, t, r, config["untangle"])
+        if report is not None:
+            report.update(receipt)
+    return p, t, r, dict(zip(map(tuple,k.tolist()),tags.tolist()))

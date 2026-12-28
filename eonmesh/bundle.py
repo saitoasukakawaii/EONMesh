@@ -84,7 +84,7 @@ def _report(a, domains, pairs, anatomy, regions, lines):
 
 
 def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None, samples=None,
-              surface_report=None):
+              surface_report=None, untangle_report=None):
     if direct.enabled(geometry):
         return direct.generate(geometry, scale)
     if geometry["type"] == "tube":
@@ -98,7 +98,7 @@ def _generate(geometry, scale, source, *, slip_evidence=None, plan_report=None, 
     if geometry["type"] == "tet_mesh":
         from . import tet_mesh
 
-        return tet_mesh.generate(geometry,scale,source)
+        return tet_mesh.generate(geometry, scale, source, report=untangle_report)
     if geometry["type"] == "labelled_tet":
         from . import labelled_tet
 
@@ -134,14 +134,24 @@ def _stage(directory, cfg, source, scale, threshold):
         if settings["interface"]["max_slide"]:
             samples = interface_cad.Samples(settings)
     surface_report = {"units": cfg["units"]} if geom["type"] == "surface" else None
+    untangle_report = {} if geom["type"] == "tet_mesh" and "untangle" in geom else None
     with cad.meshing_report(geom) as gmsh_report:
         points, cells, regions, boundary, *fields = _generate(
             geom, scale, source, slip_evidence=slip_evidence, plan_report=planning, samples=samples,
-            surface_report=surface_report
+            surface_report=surface_report, untangle_report=untangle_report
         )
     backend = _layer_backend(geom)
     layer = fields.pop() if backend else None
     local = fields.pop() if backend is cad_layers and cad_patches.local(geom) else None
+    inserted = geom["type"] == "tet_mesh" and "boundary_layer" in geom
+    if inserted:
+        from shutil import copyfile
+
+        from .layer_insertion import BEFORE as CORE_BEFORE
+        from .layer_insertion import REPORT as INSERTION_REPORT
+
+        copyfile(source, directory / CORE_BEFORE)
+        _write_json(directory / INSERTION_REPORT, fields.pop())
     layout = fields[0] if fields and isinstance(fields[0], dict) else None
     anatomy = fields[0] if fields and layout is None else None
     if source and _hash(source) != digest:
@@ -211,7 +221,8 @@ def _stage(directory, cfg, source, scale, threshold):
     if "repair" in cfg:
         from .repair import write
 
-        points, a = write(directory, points, cells, regions, anatomy, tags, a, cfg["repair"], layer=layer)
+        points, a = write(directory, points, cells, regions, anatomy, tags, a, cfg["repair"],
+                          layer=layer, protected=None if layout is None else layout.get("adaptive_nodes", layout["wedges"]))
         if a.mean_ratio.min() < threshold:
             raise ValueError("repair result below min_mean_ratio")
         domains = split(points, cells, regions, a, tags)
@@ -249,12 +260,18 @@ def _stage(directory, cfg, source, scale, threshold):
     _write_json(directory / "eonsim.json", solver_fragment(domains))
     _write_json(directory / "recipe.json", cfg)
     versions = ["numpy", "meshio"]
+    if inserted:
+        versions.extend(["libigl","scipy"])
+    if geom["type"] == "tet_mesh" and "untangle" in geom:
+        versions.append("scipy")
     if geom["type"] == "surface":
         mesher = {"netgen": "netgen-mesher", "pdel3d": "gmsh", "tetgen": "tetgen"}
         versions += ["libigl", mesher[geom.get("backend", "tetgen")]]
         if (isinstance(geom.get("wall", {}).get("thickness"), dict) or "port_sizing" in geom
-                or "branch_repair" in geom.get("boundary_layer", {})):
+                or {"adaptive_front", "branch_repair"} & geom.get("boundary_layer", {}).keys()):
             versions.append("scipy")
+        if "wrapper" in geom:
+            versions.extend(["scipy", "scikit-image"])
         if "spacing" in geom.get("surface_size", {}).get("centerline", {}):
             versions += ["scipy", "scikit-image", "vtk"]
     if geom["type"] == "cad":
@@ -284,6 +301,7 @@ def _stage(directory, cfg, source, scale, threshold):
             "dependencies": {k: metadata.version(k) for k in versions},
             **({"gmsh_meshing": gmsh_report} if gmsh_report is not None else {}),
             **({"surface_stages": surface_report} if surface_report is not None else {}),
+            **({"untangle": untangle_report} if untangle_report is not None else {}),
             "sha256": {path.name: _hash(path) for path in directory.iterdir()},
         },
     )
@@ -363,6 +381,11 @@ def check(directory):
         from .prisms import FILES
 
         required.update(FILES)
+        if cfg["geometry"]["type"] == "tet_mesh":
+            from .layer_insertion import BEFORE as CORE_BEFORE
+            from .layer_insertion import REPORT as INSERTION_REPORT
+
+            required.update((CORE_BEFORE, INSERTION_REPORT))
     if "centerline" in cfg:
         required.add("centerline.vtu")
     if "adapt" in cfg:
@@ -518,7 +541,12 @@ def check(directory):
     if "repair" in cfg:
         from .repair import verify
 
-        after_slip = verify(directory, points, cells, regions, anatomy, tags, cfg["repair"], layer=layer)
+        protected = None
+        if cfg["geometry"]["type"] == "surface" and "boundary_layer" in cfg["geometry"]:
+            with np.load(directory / "fluid_prisms.npz", allow_pickle=False) as layout:
+                protected = layout.get("adaptive_nodes", layout["wedges"])
+        after_slip = verify(directory, points, cells, regions, anatomy, tags, cfg["repair"],
+                            layer=layer, protected=protected)
     if "surface_slip" in cfg["geometry"]:
         from .cad_slip import verify
 
@@ -529,6 +557,11 @@ def check(directory):
         from .prisms import verify
 
         verify(directory, points, cells, regions, a, tags, cfg["geometry"], scale=SCALES[cfg["units"]])
+        if cfg["geometry"]["type"] == "tet_mesh":
+            from .layer_insertion import verify as verify_insertion
+
+            verify_insertion(directory, cfg["geometry"], SCALES[cfg["units"]], manifest.get("source_sha256"),
+                             points, cells, regions, tags)
     if lines is not None:
         lines.validate(domains[0].tags, cfg["centerline"], SCALES[cfg["units"]])
     if (cfg["geometry"]["type"] in ("labelled_tet","tet_mesh") or layer is not None
