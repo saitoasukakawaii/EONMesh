@@ -16,8 +16,9 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, 
             or len(np.unique(g)) != g.size or np.any(regions[g] != 10)
             or np.any(np.diff(np.sort(w, axis=1), axis=1) == 0)):
         raise ValueError("invalid fluid prism identities")
+    adaptive = "adaptive_front" in cfg["boundary_layer"]
     expected_count = int(np.count_nonzero(tags == 3)) * cfg["boundary_layer"]["layers"]
-    if len(w) != expected_count:
+    if not adaptive and len(w) != expected_count:
         raise ValueError("fluid prism count disagrees with wall and layer count")
     order = np.argsort(w[:, :3], axis=1)
     a, b, c = np.take_along_axis(w[:, :3], order, axis=1).T
@@ -31,7 +32,13 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, 
 
     policy = cfg["boundary_layer"]
     thickness_report = None
-    if "feedback_guard" in policy or "branch_repair" in policy:
+    py = np.empty((0, 5), dtype=int)
+    if adaptive:
+        from .adaptive_front import replay
+
+        layer = replay(points, cells, regions, analysis, tags, w, g, policy, scale, feedback)
+        py = layer.pyramids
+    elif "feedback_guard" in policy or "branch_repair" in policy:
         from .layer_feedback_bundle import verify as verify_feedback_bundle
 
         if feedback is None or scale is None:
@@ -50,11 +57,16 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, 
     jac, volumes = _wedge_metrics(points, w)
     keep = np.ones(len(cells), dtype=bool)
     keep[g] = False
+    if len(py):
+        keep[g.size:g.size+2*len(py)] = False
+    sides = np.array([[0,1,4], [1,2,4], [2,3,4], [3,0,4]])
     tets, tr = cells[keep], regions[keep]
     tri, owner, interface = _separate(
-        np.vstack((tets[:, _OUTWARD].reshape(-1, 3), w[:, _TRI].reshape(-1, 3))),
-        np.r_[np.repeat(tr, 4), np.full(2 * len(w), 10)])
-    quad, qr, unexpected = _separate(w[:, _QUAD].reshape(-1, 4), np.full(3 * len(w), 10))
+        np.vstack((tets[:, _OUTWARD].reshape(-1, 3), w[:, _TRI].reshape(-1, 3), py[:, sides].reshape(-1, 3))),
+        np.r_[np.repeat(tr, 4), np.full(2 * len(w) + 4 * len(py), 10)])
+    quad, qr, unexpected = _separate(
+        np.vstack((w[:, _QUAD].reshape(-1, 4), py[:, [0,3,2,1]])),
+        np.full(3 * len(w) + len(py), 10))
     if len(unexpected):
         raise ValueError("unexpected quadrilateral material interface")
     original = {tuple(sorted(row)): (int(tag), int(regions[o]), int(n >= 0))
@@ -78,6 +90,8 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, 
         # Side quads are ordered as lower edge then reversed upper edge.
         x, y, z, v = q
         first, second = ((x, y, z), (x, z, v)) if x < y else ((x, y, v), (y, z, v))
+        if adaptive and tuple(sorted(first)) not in original:
+            first, second = ((x, y, v), (y, z, v)) if x < y else ((x, y, z), (x, z, v))
         tag = consume(first, region, 0)
         if consume(second, region, 0) != tag:
             raise ValueError("mixed quad combines distinct physical tags")
@@ -98,8 +112,50 @@ def reconstruct(points, cells, regions, analysis, tags, cfg, wedges, groups, *, 
               "min_wedge_jacobian_m3": float(jac.min()), "wedge_volume_m3": volume_sum,
               "split_tet_volume_m3": split_volume,
               "relative_wedge_vs_split_volume": volume_sum / split_volume - 1}
+    if adaptive:
+        report["adaptive_front"] = layer.report
+        if len(py):
+            from .pyramid_quality import pyramid5_metrics
+
+            metrics = pyramid5_metrics(points, py)
+            volume.cells.append(meshio.CellBlock("pyramid", py))
+            volume.cell_data["RegionID"].append(np.full(len(py),10))
+            volume.cell_data["Volume_m3"].append(metrics["volume"])
+            length = np.max(np.abs(points[py]-points[py[:, :1]]), axis=(1,2))
+            reduced = metrics["min_reduced_scaled_jacobian"] * length**3
+            volume.cell_data["MinJacobian_m3"].append(reduced)
+            report["min_pyramid_reduced_jacobian_m3"] = float(reduced.min())
+            report["pyramid_volume_m3"] = float(metrics["volume"].sum())
+        mixed_volume = sum(v.sum() for v in volume.cell_data["Volume_m3"])
+        if not np.isclose(mixed_volume, analysis.volumes.sum(), rtol=1.e-8, atol=0):
+            raise ValueError("adaptive mixed volume differs from Tet4 companion")
     if thickness_report is not None:
         report["prescribed_layer_thickness"] = thickness_report
+    if "wall_spacing" in policy:
+        from .layer_thickness import wall_targets
+        from .layers import fractions
+        from .wall_spacing import audit
+
+        mask = np.asarray(triangle_tags) == 3
+        wall = triangles[mask]
+        if adaptive:
+            from .wall_spacing import audit_front
+
+            report["wall_spacing"], fields = audit_front(
+                points * 1000, wall, layer, scale, policy.get("growth", 1), policy["wall_spacing"]
+            )
+        else:
+            nodes, thickness, _ = wall_targets(points, wall, policy, scale)
+            growth = policy.get("growth", 1)
+            first = np.zeros(len(points))
+            first[nodes] = thickness * scale * 1000 * fractions(policy["layers"], growth)[1]
+            report["wall_spacing"], fields = audit(
+                points * 1000, wall, w, policy["layers"], first, growth, policy["wall_spacing"]
+            )
+        for name, values in fields.items():
+            data = np.full(len(triangles), -1, dtype=values.dtype)
+            data[mask] = values
+            boundary.cell_data[name] = [data, np.full(len(quad), -1, dtype=values.dtype)]
     return volume, boundary, report
 
 
@@ -125,6 +181,10 @@ def verify(directory, points, cells, regions, analysis, tags, cfg, *, scale=None
         expected = {"wedges", "tetra_ids"}
         if {"feedback_guard", "branch_repair"} & cfg["boundary_layer"].keys():
             from .layer_feedback_bundle import FIELDS
+
+            expected.update(FIELDS)
+        if "adaptive_front" in cfg["boundary_layer"]:
+            from .adaptive_front import FIELDS
 
             expected.update(FIELDS)
         if set(data.files) != expected:

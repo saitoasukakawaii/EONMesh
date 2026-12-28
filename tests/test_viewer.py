@@ -55,6 +55,24 @@ class ViewerTests(unittest.TestCase):
         self.assertAlmostEqual(area[plane].sum(), 80 * 23, delta=0.003)
         self.assertAlmostEqual(area[plane & (labels == 5)].sum(), 8 + 6, delta=0.003)
 
+    @unittest.skipUnless(all(find_spec(p) for p in ("streamlit","plotly","igl","tetgen")),
+                         "requires GUI and surface extras")
+    def test_cae_templates(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_file(
+            str(Path(__file__).resolve().parents[1] / "eonmesh/gui.py"), default_timeout=90
+        ).run()
+        for name in ("smooth-fsi", "resolution-fsi"):
+            title = next(label for label, key in PRESETS.items() if key == name)
+            app.sidebar.selectbox[0].select(title).run()
+            app.sidebar.button[1].click().run()
+            self.assertFalse(list(app.exception) + list(app.error))
+            metrics = {metric.label: metric.value for metric in app.metric}
+            self.assertGreater(int(metrics["移动节点"].replace(",", "")), 0)
+        self.assertIn("达标壁面占比", metrics)
+        self.assertIn("最小法向首层高度", metrics)
+
     @unittest.skipUnless(find_spec("streamlit") and find_spec("plotly"), "install eonmesh[gui]")
     def test_application(self):
         from streamlit.testing.v1 import AppTest

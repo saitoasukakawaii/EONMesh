@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "tube",
+    "stations": [
+      {"x": 0, "radius": 3, "thickness": 0.6},
+      {"x": 3, "radius": 2, "thickness": 0.6},
+      {"x": 6, "radius": 3, "thickness": 0.6}
+    ],
+    "axial_size": 1, "sectors": 12, "radial_layers": 3, "wall_layers": 2
+  },
+  "repair": {
+    "regions": [10], "target": 0.75, "passes": 2, "max_moves": 100,
+    "methods": ["wcn", "equipotential", "volume", "laplacian"],
+    "blend_weights": [5, 1, 1, 1],
+    "objective": "wcn",
+    "wcn": {"metric": [[0.6, 0, 0], [0, 1, 0], [0, 0, 1]], "power": 4,
+            "min_dihedral_deg": 30, "max_dihedral_deg": 125},
+    "max_edge_fraction": 0.2, "freeze_edge_ratio": 8
+  }
+}

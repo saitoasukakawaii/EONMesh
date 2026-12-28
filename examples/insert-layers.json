@@ -1,0 +1,8 @@
+{
+  "boundary_layer": {
+    "thickness": 0.0001, "layers": 3, "growth": 1.2, "smoothing_iterations": 2,
+    "wall_spacing": {"min_first_fraction": 0.75, "max_angle_deg": 40,
+                     "max_growth_error": 0.01, "min_coverage": 0.95}
+  },
+  "insertion": {"method": "best", "min_jacobian": 0.25, "min_core_quality": 0.05}
+}

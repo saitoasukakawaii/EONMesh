@@ -19,6 +19,10 @@ if not EXAMPLES.is_dir():
 PRESETS = {
     "Gmsh 5 + TetGen · 分层 FSI": "gmsh-tetgen-fsi",
     "变径管 · FSI": "tube-fsi",
+    "短管 · 网格处理示例": "regrid-tube",
+    "FSI · 锁定界面与条件数平滑": "smooth-fsi",
+    "FSI · 加权条件数与组合平滑": "wcn-fsi",
+    "FSI · 狭缝加密与近壁层验收": "resolution-fsi",
     "非结构四面体 · 分层 FSI": "direct-fsi",
     "阵面推进 · CAD 分域优化": "direct-cad-fsi",
     "Delaunay · CAD 流体近壁加密": "cad-near-wall-fsi",
@@ -30,6 +34,14 @@ PRESETS = {
     "主动脉夹层 · 双破口": "dissection",
     "血管分叉 · Y 型": "branch-fsi",
     "分叉 FSI · 中心线加密与棱柱层": "vmtk-branch-fsi",
+    "分叉 FSI · 层柱方向与覆盖率": "branch-resolution-fsi",
+    "分叉 FSI · 前沿布点与核心重划": "branch-advanced-fsi",
+    "分叉 FSI · 凹棱端点分区与全壁面验收": "branch-tips-fsi",
+    "分叉 FSI · 凹棱分层与金字塔过渡": "branch-front-fsi",
+    "CFD · 小缺口包裹与通道保护": "wrapped-lumen",
+    "FSI · 阶梯减层": "stair-fsi",
+    "FSI · 短边折叠与曲面回投": "remesh-fsi",
+    "分叉 FSI · 曲面重构与分层": "branch-remesh-fsi",
     "棱柱近壁层 · 混合网格": "hybrid",
     "狭窄管 · 中心线与 MMG": "adaptive",
     "MMG · 固定界面": "mmg-fsi",
@@ -37,6 +49,7 @@ PRESETS = {
     "Netgen · 表面挤出": "netgen-fsi",
     "TetGen · 表面挤出": "surface-fsi",
     "Gmsh · CAD 实体": "cad-fsi",
+    "CAD 台阶 · 自动扫掠分区": "stepped-cfd",
     "直管 · CFD": "tube-cfd",
 }
 ANATOMY = {1: "真腔", 2: "假腔", 3: "内膜片", 4: "管壁及封盖", 5: "破口"}
@@ -74,7 +87,7 @@ def run(raw, uploaded=None):
                 if uploaded[0] != name:
                     raise ValueError("请将 geometry.path 设为上传的几何文件名")
                 data = uploaded[1]
-            elif name in ("branch.obj", "lumen.obj", "two-solids.brep"):
+            elif name in ("branch.obj", "lumen.obj", "lumen-leak.obj", "two-solids.brep", "stepped.brep"):
                 data = (EXAMPLES / name).read_bytes()
             else:
                 raise ValueError("请上传配方对应的几何文件")
@@ -102,6 +115,8 @@ def run(raw, uploaded=None):
                     z.write(f, f.relative_to(out))
         manifest = load_json(out / "manifest.json") if (out / "manifest.json").exists() else {}
         return {
+            "recipe": cfg,
+            "cad_file": data if geom.get("type") == "cad" else None,
             "summary": load_json(out / "quality.json"),
             "gmsh_meshing": manifest.get("gmsh_meshing"),
             "surface_stages": manifest.get("surface_stages"),
@@ -122,19 +137,18 @@ def run(raw, uploaded=None):
         }
 
 
-def _shell(mesh, axis, fraction, field):
-    """Cut along element layers, retaining the exact exposed tetra and wedge faces."""
+def _shell(mesh, axis, fraction, field, *, with_edges=False):
+    """Cut along element layers and remove paired, conforming faces."""
+    from .mixed_basis import FACES
+
     triangles, values = [], []
-    topologies = {
-        "tetra": ((1, 2, 3), (0, 3, 2), (0, 1, 3), (0, 2, 1)),
-        "wedge": ((0, 2, 1), (3, 4, 5), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5)),
-    }
+    quad = []
     coords = mesh.points[:, axis]
     limit = coords.min() + fraction * np.ptp(coords)
     for i, block in enumerate(mesh.cells):
         selected = coords[block.data].mean(axis=1) <= limit
         data = block.data[selected]
-        for face in topologies[block.type]:
+        for face in FACES[block.type]:
             group = data[:, face]
             if len(face) == 4:
                 # Choose the diagonal from the smallest vertex to its opposite.
@@ -142,14 +156,52 @@ def _shell(mesh, axis, fraction, field):
                 group = np.take_along_axis(group, col, axis=1)
                 triangles.append(group[:, [0, 2, 3]])
                 values.append(mesh.cell_data[field][i][selected])
+                quad.append(np.ones(len(group), dtype=np.int8))
             triangles.append(group[:, :3])
             values.append(mesh.cell_data[field][i][selected])
+            quad.append(np.full(len(group), 2 if len(face) == 4 else 0, dtype=np.int8))
     faces = np.vstack(triangles)
     _, first, counts = np.unique(
         np.sort(faces, axis=1), axis=0, return_index=True, return_counts=True
     )
     idx = first[counts == 1]
-    return mesh.points, faces[idx], np.concatenate(values)[idx]
+    result = mesh.points, faces[idx], np.concatenate(values)[idx]
+    if not with_edges:
+        return result
+    outer = faces[idx]
+    half = np.concatenate(quad)[idx]
+    # For [0,2,3] omit the first side, for [0,1,2] omit the last.
+    pairs = np.vstack((outer[:, [1, 2]], outer[half != 1][:, [0, 1]], outer[half != 2][:, [2, 0]]))
+    return (*result, pairs)
+
+
+def _poly_shell(poly, axis, fraction, field):
+    """Expose faces of retained polyhedra, drawing only the original polygon edges."""
+    from .polyhedral import triangulate
+
+    points = poly["points"]
+    coord = points[:, axis]
+    selected = poly["centroids"][:, axis] <= coord.min() + fraction * np.ptp(coord)
+    owner, neighbor = poly["owner"], poly["neighbor"]
+    left = selected[owner]
+    right = (neighbor >= 0) & selected[neighbor]
+    offsets = poly["face_offsets"]
+    added, triangles, values, pairs = [], [], [], []
+    scalars = poly[{"RegionID": "regions", "Volume_m3": "volumes", "Convex": "convex"}[field]]
+    for i in np.flatnonzero(left != right):
+        face = poly["face_nodes"][offsets[i]:offsets[i + 1]]
+        normal = poly["normals"][i]
+        cell = owner[i]
+        if right[i]:
+            face, normal, cell = face[::-1], -normal, neighbor[i]
+        parts = triangulate(points, face, poly["face_centers"][i], normal, added)
+        triangles.extend(parts)
+        values.extend([scalars[cell]] * len(parts))
+        pairs.extend(zip(face, np.roll(face, 1), strict=True))
+    if added:
+        points = np.vstack((points, added))
+    return (points, np.asarray(triangles, dtype=int).reshape(-1, 3), np.asarray(values),
+            np.asarray(pairs, dtype=int).reshape(-1, 2))
 
 
 def _boundary(mesh):
@@ -215,7 +267,10 @@ def _clip(archive, axis, fraction, field):
 def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     import plotly.graph_objects as go
 
-    if field == "InterfacePatch":
+    pairs = None
+    if "polyhedra" in data:
+        points, tri, values, pairs = _poly_shell(data["polyhedra"], axis, cut, field)
+    elif field == "InterfacePatch":
         mesh = data["boundary"]
         mask = mesh.cell_data["CADFaceID"][0] > 0
         points, tri = mesh.points, mesh.cells[0].data[mask]
@@ -225,22 +280,27 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     elif exact:
         points, tri, values = _clip(data["zip"], axis, cut, field)
     else:
-        points, tri, values = _shell(data["mesh"], axis, cut, field)
+        points, tri, values, pairs = _shell(data["mesh"], axis, cut, field, with_edges=True)
     points = points * 1000
     fig = go.Figure()
-    continuous = field in ("MeanRatio", "MetricMeanRatio", "MinJacobian_m3")
+    continuous = field in ("MeanRatio", "MetricMeanRatio", "MinJacobian_m3", "Volume_m3",
+                           "JacobianBound_m3", "QuadratureOrder", "RelativeStiffnessChange")
     names = {"AnatomyID": ANATOMY, "BoundaryID": PATCH, "RegionID": {10: "流体", 20: "固体"}}
+    if "material_names" in data:
+        names["RegionID"] = data["material_names"]
+    names["Convex"] = {0: "凹单元", 1: "凸单元"}
     if field in ("InterfacePatch", "LayerPatchID"):
         names[field] = {i: "局部选区" if i else "选区以外" for i in np.unique(values)}
     if field == "LayerID":
         names[field] = {i: "流体核心" if i == 0 else ("流体近壁层" if i > 0 else "固体层")
                         for i in np.unique(values)}
-    groups = [None] if continuous else np.unique(values)
+    groups = [None] if continuous and len(tri) else np.unique(values)
     for n, tag in enumerate(groups):
         mask = np.ones(len(tri), dtype=bool) if continuous else values == tag
         ids, local = np.unique(tri[mask].ravel(), return_inverse=True)
         x, y, z = points[ids].T
         i, j, k = local.reshape(-1, 3).T
+        hover = "x %{x:.3f} · y %{y:.3f} · z %{z:.3f} mm"
         if continuous:
             options = {
                 "intensity": values,
@@ -252,8 +312,11 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
                 options.update(cmin=0, cmax=1)
             title = field
         else:
-            title = f"{tag}  {names[field].get(int(tag), '出口')}"
-            options = {"color": COLORS[(int(tag) - 1 if field == "AnatomyID" else n) % len(COLORS)]}
+            title = f"{tag}  {names[field].get(int(tag), '材料' if field == 'RegionID' else '出口')}"
+            color = int(tag) - 1 if field == "AnatomyID" else n
+            if field == "RegionID" and "material_names" in data:
+                color = sorted(data["material_names"]).index(int(tag))
+            options = {"color": COLORS[color % len(COLORS)]}
         fig.add_trace(
             go.Mesh3d(
                 x=x,
@@ -267,12 +330,13 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
                 flatshading=True,
                 lighting={"ambient": 0.73, "diffuse": 0.7, "specular": 0.15},
                 opacity=0.42 if data["line"] is not None else 1,
-                hovertemplate="x %{x:.3f} · y %{y:.3f} · z %{z:.3f} mm<extra>%{fullData.name}</extra>",
+                hovertemplate=hover + "<extra>%{fullData.name}</extra>",
                 **options,
             )
         )
     if edges and len(tri):
-        pairs = np.vstack([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+        if pairs is None:
+            pairs = np.vstack([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
         pairs = np.unique(np.sort(pairs, axis=1), axis=0)
         path = np.full((len(pairs), 3, 3), np.nan)
         path[:, :2, :] = points[pairs]

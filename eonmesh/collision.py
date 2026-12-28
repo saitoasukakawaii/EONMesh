@@ -16,7 +16,7 @@ class TriangleContactError(ValueError):
         super().__init__(f"{context}: intersection or contact between triangles {a} and {b}")
 
 
-def check_intersections(points, faces, context="surface"):
+def check_intersections(points, faces, context="surface", *, stable=False):
     """Raise ValueError for the first invalid triangle pair, with zero-based indices.
 
     Pass global vertex IDs and only one copy of shared interface faces. Adjacent
@@ -71,4 +71,29 @@ def check_intersections(points, faces, context="surface"):
     # detect_only avoids any rounding or geometric changes during remeshing.
     pairs = remesh_self_intersections(vertices, triangles, detect_only=True, first_only=True)[2]
     if len(pairs):
+        if stable:
+            # CGAL's first pair depends on traversal order. For replayable
+            # decisions, find the earliest intersecting prefix, then the
+            # earliest partner of its last face. Bound memory even when
+            # the rejected surface has quadratically many contacts.
+            def intersects(f):
+                return len(remesh_self_intersections(
+                    vertices, f, detect_only=True, first_only=True)[2]) > 0
+
+            lo, hi = 0, int(max(pairs[0]))
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if intersects(triangles[:mid+1]):
+                    hi = mid
+                else:
+                    lo = mid
+            last = hi
+            lo, hi = -1, last - 1
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if intersects(np.vstack((triangles[:mid+1], triangles[last]))):
+                    hi = mid
+                else:
+                    lo = mid
+            contact(hi, last)
         contact(*pairs[0])

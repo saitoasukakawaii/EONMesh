@@ -53,7 +53,7 @@ jobs:
           # Smoke-test the exact package entry point before restoring PETSc/building C++.
           python -m tests.verify_nonnested_restart --help
           test "$(git -C eonsim-core rev-parse HEAD)" = "$EONSIM_REF"
-          bash eonsim-core/scripts/cloud/restore.sh 3.23.7 "$RUNNER_TEMP/eonsim-lock"
+          bash .github/restore-petsc.sh "$RUNNER_TEMP/eonsim-lock"
       - name: Build pinned solver and validate real nonnested continuation
         shell: bash
         run: |

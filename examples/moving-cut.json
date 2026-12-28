@@ -1,0 +1,7 @@
+{
+  "background": {
+    "method":"cartesian", "spacing_m":0.00035, "origin_m":[0,0,0],
+    "combine":true, "merge_below_fraction":0.01, "max_fragments":25000
+  },
+  "motion":{"method":"diffusion","min_jacobian":0.1}
+}

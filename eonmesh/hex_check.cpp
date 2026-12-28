@@ -62,7 +62,7 @@ struct Grid {
     const auto &c = h[id / 6];
     return {c[w[0]], c[w[1]], c[w[2]], c[w[3]]};
   }
-  void topology() {
+  void topology(bool layered = true) {
     vector<Face> all;
     all.reserve(h.size() * 6 + skin.size());
     parent.resize(h.size());
@@ -77,6 +77,8 @@ struct Grid {
       throw runtime_error("odd number of faces");
     sort(all.begin(), all.end());
     int max_layer = *max_element(layer.begin(), layer.end());
+    if (!layered && max_layer != 0)
+      throw runtime_error("unexpected layers on unlayered block");
     int bottom = 0;
     for (size_t i = 0; i < all.size(); i += 2) {
       int a = all[i].id, b = all[i + 1].id;
@@ -99,7 +101,7 @@ struct Grid {
         int z = layer[r / 6], face = r % 6;
         int l = other < 0 ? -1 : layer[other / 6];
         if (other < 0 && labels[-1 - other] == 3) {
-          if (z != 1 || face != 1)
+          if (layered && (z != 1 || face != 1))
             throw runtime_error("unlayered wall face");
           bottom++;
         }
@@ -121,7 +123,7 @@ struct Grid {
       throw runtime_error("no wall");
   }
   // Every column moves as one line segment with its outer endpoint pinned.
-  void improve(double limit) {
+  void improve(double limit, double minOffset) {
     int n = p.size();
     vector<int> key(n), outer(n, -1);
     vector<bool> fix(n);
@@ -165,6 +167,14 @@ struct Grid {
           star[i].push_back(j);
       }
     auto initial = p;
+    // Moving one endpoint may rotate the whole wall quad. Check all four
+    // corners against the full wall-to-core projection before accepting.
+    auto height = [&](const Hex &cell, int k, const vector<P> &points) {
+      int u = cell[4 + k], a = cell[4 + (k + 1) % 4], b = cell[4 + (k + 3) % 4];
+      P normal = cross(points[a] - points[u], points[b] - points[u]);
+      double area = sqrt(sq(normal));
+      return area > 0 ? dot(points[u] - points[key[u]], normal) / area : -1.;
+    };
     // Per-column transverse correction for isolated re-entrant creases.
     // Keep caps and rims fixed and limit wall displacement in mm.
     vector<P> delta(ids.size(), P{0, 0, 0});
@@ -186,6 +196,10 @@ struct Grid {
         auto score = [&](double low) {
           double ret = 1;
           for (int t : star[i]) {
+            if (minOffset > 0 && layer[t] == 1)
+              for (int k = 0; k < 4; ++k)
+                if (height(h[t], k, p) < min(minOffset, height(h[t], k, initial)) - 1.e-12)
+                  return -1.;
             ret = min(ret, scaled(h[t], p));
             if (ret < low)
               break;
@@ -253,45 +267,200 @@ struct Grid {
         }
       }
   }
+  // Tighten a conservative lower bound by restricting the determinant
+  // polynomial to reference subintervals. No mesh entity is created.
+  static double lowerBound(const double *b, int depth = 0) {
+    double low = *min_element(b, b + 27);
+    if (low > 0 || depth == 12)
+      return low;
+    // A nonpositive corner is an actual point witness.
+    for (int i : {0, 2, 6, 8, 18, 20, 24, 26})
+      if (b[i] <= 0)
+        return low;
+    constexpr int axes[] = {1, 3, 9};
+    int stride = axes[depth % 3];
+    double left[27], right[27];
+    for (int i = 0; i < 27; ++i)
+      if ((i / stride) % 3 == 1) {
+        int a = i - stride, c = i + stride;
+        left[a] = b[a];
+        right[c] = b[c];
+        left[i] = .5 * (b[a] + b[i]);
+        right[i] = .5 * (b[i] + b[c]);
+        left[c] = right[a] = .5 * (left[i] + right[i]);
+      }
+    double l = lowerBound(left, depth + 1);
+    if (l <= 0)
+      return low;
+    double r = lowerBound(right, depth + 1);
+    return r <= 0 ? low : min(l, r);
+  }
+  array<double, 5> metrics(const Hex &cell) const {
+    P a[8];
+    for (int i = 0; i < 8; i++)
+      a[i] = p[cell[i]];
+    double lo = 1e100, hi = 0, det[27], volume = 0, low = 1e100;
+    for (int i = 0; i < 8; i++)
+      for (int j : {X[i], Y[i], i ^ 4}) {
+        double e = sq(a[i] - a[j]);
+        lo = min(lo, e);
+        hi = max(hi, e);
+      }
+    // Trilinear geometry gives a tensor triquadratic determinant. Integrate
+    // exactly by Simpson's rule, then bound it everywhere via Bernstein.
+    P u = a[1] - a[0], v = a[3] - a[0], w = a[4] - a[0];
+    P uv = a[2] - a[3] - u, uw = a[5] - a[4] - u, vw = a[7] - a[4] - v;
+    P uvw = a[6] - a[7] - u - uw - uv;
+    for (int k = 0; k < 3; k++)
+      for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++) {
+          double x = .5 * i, y = .5 * j, z = .5 * k;
+          P dx = u + uv * y + uw * z + uvw * (y * z),
+            dy = v + uv * x + vw * z + uvw * (x * z),
+            dz = w + uw * x + vw * y + uvw * (x * y);
+          double d = dot(dx, cross(dy, dz));
+          low = min(low, d);
+          volume +=
+              d * (i == 1 ? 4 : 1) * (j == 1 ? 4 : 1) * (k == 1 ? 4 : 1);
+          det[i + 3 * j + 9 * k] = d;
+        }
+    for (int stride : {1, 3, 9})
+      for (int i = 0; i < 27; i++)
+        if (i / stride % 3 == 1)
+          det[i] = 2 * det[i] - .5 * (det[i - stride] + det[i + stride]);
+    double bound = low > 0 ? lowerBound(det) : *min_element(det, det + 27);
+    return {scaled(cell, p), volume / 216., sqrt(hi / lo), low, bound};
+  }
+  // Fixed-connectivity stages. Keep all skin nodes and every layer node
+  // (including the common core front) bitwise fixed.
+  void smoothCore(int passes, double target, double fraction) {
+    vector<bool> pinned(p.size());
+    for (const auto &q : skin)
+      for (int i : q)
+        pinned[i] = true;
+    for (size_t j = 0; j < h.size(); ++j)
+      if (layer[j])
+        for (int i : h[j])
+          pinned[i] = true;
+    vector<vector<int>> star(p.size());
+    for (size_t j = 0; j < h.size(); ++j)
+      for (int i : h[j])
+        if (!pinned[i])
+          star[i].push_back(j);
+    const auto base = p;
+    // Inverse Frobenius condition number of a corner edge matrix,
+    // normalized to 1 for a cube. No preferred aspect ratio in the layers.
+    auto condition = [&](const Hex &cell) {
+      double result = 1;
+      for (int j = 0; j < 8; ++j) {
+        P a = p[cell[j]], u = p[cell[X[j]]] - a, v = p[cell[Y[j]]] - a,
+          w = p[cell[j ^ 4]] - a;
+        P r = cross(v, w);
+        double den = (sq(u) + sq(v) + sq(w)) *
+                     (sq(r) + sq(cross(w, u)) + sq(cross(u, v)));
+        result = min(result, den > 0 ? 3 * abs(dot(u, r)) / sqrt(den) : 0.);
+      }
+      return result;
+    };
+    struct Score {
+      int bad = 0;
+      double bound = 1.e100, sj = 1, shape = 1, sum = 0;
+    };
+    // First restore positive lower bounds, then smooth globally, then
+    // restrict the search to stars below the requested corner threshold.
+    for (int stage = 0; stage < 3; ++stage)
+      for (int round = 0; round < (stage == 1 ? 1 : passes); ++round) {
+        int changed = 0;
+        for (int i = 0; i < (int)p.size(); ++i) {
+          if (star[i].empty())
+            continue;
+          auto score = [&]() {
+            Score s;
+            for (int j : star[i]) {
+              const auto m = metrics(h[j]);
+              if (!isfinite(m[4]) || !isfinite(m[0]) || !isfinite(m[2]))
+                throw runtime_error("nonfinite Hex8 trial");
+              s.bad += m[4] <= 0;
+              s.bound = min(s.bound, m[4]);
+              s.sj = min(s.sj, m[0]);
+              double q = condition(h[j]);
+              s.shape = min(s.shape, q);
+              s.sum += q + m[0];
+            }
+            return s;
+          };
+          Score best = score();
+          if ((stage == 0 && !best.bad) || (stage > 0 && best.bad) ||
+              (stage == 2 && best.sj >= target))
+            continue;
+          vector<int> near;
+          P weighted{};
+          double volume = 0;
+          for (int j : star[i]) {
+            const auto &cell = h[j];
+            int k = int(find(cell.begin(), cell.end(), i) - cell.begin());
+            for (int v : {X[k], Y[k], k ^ 4})
+              near.push_back(cell[v]);
+            double weight = abs(metrics(cell)[1]);
+            for (int v : cell)
+              weighted = weighted + (p[v] - p[i]) * (weight / 8);
+            volume += weight;
+          }
+          sort(near.begin(), near.end());
+          near.erase(unique(near.begin(), near.end()), near.end());
+          P mean{};
+          double limit = 1.e100;
+          for (int v : near) {
+            mean = mean + (p[v] - p[i]) * (1. / near.size());
+            limit = min(limit, sqrt(sq(base[v] - base[i])) * fraction);
+          }
+          P old = p[i], next = old;
+          auto attempt = [&](P delta) {
+            for (double alpha : {1., .5, .25, .125}) {
+              P offset = old - base[i] + delta * alpha;
+              double len = sqrt(sq(offset));
+              if (len > limit)
+                offset = offset * (limit / len);
+              p[i] = base[i] + offset;
+              Score s = score();
+              bool accept;
+              if (best.bad)
+                accept = s.bad < best.bad || (s.bad == best.bad && s.bound > best.bound);
+              else
+                accept = !s.bad && s.sj >= best.sj && s.shape >= best.shape &&
+                         s.sum > best.sum + 1.e-10;
+              if (accept) {
+                best = s;
+                next = p[i];
+              }
+            }
+          };
+          attempt(mean);
+          if (volume > 0)
+            attempt(weighted * (1. / volume));
+          if (stage != 1)
+            for (int k = 0; k < 3; ++k)
+              for (double sign : {-1., 1.}) {
+                P axis{};
+                axis[k] = sign * limit * pow(.5, round);
+                attempt(axis);
+              }
+          p[i] = next;
+          changed += next != old;
+        }
+        if (!changed)
+          break;
+      }
+    for (const auto &cell : h)
+      if (!(metrics(cell)[4] > 0))
+        throw runtime_error("fixed Hex8 smoothing left unresolved Jacobians");
+  }
   void quality() {
     ofstream out("quality.bin", ios::binary);
     out.exceptions(ios::badbit | ios::failbit);
     for (auto cell : h) {
-      P a[8];
-      for (int i = 0; i < 8; i++)
-        a[i] = p[cell[i]];
-      double lo = 1e100, hi = 0, det[27], volume = 0, low = 1e100;
-      for (int i = 0; i < 8; i++)
-        for (int j : {X[i], Y[i], i ^ 4}) {
-          double e = sq(a[i] - a[j]);
-          lo = min(lo, e);
-          hi = max(hi, e);
-        }
-      // Trilinear geometry gives a tensor triquadratic determinant. Integrate
-      // exactly by Simpson's rule, then bound it everywhere via Bernstein.
-      P u = a[1] - a[0], v = a[3] - a[0], w = a[4] - a[0];
-      P uv = a[2] - a[3] - u, uw = a[5] - a[4] - u, vw = a[7] - a[4] - v;
-      P uvw = a[6] - a[7] - u - uw - uv;
-      for (int k = 0; k < 3; k++)
-        for (int j = 0; j < 3; j++)
-          for (int i = 0; i < 3; i++) {
-            double x = .5 * i, y = .5 * j, z = .5 * k;
-            P dx = u + uv * y + uw * z + uvw * (y * z),
-              dy = v + uv * x + vw * z + uvw * (x * z),
-              dz = w + uw * x + vw * y + uvw * (x * y);
-            double d = dot(dx, cross(dy, dz));
-            low = min(low, d);
-            volume +=
-                d * (i == 1 ? 4 : 1) * (j == 1 ? 4 : 1) * (k == 1 ? 4 : 1);
-            det[i + 3 * j + 9 * k] = d;
-          }
-      for (int stride : {1, 3, 9})
-        for (int i = 0; i < 27; i++)
-          if (i / stride % 3 == 1)
-            det[i] = 2 * det[i] - .5 * (det[i - stride] + det[i + stride]);
-      double data[] = {scaled(cell, p), volume / 216., sqrt(hi / lo), low,
-                       *min_element(det, det + 27)};
-      out.write(reinterpret_cast<char *>(data), sizeof(data));
+      auto data = metrics(cell);
+      out.write(reinterpret_cast<char *>(data.data()), sizeof(double) * data.size());
     }
   }
 };
@@ -310,13 +479,24 @@ int main() try {
   fetch(f, g.layer, a[1]);
   fetch(f, g.skin, a[2]);
   fetch(f, g.labels, a[2]);
-  if (a[3] > 0) {
-    g.improve(a[3] / 1e6);
+  int unlayered;
+  f.read(reinterpret_cast<char *>(&unlayered), sizeof(unlayered));
+  if (a[3] != 0) {
+    if (a[3] > 0) {
+      double minOffset;
+      f.read(reinterpret_cast<char *>(&minOffset), sizeof(minOffset));
+      g.improve(a[3] / 1e6, minOffset);
+    } else {
+      g.topology(!unlayered);
+      array<double, 2> options;
+      f.read(reinterpret_cast<char *>(options.data()), sizeof(options));
+      g.smoothCore(-a[3], options[0], options[1]);
+    }
     ofstream out("moved.bin", ios::binary);
     out.exceptions(ios::failbit | ios::badbit);
     out.write(reinterpret_cast<char *>(g.p.data()), sizeof(P) * g.p.size());
   } else {
-    g.topology();
+    g.topology(!unlayered);
     g.quality();
   }
   return 0;

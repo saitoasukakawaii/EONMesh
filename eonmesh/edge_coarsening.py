@@ -4,7 +4,7 @@ from itertools import combinations
 
 import numpy as np
 
-from .config import number
+from .schema import number
 from .edge_contraction import ContractionRejected, EdgeContraction, _boundary, contract_edge
 from .quality import analyze
 

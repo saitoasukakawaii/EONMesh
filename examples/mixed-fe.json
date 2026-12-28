@@ -1,0 +1,6 @@
+{
+  "tolerance": 0.00001,
+  "max_order": 10,
+  "require_convergence": true,
+  "solve": true
+}

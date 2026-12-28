@@ -1,0 +1,5 @@
+{
+  "max_chord_error_m": 0.00002, "max_surface_error_m": 0.000005,
+  "iterations": 4, "max_step_fraction": 0.03,
+  "wcn": {"metric": [[0.8,0,0],[0,1,0],[0,0,1]],"power": 4}
+}

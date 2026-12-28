@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "surface",
+    "path": "lumen-leak.obj",
+    "ports": [{"id": 1, "tag": 1}, {"id": 3, "tag": 2}],
+    "wrapper": {
+      "seed": [2.5, 0, 0],
+      "spacing": 0.25, "max_gap": 0.45, "max_deviation": 0.35,
+      "seal_openings": [2],
+      "channels": [{"points": [[1.75, 0, 0], [3.25, 0, 0]], "radius": 1.0}],
+      "outside": [[2.5, 2.5, 0]]
+    },
+    "port_sizing": {"sizes": {"1": 0.45, "2": 0.45}},
+    "max_volume": 0.1
+  }
+}
