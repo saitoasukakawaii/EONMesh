@@ -1,0 +1,14 @@
+{
+  "profile": {
+    "boundary_mm": [[0,0],[3,0],[5,1],[4,3],[2,4],[0,3],[-1,1]],
+    "pave_mm": [0.15,0.18], "method": "pair", "pair_min_quality": 0.15
+  },
+  "sweep": {
+    "stations": [
+      {"z_mm":0},
+      {"z_mm":3,"rotation_deg":15,"scale":0.9,"translate_mm":[0.4,0.2]},
+      {"z_mm":6,"rotation_deg":25,"translate_mm":[0.3,0.4]}
+    ],
+    "divisions": [6,6], "tet_sides": "center"
+  }
+}

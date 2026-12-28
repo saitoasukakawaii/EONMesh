@@ -86,7 +86,19 @@ struct Optimize {
     }
     return s;
   }
-  void run() {
+  // Measure the offset in the original incident planes. If the initial
+  // curvature cap already gives less than the design, forbid further loss.
+  bool preservesOffset(int v, P q, double floor) const {
+    for (int j : side[v]) {
+      const Tri &t = tr[j];
+      P n = cross(wall[t[1]] - wall[t[0]], wall[t[2]] - wall[t[0]]);
+      double required = min(floor * sqrt(sq(n)), dot(wall[v] - initial[v], n));
+      if (dot(wall[v] - q, n) < required)
+        return false;
+    }
+    return true;
+  }
+  void run(double minOffset) {
     initial = x;
     stars.resize(x.size());
     side.resize(x.size());
@@ -146,7 +158,8 @@ struct Optimize {
             for (double sign : {1., -1.}) {
               P q = center + d * (sign * r);
               if (on && (sq(q - initial[v]) > bound * bound ||
-                         sq(wall[v] - q) > 1.000001 * sq(wall[v] - initial[v])))
+                         sq(wall[v] - q) > 1.000001 * sq(wall[v] - initial[v]) ||
+                         (minOffset > 0 && !preservesOffset(v, q, minOffset))))
                 continue;
               x[v] = q;
               double s = quality(v, best);
@@ -179,7 +192,9 @@ int main() try {
   fetch(f, a.wall, h[2]);
   fetch(f, a.tr, h[3]);
   fetch(f, a.fixed, h[0]);
-  a.run();
+  double minOffset;
+  f.read(reinterpret_cast<char *>(&minOffset), sizeof(minOffset));
+  a.run(minOffset);
   ofstream g("move.bin", ios::binary);
   g.exceptions(ios::failbit | ios::badbit);
   g.write(reinterpret_cast<char *>(a.x.data()), sizeof(P) * a.x.size());

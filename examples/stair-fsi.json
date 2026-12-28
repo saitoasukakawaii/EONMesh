@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "surface",
+    "path": "lumen.obj",
+    "ports": [{"id": 1, "tag": 1}, {"id": 2, "tag": 2}],
+    "surface_size": {
+      "min_size": 0.8, "max_size": 2, "angle_deg": 60, "gradation": 0.5, "flip_passes": 2,
+      "proximity": {"samples_per_gap": 4}
+    },
+    "boundary_layer": {
+      "thickness": 0.1, "layers": 3, "growth": 1.2,
+      "adaptive_front": {
+        "local_limits": [{"center": [0, -2, 0], "radius": 0.9, "layers": 1}]
+      },
+      "wall_spacing": {"min_first_fraction": 0.75, "max_angle_deg": 40,
+                       "max_growth_error": 0.01, "min_coverage": 0.95}
+    },
+    "max_volume": 0.4,
+    "wall": {"thickness": 0.3, "layers": 2, "normal_source": "reference"}
+  },
+  "repair": {
+    "regions": [10], "target": 0.65, "passes": 2, "max_moves": 100,
+    "objective": "skewness", "methods": ["volume", "circumcenter", "laplacian"],
+    "max_edge_fraction": 0.2
+  }
+}

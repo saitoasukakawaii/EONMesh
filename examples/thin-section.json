@@ -1,0 +1,10 @@
+{
+  "profile": {
+    "strip": {
+      "lower_mm": [[0,0],[1,0.1],[2,0.25],[3,0.3],[4,0.28]],
+      "upper_mm": [[0,0.5],[1,0.65],[2,0.85],[3,0.9],[4,0.78]],
+      "along": 16,"across": 5,"orthogonal": true,"growth":1.2
+    }
+  },
+  "sweep": {"stations":[{"z_mm":0},{"z_mm":3,"scale":1.25}],"divisions":[12]}
+}

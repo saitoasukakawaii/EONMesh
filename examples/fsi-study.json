@@ -1,0 +1,38 @@
+{
+  "mesh": {
+    "version": 1, "units": "mm",
+    "geometry": {
+      "type": "tube",
+      "stations": [{"x": 0, "radius": 10, "thickness": 2}, {"x": 40, "radius": 10, "thickness": 2}],
+      "axial_size": 10, "sectors": 8, "radial_layers": 3, "wall_layers": 1,
+      "wall_band": {"fraction": 0.3, "layers": 1}
+    }
+  },
+  "families": {
+    "tangential": [10, 8, 6],
+    "normal": [1, 2, 3],
+    "core": [2, 3, 4]
+  },
+  "case": {
+    "fsi": {
+      "material": "linear", "density": 1060, "viscosity": 0.004, "solid_density": 1100,
+      "young": 500000, "poisson": 0.35,
+      "dt": 0.005, "steps": 16, "pressure": 0, "output_interval": 1,
+      "stabilization_model": "regular_tet",
+      "inlet": {"tag": 1, "ramp_time": 0.01, "flow_rate": {
+        "profile": "circle", "axis": 0, "center": [0,0,0], "radius": 0.01,
+        "mean": 0.00001, "amplitude": 0.000005, "period": 0.04
+      }}
+    },
+    "time": {"scheme": "generalized_alpha"},
+    "solver": {"relative_tolerance": 1e-10, "absolute_tolerance": 1e-13, "maximum_iterations": 30}
+  },
+  "period_s": 0.04,
+  "tolerances": {
+    "pressure_drop_Pa": {"absolute": 0.01, "relative": 0.02},
+    "outlet_2_m3_s": {"absolute": 1e-8, "relative": 0.02},
+    "TAWSS_Pa": {"absolute": 0.001, "relative": 0.02},
+    "OSI": {"absolute": 0.005, "relative": 0.02},
+    "wall_displacement_m": {"absolute": 1e-7, "relative": 0.02}
+  }
+}

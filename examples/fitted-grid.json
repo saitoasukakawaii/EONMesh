@@ -1,0 +1,6 @@
+{
+  "method": "cartesian", "spacing_m": 0.00035,
+  "combine": true, "simplify_traces": true,
+  "max_fragments": 25000,
+  "fit": {"improve_below": 0.10, "min_mean_ratio": 0.05}
+}

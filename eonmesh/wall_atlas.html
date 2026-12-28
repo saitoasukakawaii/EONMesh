@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>EONMesh · 管壁共形图谱</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#122e42;--quiet:#536b7d;--line:#d9e3e9;--accent:#006c69}
+body{margin:0;background:#f3f6f8;color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{width:min(1560px,96%);margin:auto}
+header{background:#102d40;color:white}
+header>div,.row,.legend,.controls,.stats,.detail,.title,.pair,.key{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header>div{min-height:62px;padding:10px 0}
+header b{font-size:18px;letter-spacing:.3px}
+h1{font-size:17px;font-weight:500;border-left:1px solid #577080;padding-left:16px;margin:0}
+#time{margin-left:auto;color:#c5dce6;font-size:13px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:12px}
+.controls{padding:15px 0}
+label,input,select,button{cursor:pointer}
+label{display:flex;align-items:center;gap:6px;color:var(--quiet);font-size:13px}
+select,button{background:white;border:1px solid #c7d4dd;color:var(--ink);border-radius:7px;padding:7px 10px;font:inherit;font-weight:500;max-width:240px}
+input{accent-color:var(--accent)}
+button:hover,select:hover{border-color:var(--accent);color:var(--accent)}
+button:disabled,select:disabled{opacity:.5;cursor:default}
+.controls>button{margin-left:auto}
+[hidden]{display:none!important}
+.stats{padding:13px 4px;gap:0}
+.stat{flex:1 1 135px;padding:0 18px;border-right:1px solid var(--line)}
+.stat:last-child{border:0}
+small,.sub,.stat span,.key,.detail{font-size:12px;color:var(--quiet)}
+.stat strong{display:block;font-size:21px;line-height:1.4;font-weight:600}
+.legend{padding:12px 2px;gap:16px;min-height:64px}
+#scaleTitle{font-weight:600}
+#scale{flex:1;min-width:205px;max-width:520px}
+#gradient{border-radius:3px;height:10px}
+#ticks{justify-content:space-between;font-size:11px;color:var(--quiet);gap:0}
+.key{gap:6px}
+.key i{height:11px;width:11px;border-radius:3px;background:#b3bfca}
+#divergent i{background:#bd3888}
+.views{display:grid;grid-template-columns:37fr 63fr;gap:12px}
+.title{padding:12px 16px;justify-content:space-between;border-bottom:1px solid var(--line);min-height:50px;gap:4px}
+.title b{font-size:15px}
+.title button,.tile button{padding:3px 8px;font-size:12px}
+#scene,.sheetPanel{display:flex;flex-direction:column;min-width:0;overflow:hidden}
+#scene{background:linear-gradient(#fff,#f3f8fa)}
+.view{min-height:390px;flex:1;position:relative}
+canvas{display:block;width:100%;height:100%;position:absolute;inset:0;cursor:crosshair}
+#space{touch-action:none;cursor:grab}
+#space:active{cursor:grabbing}
+#sheet{display:grid;flex:1;gap:1px;background:var(--line);min-height:390px}
+.tile{background:white;display:flex;flex-direction:column;min-width:0;min-height:190px}
+.tile>div:first-child{display:flex;align-items:center;padding:8px 10px 0;gap:6px}
+.tile button{border:0;padding:0;color:var(--accent);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile button:hover{text-decoration:underline}
+.tile .plot{position:relative;flex:1}
+.tile small{color:#73889a;margin-left:auto;white-space:nowrap}
+#selection{margin-top:12px;padding:14px 16px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+#selection b{color:var(--accent)}
+#selection button{margin-left:auto;padding:5px 10px;font-size:12px}
+#detail{gap:14px;font-size:13px}
+.tablePanel{margin-top:12px;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}
+th,td{text-align:right;padding:9px 16px;border-bottom:1px solid #e8eef2}
+th{font-weight:500;color:var(--quiet);background:#f8fafb}
+th:first-child,td:first-child{text-align:left}
+tr:last-child td{border:0}
+td button{border:0;padding:0;color:var(--accent)}
+tr.active{background:#eaf6f4}
+footer{padding:15px 4px 24px;color:var(--quiet);font-size:12px}
+@media(max-width:950px){.views{grid-template-columns:1fr}.view{min-height:320px}.stat{padding:0 10px}.stat strong{font-size:17px}.stat span{font-size:11px}.controls{gap:8px}.legend{gap:8px}#time{margin-left:0}}
+@media(max-width:600px){.controls>button{margin-left:0}.controls label{font-size:12px}select{max-width:170px}.stat{flex-basis:48%;margin:4px 0}.tile{min-height:173px}#sheet{min-height:310px}header>div{gap:9px}header b,h1{font-size:16px}.title{padding:10px 12px}}
+</style>
+<header><div>
+<svg width="30" height="32" viewBox="0 0 32 34" fill="none" stroke="#75e2cf" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+<path d="M16 1 30 9v16l-14 8L2 25V9zM2 9l14 8 14-8M16 17v16M2 25 16 1l14 24M2 25l14-8 14 8"/></svg>
+<b>EONMesh</b><h1>管壁共形图谱</h1><div id="time"></div>
+</div></header>
+<main>
+<div class="controls">
+<label>指标<select id="metric">
+<option value="TAWSS_Pa">TAWSS · 时间平均剪切应力</option>
+<option value="OSI">OSI · 振荡剪切指数</option>
+<option value="WSS_Pa">WSS · 当前时刻幅值</option>
+<option value="RRT_Pa_inv">RRT · 相对停留时间</option>
+<option value="K">K · 主伸长比</option>
+<option value="area_ratio">面积倍率 · 二维 / 三维</option>
+</select></label>
+<label id="runLabel">结果<select id="run"></select></label>
+<label>区域<select id="region"></select></label>
+<label id="commonLabel"><input type="checkbox" id="common">仅共同有效面</label>
+<label><input type="checkbox" id="edges">显示网格</label>
+<button id="reset">重置视图</button>
+</div>
+<div class="panel stats">
+<div class="stat"><span id="meanLabel">面积加权均值</span><strong id="mean"></strong></div>
+<div class="stat"><span id="validLabel">有效面积占比</span><strong id="valid"></strong></div>
+<div class="stat"><span>参考面积 · mm²</span><strong id="area"></strong></div>
+<div class="stat"><span>三角面 / 图块</span><strong id="counts"></strong></div>
+<div class="stat"><span>最大主伸长比 K</span><strong id="maxK"></strong></div>
+</div>
+<div class="legend">
+<div id="scaleTitle"></div>
+<div id="scale"><div id="gradient"></div><div class="row" id="ticks"></div></div>
+<div class="key"><i></i><span id="missing">无有效值</span></div>
+<div class="key" id="divergent" hidden><i></i>RRT 发散</div>
+<label><input type="checkbox" id="log">对数压缩</label>
+</div>
+<div class="views">
+<section class="panel" id="scene">
+<div class="title"><b>三维参考壁面</b><span class="sub">拖动旋转 · 滚轮缩放 · 点击定位</span>
+<label id="isolateLabel" hidden><input type="checkbox" id="isolate">只看选区</label></div>
+<div class="view"><canvas id="space" aria-label="可旋转的三维管壁"></canvas></div>
+</section>
+<section class="panel sheetPanel">
+<div class="title"><b>二维展开</b><span class="sub">各图独立缩放 · 点击图名放大</span><button id="back" hidden>全部图块</button></div>
+<div id="sheet"></div>
+</section>
+</div>
+<section class="panel" id="selection"><b id="face">面定位</b><div class="detail" id="detail" aria-live="polite"></div><button id="clear" hidden>取消选中</button></section>
+<section class="panel tablePanel">
+<div class="title"><b>分区统计</b><span class="sub" id="tableHint"></span></div>
+<table><thead id="head"></thead><tbody id="body"></tbody></table>
+</section>
+<footer>按未变形三维参考面积加权。二维位置只用于定位，不能用于测距、测面积或判断解剖方向。K 越接近 1，局部角度失真越小。图块编号从 0 开始，节点编号沿用原始网格。</footer>
+</main>
+<script type="application/json" id="payload">__ATLAS_JSON__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const D = JSON.parse($("payload").textContent), S = D.samples, R = D.report;
+const pair = S.length === 2;
+const names = {ascending:"升主动脉", arch:"主动脉弓", descending:"降主动脉",
+  brachiocephalic:"头臂干", left_common_carotid:"左颈总动脉", left_subclavian:"左锁骨下动脉",
+  true_lumen:"真腔", false_lumen:"假腔", proximal:"近端破口", distal:"远端破口"};
+const regionName = r => Object.hasOwn(names, r.name) ? names[r.name] :
+  (r.name === String(r.id) ? "区域 "+r.id : r.name);
+const regions = new Map(R.regions.map(r=>[r.id,r]));
+const charts = Array.from({length:R.charts},()=>[]);
+D.chart.forEach((c,i)=>charts[c].push(i));
+const all = D.chart.map((_,i)=>i);
+let tiles = [], filtered, values, colors, key, units, geometry, delta, shared;
+let focus = -1, picked = -1, visibility = "", zoom = 1, yaw, pitch, baseYaw, basePitch;
+const el = (tag, text, cls) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+};
+const fmt = v => v == null ? "—" : v === 0 ? "0" :
+  (Math.abs(v)<0.0001 || Math.abs(v)>=100000 ? v.toExponential(3) : String(+v.toPrecision(5)));
+const pct = v => (100*v).toFixed(2)+"%";
+const maxOf = a => a.reduce((x,y)=>Math.max(x,y),-Infinity);
+const minOf = a => a.reduce((x,y)=>Math.min(x,y),Infinity);
+const sum = a => a.reduce((x,y)=>x+y,0);
+const show = (id,text) => { $(id).textContent=text; };
+const runName = i => {
+  const prefix = String.fromCharCode(65+i);
+  return S[i].label===prefix ? prefix : prefix+" · "+S[i].label;
+};
+S.forEach((s,i)=>$("run").add(new Option(runName(i),i)));
+if (pair) $("run").add(new Option("差值 · A − B",2));
+$("region").add(new Option("全部区域",-1));
+R.regions.forEach(r=>$("region").add(new Option(regionName(r),r.id)));
+$("runLabel").hidden = $("commonLabel").hidden = !pair;
+show("time", (pair ? "" : S[0].label+"  ·  ")+"t = "+fmt(S[0].time_s)+" s  ·  统计窗 "+
+  fmt(S[0].elapsed_s)+" s  ·  壁面标签 "+R.wall_tag);
+
+// One scale for both runs and all regions. Compression changes only the colour mapping.
+function setScale(auto) {
+  key = $("metric").value;
+  const sample = +$("run").value;
+  geometry = key==="K" || key==="area_ratio";
+  delta = !geometry && sample===2;
+  shared = !geometry && pair && (delta || $("common").checked);
+  $("run").disabled = geometry;
+  $("common").disabled = geometry || delta;
+  $("commonLabel").hidden = !pair || geometry || delta;
+  $("divergent").hidden = key!=="RRT_Pa_inv";
+  show("missing",shared?"无共同有效值":"无有效值");
+  units = {WSS_Pa:"Pa",TAWSS_Pa:"Pa",RRT_Pa_inv:"Pa⁻¹"}[key] || "";
+  values = all.map(i=>{
+    if (geometry) return D[key][i];
+    if (shared && S.some(s=>s[key][i]===null)) return null;
+    return delta ? S[0][key][i]-S[1][key][i] : S[sample][key][i];
+  });
+  const pool = (geometry || delta ? values : S.flatMap(s=>s[key])).filter(Number.isFinite);
+  const mag = pool.map(Math.abs).filter(x=>x>0).sort((a,b)=>a-b);
+  const median = mag[Math.floor(mag.length/2)] || 1;
+  const low = key==="K"?1:0;
+  const high = key==="OSI" && !delta ? 0.5 : (mag.at(-1) || 0);
+  const width = Math.max(0,high-low);
+  if (auto) $("log").checked = !geometry && high>median*15;
+  const log = $("log").checked;
+  const scale = x => log ? Math.asinh(x/median) : x;
+  const unscale = x => log ? median*Math.sinh(x) : x;
+  const range = scale(width);
+  const norm = v => !range ? 0.5 : (delta ? 0.5+0.5*scale(v)/range : scale(v-low)/range);
+  const ramp = delta ?
+    [[30,64,149],[38,140,196],[155,213,224],[242,240,227],[249,185,116],[224,92,58],[160,32,52]] :
+    [[39,34,99],[42,72,151],[16,124,176],[0,159,154],[94,190,115],[198,210,72],[255,182,36]];
+  const rgb = a => "rgb("+a.join(",")+")";
+  $("gradient").style.background = "linear-gradient(90deg,"+ramp.map(rgb).join(",")+")";
+  function color(v,i) {
+    if (v===null) {
+      const divergent = key==="RRT_Pa_inv" &&
+        (shared ? S.some(s=>s.RRT_divergent[i]) : S[sample].RRT_divergent[i]);
+      return divergent ? [189,56,136] : [179,191,202];
+    }
+    const t = Math.min(1,Math.max(0,norm(v)))*(ramp.length-1);
+    const j = Math.min(ramp.length-2,Math.floor(t));
+    return ramp[j].map((x,k)=>Math.round(x+(t-j)*(ramp[j+1][k]-x)));
+  }
+  colors = values.map(color);
+  const name = {WSS_Pa:"|WSS|",TAWSS_Pa:"TAWSS",OSI:"OSI",RRT_Pa_inv:"RRT",
+    K:"主伸长比 K",area_ratio:"面积倍率"}[key];
+  show("scaleTitle",(delta?"Δ ":"")+name+(units?" · "+units:""));
+  $("ticks").replaceChildren();
+  for (let j=0;j<=4;j++) {
+    const x = delta ? unscale(range*(j/2-1)) : low+unscale(range*j/4);
+    $("ticks").append(el("span",pool.length ? fmt(x) : "—"));
+  }
+}
+
+function stats(ids) {
+  let area=0, valid=0, total=0, maxK=1;
+  for (const i of ids) {
+    const a=D.area0_m2[i];
+    area+=a;
+    maxK=Math.max(maxK,D.K[i]);
+    if (values[i]!==null) { valid+=a; total+=values[i]*a; }
+  }
+  return {area, valid, maxK, mean:valid?total/valid:null};
+}
+function updateSummary() {
+  const ids=filtered.flatMap(c=>charts[c]), st=stats(ids);
+  show("meanLabel",(delta?"共同面差值均值":"面积加权均值")+(units?" · "+units:""));
+  show("mean",fmt(st.mean));
+  show("area",fmt(st.area*1e6));
+  show("counts",ids.length+" / "+filtered.length);
+  show("validLabel",shared?"共同有效面积占比":"有效面积占比");
+  show("valid",pct(st.valid/st.area));
+  show("maxK",fmt(st.maxK));
+  $("head").replaceChildren();
+  $("body").replaceChildren();
+  const mode = !geometry && pair;
+  show("tableHint",mode ? "表内 A、B 均值和差值均按共同有效面计算" : "按各分区的有效参考面积加权");
+  const headings = ["解剖区域","参考面积 · mm²","面数"];
+  const unit = units ? " · "+units : "";
+  if (mode) headings.push(runName(0)+unit,runName(1)+unit,"A − B"+unit,"共同有效面积占比");
+  else headings.push("均值"+unit,"有效面积");
+  headings.push("最大 K");
+  const tr = el("tr");
+  for (const col of headings) tr.append(el("th",col));
+  $("head").append(tr);
+  for (const r of R.regions) {
+    const row=el("tr"), td=el("td"), btn=el("button",regionName(r));
+    btn.onclick=()=>selectRegion(r.id);
+    if (+$("region").value===r.id) row.className="active";
+    td.append(btn); row.append(td);
+    const cells = [fmt(r.area0_m2*1e6),r.faces];
+    if (mode) {
+      const m=r.metrics[key];
+      cells.push(...m.common_mean.map(fmt),fmt(m.delta),pct(m.common_fraction));
+    } else {
+      const m=stats(r.charts.flatMap(c=>charts[c]));
+      cells.push(fmt(m.mean),pct(m.valid/m.area));
+    }
+    for (const value of [...cells,fmt(r.max_k)]) row.append(el("td",value));
+    $("body").append(row);
+  }
+}
+function details() {
+  $("clear").hidden = picked<0;
+  $("detail").replaceChildren();
+  if (picked<0) {
+    show("face","面定位");
+    show("detail","点击任一视图中的三角面，查看对应位置、网格节点及指标值。");
+    return;
+  }
+  const i=picked, tri=D.triangles[i], ids=tri.map(n=>D.node_ids[n]);
+  show("face",regionName(regions.get(D.region[i]))+" · 图 "+D.chart[i]+" · 面 "+i);
+  const info = ["节点 "+ids.join(" / "),"面积 "+fmt(D.area0_m2[i]*1e6)+" mm²",
+    "K "+fmt(D.K[i]),"面积倍率 "+fmt(D.area_ratio[i])];
+  if (visibility) info.unshift(visibility);
+  if (!geometry) {
+    S.forEach((s,j)=>{
+      const v=s[key][i];
+      const text=v!==null ? fmt(v)+" "+units : (key==="RRT_Pa_inv" && s.RRT_divergent[i]?"发散":"未定义");
+      info.push(runName(j)+"  "+text);
+    });
+    if (pair && S.every(s=>s[key][i]!==null)) info.push("A − B  "+fmt(S[0][key][i]-S[1][key][i])+" "+units);
+  }
+  for (const text of info) $("detail").append(el("span",text));
+}
+
+// Orthographic software depth buffer. Picking uses exactly the rendered front face.
+function size(canvas) {
+  const ratio=2;
+  const w=canvas.width=Math.max(1,Math.round(canvas.clientWidth*ratio));
+  const h=canvas.height=Math.max(1,Math.round(canvas.clientHeight*ratio));
+  return {w,h,ratio};
+}
+function mark(ctx,t,ratio,scene,pick,w,h) {
+  const x=sum(t.map(v=>v[0]))/3,y=sum(t.map(v=>v[1]))/3;
+  if (scene) {
+    const outside=x<0 || y<0 || x>=w || y>=h;
+    const front=!outside && pick[Math.floor(y)*w+Math.floor(x)]===picked;
+    visibility=outside?"选中面超出三维视野":front?"":"虚线圈为遮挡或细小面的投影";
+    if (outside) return;
+    if (!front) ctx.setLineDash([4*ratio,3*ratio]);
+  }
+  ctx.beginPath();
+  ctx.moveTo(...t[0].slice(0,2));
+  ctx.lineTo(...t[1].slice(0,2));
+  ctx.lineTo(...t[2].slice(0,2));
+  ctx.closePath();
+  if (!scene || !visibility) {ctx.fillStyle="#ff498e";ctx.fill();}
+  ctx.beginPath();ctx.arc(x,y,7*ratio,0,2*Math.PI);
+  ctx.strokeStyle="white";ctx.lineWidth=4*ratio;ctx.stroke();
+  ctx.strokeStyle="#a40049";ctx.lineWidth=2*ratio;ctx.stroke();
+}
+function raster(canvas,ids,project,scene) {
+  const {w,h,ratio}=size(canvas), ctx=canvas.getContext("2d");
+  const image=ctx.createImageData(w,h), zbuf=new Float32Array(w*h).fill(-Infinity);
+  const pick=canvas.pick=new Int32Array(w*h).fill(-1);
+  const mesh=$("edges").checked;
+  let marker;
+  for (const i of ids) {
+    const [a,b,c]=project(i);
+    if (i===picked) marker=[a,b,c];
+    const dx=b[0]-a[0], dy=b[1]-a[1], ex=c[0]-a[0], ey=c[1]-a[1];
+    const den=dx*ey-dy*ex;
+    if (Math.abs(den)<1e-10) continue;
+    const x0=Math.max(0,Math.floor(Math.min(a[0],b[0],c[0])));
+    const x1=Math.min(w-1,Math.ceil(Math.max(a[0],b[0],c[0])));
+    const y0=Math.max(0,Math.floor(Math.min(a[1],b[1],c[1])));
+    const y1=Math.min(h-1,Math.ceil(Math.max(a[1],b[1],c[1])));
+    const muted=scene && !filtered.includes(D.chart[i]);
+    const rgb=muted?[215,224,231]:colors[i];
+    const edge=mesh ? ratio*0.42/Math.abs(den) : 0;
+    const eu=edge*Math.hypot(ex,ey),ev=edge*Math.hypot(dx,dy),ew=edge*Math.hypot(ex-dx,ey-dy);
+    for (let y=y0;y<=y1;y++) for (let x=x0;x<=x1;x++) {
+      const px=x+0.5-a[0], py=y+0.5-a[1];
+      const u=(px*ey-py*ex)/den,v=(py*dx-px*dy)/den,w0=1-u-v;
+      if (u < -1e-9 || v < -1e-9 || w0 < -1e-9) continue;
+      const pos=y*w+x,z=w0*a[2]+u*b[2]+v*c[2];
+      if (z<zbuf[pos]) continue;
+      zbuf[pos]=z; pick[pos]=i;
+      const weight=mesh && (u<eu || v<ev || w0<ew) ? .62 : 1;
+      for (let k=0;k<3;k++) image.data[pos*4+k]=rgb[k]*weight;
+      image.data[pos*4+3]=255;
+    }
+  }
+  ctx.putImageData(image,0,0);
+  if (marker) mark(ctx,marker,ratio,scene,pick,w,h);
+}
+function extent(pts,k) {
+  const v=pts.map(p=>p[k]), lo=minOf(v), hi=maxOf(v);
+  return {mid:(lo+hi)/2,len:hi-lo};
+}
+const box=[0,1,2].map(i=>extent(D.xyz_m,i));
+const pts=D.xyz_m.map(p=>p.map((x,i)=>x-box[i].mid));
+baseYaw=box[0].len<box[1].len ? 1.24 : -.24;
+basePitch=box[2].len<Math.min(box[0].len,box[1].len) ? 1.27 : .16;
+yaw=baseYaw;pitch=basePitch;
+function drawScene() {
+  const canvas=$("space");
+  const w=canvas.clientWidth,h=canvas.clientHeight;
+  const ratio=2;
+  const sy=Math.sin(yaw),cy=Math.cos(yaw),sp=Math.sin(pitch),cp=Math.cos(pitch);
+  const projected=pts.map(([x,y,z])=>{
+    const a=cy*x-sy*y, b=sy*x+cy*y;
+    return [a,-(cp*z+sp*b),sp*z-cp*b];
+  });
+  const isolated=$("isolate").checked && filtered.length<charts.length;
+  const ids=isolated?filtered.flatMap(c=>charts[c]):all;
+  const visible=isolated?ids.flatMap(i=>D.triangles[i].map(j=>projected[j])):projected;
+  const bx=extent(visible,0),by=extent(visible,1);
+  const scale=.88*zoom*ratio*Math.min(w/bx.len,h/by.len);
+  const screen=projected.map(([x,y,z])=>[w*ratio/2+(x-bx.mid)*scale,h*ratio/2+(y-by.mid)*scale,z]);
+  const previous=visibility;
+  visibility="";
+  raster(canvas,ids,i=>D.triangles[i].map(j=>screen[j]),true);
+  if (previous!==visibility) details();
+}
+
+function drawTile({ids,canvas}) {
+  const {w,h}=size(canvas), uv=ids.flatMap(i=>D.uv_m[i]);
+  // Rigid rotation and one uniform scale, including for long thin charts.
+  let best=0,project;
+  for (let n=0;n<36;n++) {
+    const angle=n*Math.PI/36, c=Math.cos(angle),s=Math.sin(angle);
+    const rot=([x,y])=>[x*c-y*s,x*s+y*c];
+    const arr=uv.map(rot), x=extent(arr,0), y=extent(arr,1);
+    const scale=.86*Math.min(w/x.len,h/y.len);
+    if (scale>best) {
+      best=scale;
+      project=p=>{
+        const [u,v]=rot(p);
+        return [w/2+scale*(u-x.mid),h/2-scale*(v-y.mid),0];
+      };
+    }
+  }
+  raster(canvas,ids,i=>D.uv_m[i].map(project),false);
+}
+function draw() {
+  drawScene();
+  tiles.forEach(drawTile);
+  details();
+}
+function resize() {
+  const n=tiles.length, w=$("sheet").clientWidth;
+  const cols=Math.min(n,Math.max(1,Math.min(w>920?4:3,Math.floor(w/168))),
+    n<=4?2:Math.ceil(Math.sqrt(n*1.4)));
+  $("sheet").style.gridTemplateColumns="repeat("+cols+",minmax(0,1fr))";
+  $("sheet").style.gridAutoRows="1fr";
+  draw();
+}
+function refresh(auto=false) {
+  const region=+$("region").value;
+  filtered=focus>=0?[focus]:region<0?charts.map((_,i)=>i):regions.get(region).charts;
+  $("isolateLabel").hidden=filtered.length===charts.length;
+  if (picked>=0 && !filtered.includes(D.chart[picked])) picked=-1;
+  $("back").hidden=focus<0 && region<0;
+  $("sheet").replaceChildren();
+  setScale(auto);
+  tiles=filtered.map(c=>{
+    const ids=charts[c], region=regions.get(D.region[ids[0]]);
+    const tile=el("div",undefined,"tile"), title=el("div");
+    const btn=el("button",regionName(region)+" · "+c);
+    btn.title=focus===c?"返回全部图块":"仅查看此图块";
+    btn.onclick=()=>{
+      focus=focus===c?-1:c;
+      $("region").value=focus<0?-1:region.id;
+      refresh();
+    };
+    title.append(btn,el("small",ids.length+" 面"));
+    const plot=el("div",undefined,"plot"), canvas=el("canvas");
+    canvas.setAttribute("aria-label",btn.textContent+" 展开图");
+    canvas.onclick=e=>pickFace(canvas,e);
+    plot.append(canvas);
+    tile.append(title,plot); $("sheet").append(tile);
+    return {ids,canvas};
+  });
+  updateSummary();
+  resize();
+}
+function selectRegion(id) {
+  focus=-1; $("region").value=id; refresh();
+}
+function pickFace(canvas,event) {
+  const rect=canvas.getBoundingClientRect();
+  const x=Math.floor((event.clientX-rect.left)*canvas.width/rect.width);
+  const y=Math.floor((event.clientY-rect.top)*canvas.height/rect.height);
+  if (x<0 || y<0 || x>=canvas.width || y>=canvas.height) return;
+  picked=canvas.pick[y*canvas.width+x];
+  if (picked>=0 && !filtered.includes(D.chart[picked])) selectRegion(D.region[picked]);
+  else draw();
+}
+let drag=null, queued=false;
+const scene=$("space");
+scene.onpointerdown=e=>{
+  scene.setPointerCapture(e.pointerId);
+  drag={x:e.clientX,y:e.clientY,yaw,pitch,moved:false};
+};
+function queueScene() {
+  if (!queued) requestAnimationFrame(()=>{drawScene();queued=false;});
+  queued=true;
+}
+scene.onpointermove=e=>{
+  if (!drag) return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if (!drag.moved && Math.hypot(dx,dy)<3) return;
+  drag.moved=true;
+  yaw=drag.yaw+dx*.01;
+  pitch=Math.max(-Math.PI/2,Math.min(Math.PI/2,drag.pitch+dy*.01));
+  queueScene();
+};
+scene.onpointercancel=()=>{drag=null;};
+scene.onpointerup=e=>{
+  if (drag && !drag.moved) pickFace(scene,e);
+  drag=null;
+};
+scene.addEventListener("wheel",e=>{
+  e.preventDefault();
+  zoom=Math.max(.5,Math.min(5,zoom*Math.exp(-e.deltaY*.002)));
+  queueScene();
+},{passive:false});
+$("reset").onclick=()=>{
+  picked=-1;zoom=1;yaw=baseYaw;pitch=basePitch;$("isolate").checked=false;selectRegion(-1);
+};
+$("isolate").onchange=()=>{zoom=1;drawScene();};
+$("clear").onclick=()=>{picked=-1;draw();};
+$("region").onchange=()=>selectRegion(+$("region").value);
+$("back").onclick=()=>selectRegion(-1);
+$("metric").onchange=$("run").onchange=()=>refresh(true);
+$("common").onchange=$("log").onchange=()=>refresh();
+$("edges").onchange=draw;
+window.addEventListener("resize",resize);
+refresh(true);
+</script>
+</html>

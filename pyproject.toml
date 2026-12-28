@@ -12,6 +12,7 @@ dependencies = ["numpy>=1.24", "meshio>=5.3.5,<6"]
 
 [project.optional-dependencies]
 hex = ["scipy>=1.10", "libigl>=2.6.3,<3", "vtk>=9.2,<10", "tetgen>=0.8.3,<0.9"]
+image = ["eonmesh[surface]", "scipy>=1.10"]
 surface = ["tetgen>=0.8.3,<0.9", "libigl>=2.6.3,<3"]
 netgen = ["netgen-mesher>=6.2.2506,<7", "libigl>=2.6.3,<3"]
 cad = ["gmsh>=5.0.0,<6", "tetgen>=0.8.3,<0.9"]
@@ -20,9 +21,11 @@ reverse = ["eonmesh[cad]", "scipy>=1.10", "libigl>=2.6.3,<3"]
 vtp = ["eonmesh[surface]", "vtk>=9.2,<10"]
 centerline = ["scipy>=1.10", "scikit-image>=0.22", "vtk>=9.2,<10"]
 dissection = ["scipy>=1.10"]
+atlas = ["scipy>=1.10"]
+anatomy = ["scipy>=1.10", "PyYAML>=6,<7"]
 mmg = ["scipy>=1.10", "libigl>=2.6.3,<3", "pymmg==1.0.0; platform_system=='Linux' and platform_machine=='x86_64'"]
 gui = ["streamlit>=1.60,<2", "plotly>=5.20,<8"]
-all = ["eonmesh[netgen,cad,vtp,centerline,dissection,mmg,gui]"]
+all = ["eonmesh[netgen,cad,vtp,centerline,dissection,atlas,anatomy,mmg,gui]"]
 
 [project.scripts]
 eonmesh = "eonmesh.cli:main"
@@ -34,7 +37,7 @@ packages = ["eonmesh","eonmesh.examples"]
 "eonmesh.examples" = "examples"
 
 [tool.setuptools.package-data]
-"eonmesh" = ["hex_*.cpp"]
+"eonmesh" = ["hex_*.cpp", "wall_atlas.html"]
 "eonmesh.examples" = ["*.json","*.obj","*.brep"]
 
 [tool.ruff]

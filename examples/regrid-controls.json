@@ -1,0 +1,7 @@
+{
+  "method": "diffusion",
+  "remesher": "tetgen",
+  "min_jacobian": 0.55,
+  "min_mean_ratio": 0.05,
+  "max_remeshes": 4
+}

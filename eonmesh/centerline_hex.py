@@ -353,7 +353,7 @@ def fill(p, t, b, size):
     return x, tet.astype(np.int32)
 
 
-def optimize(x, tet, p, t, b):
+def optimize(x, tet, p, t, b, *, min_offset_mm=0.):
     fixed = np.zeros(len(x), np.int32)
     fixed[t[b != WALL]] = 1
     wall = t[b == WALL]
@@ -368,6 +368,7 @@ def optimize(x, tet, p, t, b):
                 p,
                 wall,
                 fixed,
+                np.array([min_offset_mm], dtype="<f8"),
             ]:
                 a.tofile(stream)
         subprocess.run([str(wd / "surface.exe")], cwd=wd, check=True)
@@ -464,7 +465,30 @@ def subdivide(x, tet, wall_xyz, tri, tag, heights):
     )
 
 
-def native_check(v, c, levels, f, m, improve_mm=0):
+def _core_settings(cfg):
+    from .schema import keys, number
+
+    keys(cfg, (), ("passes", "target", "max_edge_fraction", "lock_as_generated"))
+    if type(cfg.get("lock_as_generated", False)) is not bool:
+        raise ValueError("lock_as_generated must be boolean")
+    passes = cfg.get("passes", 3)
+    target = number(cfg.get("target", .4), "target")
+    fraction = number(cfg.get("max_edge_fraction", .25), "max_edge_fraction")
+    if type(passes) is not int or not 1 <= passes <= 20 or target > 1 or fraction > 1:
+        raise ValueError("invalid core smoothing settings")
+    return passes, target, fraction
+
+
+def native_check(v, c, levels, f, m, improve_mm=0, *, core_smoothing=None, unlayered=False,
+                 min_offset_mm=0.):
+    operation = round(improve_mm * 1e6)
+    if core_smoothing is not None:
+        if improve_mm:
+            raise ValueError("choose either column or fixed core smoothing")
+        passes, target, fraction = _core_settings(core_smoothing)
+        operation = -passes
+    elif improve_mm < 0:
+        raise ValueError("invalid layer depth")
     if (
         v.ndim != 2
         or v.shape[1] != 3
@@ -488,15 +512,25 @@ def native_check(v, c, levels, f, m, improve_mm=0):
         wd = Path(tmp)
         compile_helper(wd, "check")
         with (wd / "check.bin").open("wb") as stream:
-            np.array([len(v), len(c), len(f), round(improve_mm * 1e6)], "<i4").tofile(stream)
+            np.array([len(v), len(c), len(f), operation], "<i4").tofile(stream)
             v.astype("<f8", copy=False).tofile(stream)
             for array in (c, levels, f, m):
                 array.astype("<i4", copy=False).tofile(stream)
+            np.array([int(unlayered)], "<i4").tofile(stream)
+            if core_smoothing is not None:
+                np.array([target, fraction], "<f8").tofile(stream)
+            elif operation:
+                np.array([min_offset_mm], "<f8").tofile(stream)
         run = subprocess.run([str(wd / "surface.exe")], cwd=wd, capture_output=True)
         if run.returncode:
             raise ValueError("Hex audit failed: " + run.stderr.decode(errors="replace"))
-        if improve_mm:
-            return np.fromfile(wd / "moved.bin", dtype="<f8").reshape(v.shape)
+        if operation:
+            moved = np.fromfile(wd / "moved.bin", dtype="<f8").reshape(v.shape)
+            if core_smoothing is not None:
+                locked = np.union1d(f, c[levels > 0])
+                if not np.array_equal(moved[locked], v[locked]):
+                    raise ValueError("core smoothing changed protected nodes")
+            return moved
         return np.fromfile(wd / "quality.bin", dtype="<f8").reshape(len(c), 5)
 
 
@@ -687,11 +721,26 @@ def metrics(v, c, levels, f, m, values):
             length[inner] = length[outer] + height
         by_layer.append(row)
     report["layers"] = by_layer
-    report["total_thickness_mm"] = summary(length[inner])
+    if report["layer_count"]:
+        report["total_thickness_mm"] = summary(length[inner])
     return report
 
 
-def export(out, v, c, levels, f, m, a, caps):
+def _spacing(v, c, levels, f, m, cfg):
+    from .wall_spacing import audit
+
+    mask = levels > 0
+    report, fields = audit(v, f[m == WALL], c[mask], cfg["layers"], cfg["first_mm"],
+                           cfg["growth"], cfg.get("wall_spacing", {}), levels=levels[mask])
+    data = {}
+    for name, values in fields.items():
+        array = np.full(len(m), -1, dtype=values.dtype)
+        array[m == WALL] = values
+        data[name] = [array]
+    return report, data
+
+
+def export(out, v, c, levels, f, m, a, caps, *, wall_data=None):
     import meshio
 
     # Output coordinates in SI. Quality arrays with mm units are explicitly named.
@@ -727,14 +776,14 @@ def export(out, v, c, levels, f, m, a, caps):
         meshio.Mesh(
             xyz[ids],
             [("quad", rev.reshape(-1, 4))],
-            cell_data={"BoundaryID": [m]},
+            cell_data={"BoundaryID": [m], **(wall_data or {})},
             point_data={"VolumePointID": ids},
         ),
         binary=True,
     )
 
 
-def readback(out):
+def readback(out, *, wall_data=None):
     import meshio
 
     mesh = meshio.read(out / "fluid.msh", file_format="gmsh")
@@ -746,6 +795,10 @@ def readback(out):
         or [block.type for block in bd.cells] != ["quad"]
     ):
         raise ValueError("Only Hex8 volumes and Quad4 boundary faces are permitted")
+    if wall_data is not None:
+        for name, values in wall_data.items():
+            if name not in bd.cell_data or not np.array_equal(values[0], bd.cell_data[name][0]):
+                raise ValueError("wall spacing VTU mismatch")
     f, c = [block.data for block in mesh.cells]
     m, region = mesh.cell_data["gmsh:physical"]
     ids = bd.point_data["VolumePointID"]
@@ -770,7 +823,8 @@ def sha(path):
 
 
 def verify(out):
-    from .config import load_json
+    from .bundle_io import _consistent, _read
+    from .config import load_json, number
 
     out = Path(out)
     r = load_json(out / "quality.json")
@@ -778,13 +832,52 @@ def verify(out):
         if sha(out / name) != r["sha256"][name]:
             raise ValueError("Checksum mismatch for " + name)
     v, c, levels, f, m = readback(out)
-    a = native_check(v, c, levels, f, m)
+    swept = r.get("generator") == "sweep-hex"
+    if swept:
+        from .sweep_hex import generate
+
+        expected = generate(r["settings"])
+        if (not np.allclose(expected[0], v, rtol=0, atol=1.e-10)
+                or any(not np.array_equal(a, b) for a, b in zip(expected[1:], (c, levels, f, m)))):
+            raise ValueError("swept block differs from recipe")
+    a = native_check(v, c, levels, f, m, unlayered=swept)
     test = metrics(v, c, levels, f, m, a)
     for key in ("hex8", "points", "quad4", "layer_hex8", "layer_count", "below_020"):
         if test[key] != r[key]:
             raise ValueError("Unexpected " + key)
     if not np.isclose(test["volume_mm3"], r["volume_mm3"], rtol=1.0e-10):
         raise ValueError("Volume mismatch")
+    cfg = r.get("settings", {})
+    if "core_smoothing" in cfg or "core_moved_nodes" in r:
+        name = "core_before_mm.npy"
+        if sha(out / name) != r["sha256"][name]:
+            raise ValueError("core smoothing input checksum mismatch")
+        before = np.load(out / name, allow_pickle=False)
+        replay = native_check(before, c, levels, f, m, core_smoothing=cfg["core_smoothing"])
+        test["core_moved_nodes"] = int(np.any(before != replay, axis=1).sum())
+        if (test["core_moved_nodes"] != r["core_moved_nodes"]
+                or not np.allclose(replay, v, atol=1.e-10, rtol=0)):
+            raise ValueError("core smoothing replay mismatch")
+    target = number(cfg.get("min_scaled_jacobian", 0.2), "min_scaled_jacobian")
+    if a[:, 0].min() + 1e-12 < target:
+        raise ValueError("Minimum scaled Jacobian below recipe target")
+    for key in ("corner_scaled_jacobian", "edge_ratio"):
+        for name, value in test[key].items():
+            if not np.isclose(value, r[key][name], rtol=1e-9, atol=1e-12):
+                raise ValueError("Hex8 distribution mismatch: " + key)
+    fields = _read(out / "fluid.vtu").cell_data
+    for key, column in (("ScaledJacobian", 0), ("Volume_mm3", 1), ("EdgeRatio", 2),
+                        ("JacobianLowerBound_mm3", 4)):
+        if key not in fields or not np.allclose(fields[key][0], a[:, column], rtol=2e-6, atol=0):
+            raise ValueError("Hex8 quality field mismatch: " + key)
+    boundary = _read(out / "boundaries.vtu")
+    if "wall_spacing" in r or "wall_spacing" in cfg or "SpacingPass" in boundary.cell_data:
+        test["wall_spacing"], data = _spacing(v, c, levels, f, m, cfg)
+        if (not _consistent(r.get("wall_spacing"), test["wall_spacing"])
+                or any(name not in boundary.cell_data or
+                       not np.array_equal(boundary.cell_data[name][0], values[0])
+                       for name, values in data.items())):
+            raise ValueError("wall spacing evidence mismatch")
     return test
 
 
@@ -808,8 +901,14 @@ def build(recipe, out):
             "layers",
             "growth",
         ),
-        ("tears", "refit_mm", "min_scaled_jacobian"),
+        ("tears", "refit_mm", "min_scaled_jacobian", "wall_spacing", "core_smoothing",
+         "min_offset_fraction"),
     )
+    from .wall_spacing import settings as spacing_settings
+
+    spacing_settings(cfg.get("wall_spacing", {}))
+    if "core_smoothing" in cfg:
+        _core_settings(cfg["core_smoothing"])
     src = {k: recipe.parent / cfg[k] for k in ("stl", "centerlines", "ports", "tears") if k in cfg}
     size, local, first, growth = [
         number(cfg[k], k) for k in ("macro_size_mm", "link_size_mm", "first_mm", "growth")
@@ -822,6 +921,11 @@ def build(recipe, out):
     if not 1.0e-5 < depth < 1000:
         raise ValueError("Layer stack outside supported range in mm")
     target = number(cfg.get("min_scaled_jacobian", 0.2), "min_scaled_jacobian")
+    offset_floor = number(cfg.get("min_offset_fraction", 0), "min_offset_fraction", positive=False)
+    if not 0 <= offset_floor <= 1:
+        raise ValueError("min_offset_fraction must be in [0,1]")
+    if target > 1:
+        raise ValueError("min_scaled_jacobian cannot exceed 1")
     refit = number(cfg.get("refit_mm", 0.30), "refit_mm")
     out = Path(out)
     if out.exists():
@@ -840,15 +944,21 @@ def build(recipe, out):
     check_intersections(core, t, "offset")
     print("Building and optimizing the core...", flush=True)
     x, tet = fill(core, t, b, size)
-    x = optimize(x, tet, p, t, b)
+    x = optimize(x, tet, p, t, b, min_offset_mm=depth*offset_floor)
     check_intersections(x[: len(p)], t, "optimized offset")
     y, c, levels, q, m = subdivide(x, tet, p, t, b, heights)
     print("Checking", len(c), "Hex8 and", len(q), "boundary quads...", flush=True)
-    y = native_check(y, c, levels, q, m, depth)
+    if not cfg.get("core_smoothing", {}).get("lock_as_generated", False):
+        y = native_check(y, c, levels, q, m, depth, min_offset_mm=depth*offset_floor)
+    if "core_smoothing" in cfg:
+        original = y
+        y = native_check(y, c, levels, q, m, core_smoothing=cfg["core_smoothing"])
     a = native_check(y, c, levels, q, m)
     r = metrics(y, c, levels, q, m, a)
     if a[:, 0].min() < target:
         raise ValueError(f"Minimum corner scaled Jacobian {a[:, 0].min():.6g} below {target}")
+    # Use the exact SI round trip for reproducible extrema on symmetric walls.
+    r["wall_spacing"], wall_data = _spacing(y * 0.001 * 1000, c, levels, q, m, cfg)
     r["geometry"] = geometry(y, q, m, (v, f), src["centerlines"], caps, tears)
     r["volume_error_pct"] = 100 * (r["volume_mm3"] / r["geometry"]["stl_volume_mm3"] - 1)
     r["settings"] = {k: w for k, w in cfg.items() if k not in src}
@@ -859,8 +969,11 @@ def build(recipe, out):
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".hex-") as tmp:
         wd = Path(tmp) / "bundle"
         wd.mkdir()
-        export(wd, y, c, levels, q, m, a, caps)
-        rv, rc, rl, rf, rm = readback(wd)
+        if "core_smoothing" in cfg:
+            np.save(wd / "core_before_mm.npy", original, allow_pickle=False)
+            r["core_moved_nodes"] = int(np.any(original != y, axis=1).sum())
+        export(wd, y, c, levels, q, m, a, caps, wall_data=wall_data)
+        rv, rc, rl, rf, rm = readback(wd, wall_data=wall_data)
         if not (
             np.allclose(rv, y, rtol=0, atol=1.0e-10)
             and all(np.array_equal(u, w) for u, w in [(rc, c), (rl, levels), (rf, q), (rm, m)])

@@ -41,6 +41,13 @@ if reverse_mode:
         st.error(str(exc))
     st.stop()
 with st.sidebar:
+    image_mode = st.toggle("影像标签建网", key="image-mode")
+if image_mode:
+    from eonmesh.image_gui import draw
+
+    draw()
+    st.stop()
+with st.sidebar:
     default = "direct-fsi" if find_spec("gmsh") and find_spec("scipy") else "tube-fsi"
     if all(find_spec(name) for name in ("gmsh", "tetgen", "scipy", "igl")):
         default = "gmsh-tetgen-fsi"
@@ -79,7 +86,8 @@ with st.sidebar:
             except (ValueError, TypeError, KeyError):
                 st.error("请先检查几何配方的 JSON 格式。")
                 st.stop()
-    if sample in ("branch-fsi", "vmtk-branch-fsi", "surface-fsi"):
+    if sample in ("branch-fsi", "vmtk-branch-fsi", "surface-fsi", "resolution-fsi", "branch-resolution-fsi",
+                   "stair-fsi", "branch-front-fsi", "branch-tips-fsi", "remesh-fsi", "branch-remesh-fsi", "wrapped-lumen"):
         fill = st.selectbox("内部体填充", ["使用配方设置", "TetGen", "并行 Delaunay · Gmsh 5"],
                             key="fill-" + sample)
         if fill != "使用配方设置":
@@ -96,7 +104,7 @@ with st.sidebar:
                     g.pop("max_volume", None)
                     g.pop("min_ratio", None)
                     g.update(backend="pdel3d", size=st.number_input(
-                        "核心目标边长（配方单位）", value=float(g.get("size", 0.24 if sample == "vmtk-branch-fsi" else 0.5)),
+                        "核心目标边长（配方单位）", value=float(g.get("size", 0.24 if sample in ("vmtk-branch-fsi", "branch-resolution-fsi", "branch-front-fsi", "branch-tips-fsi", "branch-remesh-fsi") else 0.5)),
                         min_value=1e-12, format="%.6g", key="size-" + sample),
                         threads=st.number_input("Gmsh 线程数", min_value=1, max_value=1024,
                                                 value=4, key="threads-" + sample))
@@ -169,7 +177,7 @@ if "wedges" in report:
     metrics.insert(2, ("棱柱", f"{report['wedges']:,}"))
 for col, (name, value) in zip(st.columns(len(metrics)), metrics):
     col.metric(name, value)
-mesh_tab, report_tab = st.tabs(["三维网格", "质量报告"])
+mesh_tab, report_tab, tools_tab = st.tabs(["三维网格", "质量报告", "网格处理"])
 with mesh_tab:
     views = {"分域剖视": "RegionID", "边界标签": "BoundaryID"}
     if "LayerID" in data["mesh"].cell_data:
@@ -212,6 +220,11 @@ with report_tab:
                       ("layer_opt", "切向质量与层柱重构")):
         if key in data.get("operations", {}):
             st.write(name)
+            if key == "repair":
+                receipt = data["operations"][key]
+                left, right = st.columns(2)
+                left.metric("固定节点", f"{receipt['locked_nodes']:,}")
+                right.metric("移动节点", f"{receipt['moved_nodes']:,}")
             st.json(data["operations"][key], expanded=1)
     st.write("四面体角度质量 · 分域与解剖分区")
     if any(block.type != "tetra" for block in data["mesh"].cells):
@@ -243,6 +256,14 @@ with report_tab:
         st.json(data["surface_stages"], expanded=2)
     if data.get("prisms"):
         st.write("棱柱层质量与修复记录")
+        spacing = data["prisms"].get("wall_spacing")
+        if spacing:
+            first = spacing["layers"][0]
+            left, center, right = st.columns(3)
+            left.metric("达标壁面占比", f"{spacing['face_coverage']:.2%}")
+            center.metric("最小法向首层高度", f"{first['normal_height_mm']['min']:.5g} mm")
+            right.metric("首层最大偏斜角", f"{first['angle_deg']['max']:.2f}°")
+            st.caption("按壁面角点法向测量。达标比例按壁面片数量计算。")
         st.json(data["prisms"], expanded=2)
     if data["adapt"]:
         st.write("MMG3D 适配前后")
@@ -256,6 +277,10 @@ with report_tab:
         right.metric("平均 Mean Ratio", f"{b['mean']:.5f}", f"{b['mean']-a['mean']:+.5f}")
         st.json(pde, expanded=2)
     st.json(report, expanded=2)
+with tools_tab:
+    from eonmesh.workbench_tools import draw
+
+    draw(data, identity, sample)
 st.download_button(
     "下载已校验的网格包",
     data["zip"],

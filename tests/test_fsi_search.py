@@ -22,6 +22,15 @@ class FsiSearchTests(unittest.TestCase):
             with self.assertRaises(ValueError):_name(value)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/"file").touch()
-            self.assertEqual(_relative(root,"file"),root/"file")
+            self.assertEqual(_relative(root,"file"),root.resolve()/"file")
             for value in ("/tmp","../x"):
                 with self.assertRaises(ValueError):_relative(root,value)
+
+    def test_artifact_cannot_escape_through_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/"archive"
+            root.mkdir()
+            (root/"child").symlink_to(root.parent, target_is_directory=True)
+            (root.parent/"file").touch()
+            with self.assertRaisesRegex(ValueError,"escapes root"):
+                _relative(root,"child/file")

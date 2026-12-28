@@ -17,19 +17,69 @@ def controls(config, ratio):
     if "feedback_guard" in config:
         raise ValueError("branch_repair and feedback_guard are mutually exclusive")
     guard = config["branch_repair"]
-    keys(guard, (), ("shrink_factor", "min_fraction", "max_retries", "min_cosine"))
+    keys(guard, (), ("shrink_factor", "min_fraction", "max_retries", "min_cosine", "balance_above_deg"))
     floor = number(guard.get("min_cosine", .02), "branch_repair.min_cosine")
     if floor >= 1:
         raise ValueError("branch_repair.min_cosine must be in (0,1)")
-    policy = settings({**{k: v for k, v in guard.items() if k != "min_cosine"},
+    policy = settings({**{k: v for k, v in guard.items() if k not in ("min_cosine", "balance_above_deg")},
                        "max_neighbor_ratio": ratio})
     if "clearance_guard" in config:
         policy["min_fraction"] = max(
             policy["min_fraction"], clearance_settings(config["clearance_guard"])["min_fraction"])
+    if "balance_above_deg" in guard:
+        angle = number(guard["balance_above_deg"], "balance_above_deg", positive=False)
+        if not 0 <= angle <= 90:
+            raise ValueError("balance_above_deg must be in [0,90]")
+        policy["balance_above_deg"] = angle
     return dict(policy, min_cosine=floor)
 
 
-def _directions(p, wall, nodes, planes, smoothing, floor):
+def _balance(out, local, normals, tangent, threshold):
+    """Improve worst incident cosines by minimizing norm in each normal hull.
+
+    Project face normals onto the permitted subspace first. A minimum-norm
+    convex combination gives the max-min direction when the hull excludes
+    zero. Keep the best *measured* candidate during bounded Frank-Wolfe steps.
+    """
+    ids = local.ravel()
+    face = np.repeat(normals, 3, axis=0)
+    plane = tangent[ids]
+    face -= np.einsum("ij,ij->i", face, plane)[:, None]*plane
+    rows = np.arange(len(ids))
+    guess = np.zeros_like(out)
+    np.add.at(guess, ids, face)
+    guess /= np.bincount(ids)[:, None]
+    best = np.full(len(out), np.inf)
+    np.minimum.at(best, ids, np.einsum("ij,ij->i", face, out[ids]))
+    changed = np.zeros(len(out), dtype=bool)
+    active = best < np.cos(np.radians(threshold))
+    if not active.any():
+        return changed
+    for _ in range(32):
+        dot = np.einsum("ij,ij->i", face, guess[ids])
+        low = np.full(len(out), np.inf)
+        np.minimum.at(low, ids, dot)
+        length = np.linalg.norm(guess, axis=1)
+        score = np.divide(low, length, out=np.full_like(low, -np.inf), where=length > 1.e-14)
+        improve = active & (score > best + 1.e-10)
+        out[improve] = guess[improve]/length[improve, None]
+        best[improve] = score[improve]
+        changed |= improve
+        gap = length**2-low
+        if gap[active].max() < 1.e-10:
+            break
+        # Break ties in input order for reproducible geometric replay.
+        hit = dot == low[ids]
+        worst = np.full(len(out), len(ids))
+        np.minimum.at(worst, ids[hit], rows[hit])
+        step = face[worst]-guess
+        norm2 = np.einsum("ij,ij->i", step, step)
+        alpha = np.divide(gap, norm2, out=np.zeros_like(gap), where=norm2 > 1.e-20)
+        guess += np.clip(alpha, 0., 1.)[:, None]*step
+    return changed
+
+
+def _directions(p, wall, nodes, planes, smoothing, floor, balance=None):
     """Project the smoothed angle average into the incident normal half-spaces."""
     from .surface import _directions as average
     from .surface import normals
@@ -43,7 +93,8 @@ def _directions(p, wall, nodes, planes, smoothing, floor):
         tangent[np.searchsorted(nodes, rim)] = normal
     # Correct the worst incident constraint of each affected vertex at once.
     # Projecting the gradient too keeps all corrections in the port plane.
-    changed = np.zeros(len(nodes), dtype=bool)
+    changed = (_balance(out, local, n, tangent, balance) if balance is not None
+               else np.zeros(len(nodes), dtype=bool))
     for _ in range(64):
         dot = np.einsum("ijk,ik->ij", out[local], n)
         face, corner = np.nonzero(dot < floor)
@@ -141,7 +192,8 @@ def repair(points, faces, tags, config, scale, *, replay=None):
     if work*(policy["max_retries"]+1) > 4000000:
         raise ValueError("branch_repair swept layer work budget exceeded")
     check_intersections(p, f, context="branch source")
-    d, corrected, cosine = _directions(p, wall, nodes, planes, smoothing, policy["min_cosine"])
+    d, corrected, cosine = _directions(p, wall, nodes, planes, smoothing, policy["min_cosine"],
+                                      policy.get("balance_above_deg"))
     initial, rays = requested, None
     if "clearance_guard" in config:
         initial, rays = limit(p*scale/scale, wall, nodes, d, requested, config["clearance_guard"],

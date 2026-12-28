@@ -1,0 +1,8 @@
+{
+  "split_nonconvex": false,
+  "optimization": {
+    "passes": 3, "collapse_below": 0.6, "max_collapses": 80, "max_moves": 500,
+    "min_triangle_quality": 0.2, "min_fan_quality": 0.04,
+    "cosine_target": 0.1, "required_min_cosine": 0.01, "orthogonal_passes": 3
+  }
+}

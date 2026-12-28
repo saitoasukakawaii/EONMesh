@@ -42,6 +42,19 @@ def _branch():
 
 
 class BranchRepairTests(unittest.TestCase):
+    def test_balance_worst_normals_and_preserve_acceptable_nodes(self):
+        from eonmesh.layer_branch import _balance
+
+        # At node zero the angular bisector is 30 degrees from each normal.
+        normals = np.array([[1.,0,0],[.5,np.sqrt(.75),0.]])
+        local = np.array([[0,1,2],[0,3,4]])
+        directions = normals[[0,0,0,1,1]].copy()
+        changed = _balance(directions, local, normals, np.zeros_like(directions), 40)
+        np.testing.assert_array_equal(changed, [True,False,False,False,False])
+        np.testing.assert_allclose(directions[0], [np.sqrt(.75),.5,0.])
+        with self.assertRaisesRegex(ValueError, "balance_above_deg"):
+            settings(dict(thickness=.5, layers=2, branch_repair={"balance_above_deg": 91}))
+
     def test_validation(self):
         base = dict(thickness=.5, layers=2, branch_repair={})
         self.assertEqual(settings(base)[1], 1.5)

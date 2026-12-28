@@ -130,6 +130,7 @@ def _relative(root,value):
     path=PurePosixPath(value)
     if path.is_absolute() or ".." in path.parts:
         raise ValueError("artifact path escapes root")
+    root=Path(root).resolve(strict=True)
     actual=(root/Path(*path.parts)).resolve(strict=True)
     if actual!=root and root not in actual.parents:raise ValueError("artifact path escapes root")
     return actual

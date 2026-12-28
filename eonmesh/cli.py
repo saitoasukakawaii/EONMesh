@@ -17,14 +17,48 @@ def main(argv=None):
     hex_build = commands.add_parser("centerline-hex", help="build layered all-Hex8 lumen mesh")
     hex_build.add_argument("recipe", type=Path)
     hex_build.add_argument("-o", "--out", type=Path, required=True)
+    voxel = commands.add_parser("voxel-hex", help="shared Hex8 cells from image labels")
+    voxel.add_argument("image", type=Path)
+    voxel.add_argument("-o", "--out", type=Path, required=True)
+    sweep = commands.add_parser("sweep-hex", help="sweep matched four-sided sections to Hex8")
+    sweep.add_argument("recipe", type=Path)
+    sweep.add_argument("-o", "--out", type=Path, required=True)
     hex_verify = commands.add_parser("centerline-hex-check", help="verify Hex8 bundle")
     hex_verify.add_argument("out", type=Path)
+    quadratic = commands.add_parser("quadratic-tet", help="create and verify shared Tet10 geometry")
+    quadratic.add_argument("source", type=Path, help="verified Tet4 reference bundle")
+    quadratic.add_argument("--prescription", type=Path, help="NPZ with edges and targets_m")
+    quadratic.add_argument("--max-relaxation-m", type=float, default=0.)
+    quadratic.add_argument("-o", "--out", type=Path, required=True)
+    study = commands.add_parser("mesh-study", help="compare directional CFD or FSI observations")
+    study.add_argument("spec", type=Path)
+    study.add_argument("--strict", action="store_true", help="fail if tolerances are not met")
+    motion = commands.add_parser("move-tet", help="extend prescribed boundary motion through Tet4")
+    motion.add_argument("source", type=Path, help="verified reference bundle")
+    motion.add_argument("motion", type=Path, help="NPZ with node_ids and displacement_m")
+    motion.add_argument("--method", choices=("spring", "diffusion", "elasticity", "rbf"),
+                        default="diffusion")
+    motion.add_argument("--min-jacobian", type=float, default=.01)
+    motion.add_argument("--min-mean-ratio", type=float, default=0.)
+    motion.add_argument("-o", "--out", type=Path, required=True)
     inspect = commands.add_parser("inspect", help="list surface openings or CAD entity IDs")
     inspect.add_argument("path", type=Path)
     inspect.add_argument("--units", choices=SCALES, default="mm", help="input units for CAD")
     ports = commands.add_parser("wall-ports", help="inspect a closed hollow wall STL")
     ports.add_argument("path", type=Path)
     ports.add_argument("--units", choices=SCALES, default="mm")
+    atlas = commands.add_parser("wall-atlas", help="flatten EONSim Tri3 wall results for review")
+    atlas.add_argument("mesh", type=Path, help="reference fluid.msh (ASCII Gmsh 2.2, metres)")
+    atlas.add_argument("--wall", type=Path, nargs="+", required=True, help="all wall rank CSVs")
+    atlas.add_argument("--compare", type=Path, nargs="+", help="second run on the same mesh")
+    atlas.add_argument("--label", default="A", help="first run name")
+    atlas.add_argument("--compare-label", default="B", help="second run name")
+    atlas.add_argument("--anatomy", type=Path, help="anatomy.json or dissection.json")
+    atlas.add_argument("--wall-tag", type=int, help="expected Gmsh wall physical ID")
+    atlas.add_argument("--step", type=int, help="select one step if CSVs contain several")
+    atlas.add_argument("--max-k", type=float, default=2.5, help="maximum principal stretch ratio")
+    atlas.add_argument("--vtu", action="store_true", help="write planar fields for EONStudio")
+    atlas.add_argument("-o", "--out", type=Path, required=True, help="new output directory")
     review = commands.add_parser("reverse-check", help="check reconstruction files and mesh")
     review.add_argument("path", type=Path)
     review.add_argument("--source", type=Path, help="also verify the input STL checksum")
@@ -213,12 +247,61 @@ def main(argv=None):
     curved.add_argument("-o", "--out", type=Path, required=True)
     gui = commands.add_parser("gui", help="open the local interactive 3D mesh workbench")
     gui.add_argument("--port", type=int, default=8501)
+    from . import advanced_cli
+
+    advanced_cli.register(commands)
     args = parser.parse_args(argv)
     try:
-        if args.command in ("centerline-hex", "centerline-hex-check"):
+        if hasattr(args, "advanced"):
+            return args.advanced(args)
+        if args.command == "voxel-hex":
+            from .voxel_hex import export
+
+            report = export(args.image, args.out)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command == "quadratic-tet":
+            from .quadratic_tet import export
+
+            report = export(args.source, args.out, prescription=args.prescription,
+                            max_relaxation_m=args.max_relaxation_m)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0
+        if args.command == "mesh-study":
+            from .mesh_study import compare
+            from .schema import load_json
+
+            result = compare(load_json(args.spec))
+            print(json.dumps(result, indent=2, allow_nan=False))
+            return int(args.strict and not result["passed"])
+        if args.command == "move-tet":
+            from .ale_motion import export
+
+            report = export(args.source, args.motion, args.out, method=args.method,
+                            min_jacobian=args.min_jacobian, min_mean_ratio=args.min_mean_ratio)
+            print(f"OK {args.out} | {len(report['frames'])} frames | "
+                  f"min swept Jacobian {report['worst_swept_jacobian']:.6g}")
+            return 0
+        if args.command == "wall-atlas":
+            from .wall_atlas import export_atlas
+
+            report = export_atlas(
+                args.mesh, args.wall, args.out, compare=args.compare, step=args.step,
+                wall_tag=args.wall_tag, anatomy=args.anatomy, max_k=args.max_k,
+                label=args.label, compare_label=args.compare_label, vtu=args.vtu,
+            )
+            print(json.dumps({key: report[key] for key in (
+                "wall_tag", "faces", "charts", "area0_m2", "max_k", "p95_k"
+            )}, indent=2, allow_nan=False))
+            return 0
+        if args.command in ("centerline-hex", "centerline-hex-check", "sweep-hex"):
             from . import centerline_hex
 
-            if args.command == "centerline-hex":
+            if args.command == "sweep-hex":
+                from . import sweep_hex
+
+                result = sweep_hex.build(args.recipe, args.out)
+            elif args.command == "centerline-hex":
                 result = centerline_hex.build(args.recipe, args.out)
             else:
                 result = centerline_hex.verify(args.out)

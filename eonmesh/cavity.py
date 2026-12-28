@@ -3,7 +3,7 @@ from itertools import combinations
 import numpy as np
 
 from .quality import analyze, _tet_face_order, _face_vertices, _metrics
-from .config import keys, number
+from .schema import keys, number
 
 
 def oriented(points,cells):

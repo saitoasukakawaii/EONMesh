@@ -158,7 +158,7 @@ class NonnestedRestartTests(unittest.TestCase):
     def test_packed_target_replay_integrity_and_hash_bound(self):
         for ranks in (1,3):
             with self.subTest(ranks=ranks), tempfile.TemporaryDirectory() as tmp:
-                root=Path(tmp);source=mesh(root,"source",False);target=mesh(root,"target",True)
+                root=Path(tmp).resolve();source=mesh(root,"source",False);target=mesh(root,"target",True)
                 old,new=_load(source),_load(target)
                 sp,tp,ck=root/"sp",root/"tp",root/"ck"
                 partition(sp,old);synthetic_packed_partition(tp,new,ranks)

@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations
 import numpy as np
 
+from .tet_star import _children, edge_sets
 from .quality import analyze, _metrics
 
 EDGES=np.array(list(combinations(range(4),2)))
@@ -27,14 +28,6 @@ def settings(cfg):
     return {"max_edges":n,"min_quality":floor,"parts":parts,"workers":workers,"edge_policy":policy}
 
 
-def _children(cells,edge,mid):
-    u,v=edge
-    a=cells.copy();b=cells.copy()
-    a[a==v]=mid
-    b[b==u]=mid
-    return np.stack((a,b),axis=1).reshape(-1,4)
-
-
 def evaluate_star(task):
     """Pure local task, suitable for a thread or a remote MPI worker."""
     edge,ids,xyz,local,local_edge,middle,parent_volumes,floor=task
@@ -47,15 +40,6 @@ def evaluate_star(task):
                                 parent_volumes,rtol=1e-12,atol=0):
         return None
     return edge,ids,middle
-
-
-def edge_sets(analysis):
-    """Physical exterior and material-interface edge identities."""
-    exterior={tuple(sorted(e)) for f in analysis.faces[analysis.neighbors<0].tolist()
-              for e in combinations(f,2)}
-    interface={tuple(sorted(e)) for f in analysis.faces[analysis.neighbors>=0].tolist()
-               for e in combinations(f,2)}
-    return exterior,interface
 
 
 def eligible(edge,exterior,interface,policy):
