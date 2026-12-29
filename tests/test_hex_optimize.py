@@ -11,13 +11,15 @@ from pathlib import Path
 
 import numpy as np
 
-from eonmesh import centerline_hex as hx
-from eonmesh import hex_layers as hl
-from eonmesh import hex_optimize as opt
-from eonmesh import hex_quality as hq
+has_scipy = find_spec("scipy") is not None
+if has_scipy:
+    from eonmesh import centerline_hex as hx
+    from eonmesh import hex_layers as hl
+    from eonmesh import hex_optimize as opt
+    from eonmesh import hex_quality as hq
 
 compiler = bool(shutil.which("g++"))
-has_hex = compiler and all(find_spec(k) for k in ("scipy", "vtk", "igl"))
+has_hex = has_scipy and compiler and all(find_spec(k) for k in ("vtk", "igl"))
 UNIT = np.array(
     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
     dtype=float,
@@ -44,6 +46,7 @@ def tube(design, perturb=False):
     return hl.stack(v, c, w, x, f, m, design.heights(np.full(len(x), design.depth_mm)))
 
 
+@unittest.skipUnless(has_scipy, "SciPy required")
 class LayerTest(unittest.TestCase):
     def test_exact_geometric_and_constricted(self):
         profile = hl.LayerDesign()
@@ -103,7 +106,6 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(report["metrics"]["Shape"]["general"]["n"], 3)
         self.assertEqual(report["counts"]["fsi"]["layers"]["failed"], 1)
 
-    @unittest.skipUnless(find_spec("scipy"), "SciPy required")
     def test_transition_has_only_shared_quads(self):
         from eonmesh.hex_sections import Section, connect
 
@@ -132,7 +134,7 @@ class LayerTest(unittest.TestCase):
             connect(a, Section(12, 6, 2), [1, 2])
 
 
-@unittest.skipUnless(compiler, "C++17 required")
+@unittest.skipUnless(has_scipy and compiler, "C++17 and SciPy required")
 class SolverTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

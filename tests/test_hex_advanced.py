@@ -11,13 +11,14 @@ from pathlib import Path
 
 import numpy as np
 
-from eonmesh import centerline_hex as hx
-from eonmesh import hex_layers as hl
-from eonmesh import hex_topology as ht
-from eonmesh import hex_variational as hv
-
 HAS_Q1 = shutil.which("g++") is not None and find_spec("scipy") is not None
 HAS_HEX = HAS_Q1 and all(find_spec(k) for k in ("vtk", "igl", "meshio"))
+
+if HAS_Q1:
+    from eonmesh import centerline_hex as hx
+    from eonmesh import hex_layers as hl
+    from eonmesh import hex_topology as ht
+    from eonmesh import hex_variational as hv
 
 
 def lattice(n):
@@ -588,7 +589,7 @@ class BundleTest(unittest.TestCase):
             ha.adapt(args, method="multigrid", levels=1)
 
 
-@unittest.skipUnless(HAS_Q1, "needs C++17")
+@unittest.skipUnless(HAS_Q1, "needs C++17 and SciPy")
 class PhysicalFitTest(unittest.TestCase):
     def test_projected_slide_guards(self):
         from eonmesh import hex_bundle as hb
