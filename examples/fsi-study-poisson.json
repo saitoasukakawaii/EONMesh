@@ -1,0 +1,72 @@
+{
+  "mesh": {
+    "geometry": {
+      "boundary_layer": {
+        "growth": 1.0,
+        "layers": 2,
+        "thickness": 0.1,
+        "wall_spacing": {
+          "max_angle_deg": 40,
+          "max_growth_error": 0.01,
+          "min_coverage": 0.95,
+          "min_first_fraction": 0.75
+        }
+      },
+      "max_volume": 0.4,
+      "path": "lumen.obj",
+      "ports": [{"id": 1, "tag": 1}, {"id": 2, "tag": 2}],
+      "surface_size": {"max_size": 1.55, "min_size": 1.55},
+      "type": "surface",
+      "wall": {"layers": 2, "normal_source": "reference", "thickness": 0.3}
+    },
+    "repair": {
+      "max_edge_fraction": 0.2,
+      "max_moves": 100,
+      "methods": ["volume", "circumcenter", "laplacian"],
+      "objective": "skewness",
+      "passes": 2,
+      "regions": [10],
+      "target": 0.65
+    },
+    "units": "mm",
+    "version": 1
+  },
+  "families": {"normal": [1, 2, 3], "tangential": [1.8, 1.55, 1.3]},
+  "case": {
+    "fsi": {
+      "density": 1060,
+      "dt": 0.005,
+      "inlet": {
+        "tag": 1,
+        "flow_rate": {
+          "profile": "poisson",
+          "period": 0.04,
+          "samples": [[0, 0], [0.005, 1.5e-07], [0.01, 2.5e-07], [0.02, 2e-07], [0.03, 1e-07], [0.035, -3e-08], [0.04, 0]]
+        }
+      },
+      "material": "linear",
+      "output_interval": 1,
+      "poisson": 0.35,
+      "pressure": 0,
+      "solid_density": 1100,
+      "stabilization_model": "regular_tet",
+      "steps": 16,
+      "viscosity": 0.004,
+      "young": 500000
+    },
+    "solver": {
+      "absolute_tolerance": 1e-13,
+      "maximum_iterations": 30,
+      "relative_tolerance": 1e-10
+    },
+    "time": {"scheme": "generalized_alpha"}
+  },
+  "period_s": 0.04,
+  "tolerances": {
+    "OSI": {"absolute": 0.005, "relative": 0.02},
+    "TAWSS_Pa": {"absolute": 0.001, "relative": 0.02},
+    "outlet_2_m3_s": {"absolute": 1e-08, "relative": 0.02},
+    "pressure_drop_Pa": {"absolute": 0.01, "relative": 0.02},
+    "wall_displacement_m": {"absolute": 1e-07, "relative": 0.02}
+  }
+}

@@ -83,12 +83,35 @@ def _frame_stats(p, c, volume, previous):
     return float(q.min()), swept
 
 
+def _poisson_inlet(flow):
+    inlet = flow.get("inlet", {})
+    raw = inlet.get("flow_rate", {})
+    if raw.get("profile") != "poisson":
+        return None
+    from .inlet_profile import settings
+
+    keys(inlet, ("tag", "flow_rate"), ("ramp_time",))
+    ramp = number(inlet.get("ramp_time", 0), "ramp_time", positive=False)
+    if type(inlet["tag"]) is not int or inlet["tag"] != 1 or ramp != 0:
+        raise ValueError("a nodal Poisson inlet needs fixed tag 1 with no startup ramp")
+    return settings(raw)
+
+
 def observe(directory, case, period, *, save=True):
     from .quality import analyze
 
     root = Path(directory)
     mesh = _load(root / "mesh")
     fluid, solid = split(*mesh[:5])
+    profile = _poisson_inlet(case["fsi"])
+    trace = None
+    if profile is not None:
+        from .inlet_profile import TABLE, TraceAudit, prepare
+
+        _, table, _, view = prepare(root / "mesh", profile)
+        if (root / TABLE).is_symlink() or (root / TABLE).read_bytes() != table:
+            raise ValueError("nodal inlet table differs from the study mesh")
+        trace = TraceAudit(fluid, view, profile)
     i, j = (interface_pairs(fluid, solid) - 1).T
     fa = analyze(fluid.points, fluid.cells, np.full(len(fluid.cells), 10))
     sa = analyze(solid.points, solid.cells, np.full(len(solid.cells), 20))
@@ -165,6 +188,8 @@ def observe(directory, case, period, *, save=True):
                 **values,
             )
         )
+        if trace is not None:
+            series[-1]["inlet"] = trace.measure(times[-1], flow)
     data = shear_cycle(times, shear)
     valid = data["OSI_defined"]
     if not valid.any():
@@ -249,6 +274,7 @@ def _plan(spec):
     inlet_period = flow.get("inlet", {}).get("flow_rate", {}).get("period", period)
     if not math.isclose(number(inlet_period, "inlet period"), period):
         raise ValueError("period_s differs from the flow period")
+    _poisson_inlet(flow)
     if "max_stage_mass_residual" in spec:
         number(spec["max_stage_mass_residual"], "max_stage_mass_residual")
     mesh = spec["mesh"]
@@ -334,7 +360,7 @@ def _plan(spec):
     return plan
 
 
-def _solver_case(root, spec):
+def _solver_case(root, spec, *, write_inlet=False):
     cfg = load_json(root / "mesh" / "eonsim.json")
     if "fsi" not in cfg:
         raise ValueError("study needs fluid and solid domains")
@@ -342,12 +368,21 @@ def _solver_case(root, spec):
     cfg["output"] = "result.vtu"
     cfg["fsi"]["domains"]["solid_mesh"] = "mesh/solid.msh"
     cfg["fsi"].update(spec["case"]["fsi"])
+    profile = _poisson_inlet(cfg["fsi"])
+    if profile is not None:
+        from .inlet_profile import TABLE, prepare
+
+        inlet, table, _, _ = prepare(root / "mesh", profile)
+        cfg["fsi"]["inlet"] = inlet
+        if write_inlet:
+            with (root / TABLE).open("xb") as stream:
+                stream.write(table)
     cfg.update(time=spec["case"]["time"], solver=spec["case"]["solver"])
     return cfg
 
 
 def _solve(solver, root, spec, timeout):
-    cfg = _solver_case(root, spec)
+    cfg = _solver_case(root, spec, write_inlet=True)
     _write_json(root / "case.json", cfg)
     for phase, options in [
         ("partition", ["-prepare", "part", "-parts", "1"]),
@@ -418,6 +453,8 @@ def _files(root):
         "partition.log",
     ]
     names.extend(p.name for p in sorted(root.glob("result_step*.vtu")))
+    if (root / "inlet.dat").is_file():
+        names.append("inlet.dat")
     return {k: _hash(root / k) for k in names}
 
 
