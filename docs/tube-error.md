@@ -6,6 +6,8 @@
 python -m eonmesh build examples/wcn-fsi.json -o out/tube-source
 python -m eonmesh adaptive-tet10 out/tube-source --settings examples/adaptive-wall-bound.json -o out/tube-mixed
 python -m eonmesh adaptive-tet10-check out/tube-source out/tube-mixed
+python -m eonmesh adaptive-tet10-report out/tube-source out/tube-mixed -o out/tube-report
+python -m eonmesh adaptive-tet10-report-check out/tube-source out/tube-mixed out/tube-report
 ```
 
 | 同一狭窄管的设置 | Tet4 | Tet10 | 最大测点误差 (µm) | 最大上界 (µm) |
@@ -15,6 +17,14 @@ python -m eonmesh adaptive-tet10-check out/tube-source out/tube-mixed
 | `adaptive-order.json`，弦中点 20 µm，管面 5 µm | 864 | 1,080 | 2.79357 | 2.79380 |
 
 第三行的旧版 1/6 采样格最大值为 2.75208 µm。将 `max_surface_error_m` 调至 `0.00000277` 时，旧采样检查会漏掉两个采样点之间的超差。现在会报告源面编号、达到的测点误差和上界。误差限值指相同轴向位置的半径差，不能直接当作两曲面之间的双向 Hausdorff 距离。
+
+## 查看面号、误差峰值与过渡区
+
+打开 `out/tube-report/index.html`，在展开图上切换流固界面和固体外壁。横坐标为 x，圆周角从 +y 朝 +z 增大，用原三角面角点展开。可用左右方向键按面号切换，或直接输入 `SourceFaceID`。点击「最大测点」和「最高上界」可分别定位。右侧参数三角形按面内形函数计算有符号偏差。点击面内位置试算，按回车键回到记录点。色标按当前选区给出范围，验收采用上界。表格列出当前壁面上界最高的 50 个面，完整数据在 `faces.csv`。
+
+工作台可选择「FSI · 加权条件数与组合平滑」并生成网格，在处理中选择「曲边管壁 · 自适应升阶与误差检查」。三维预览可按误差上界、测点误差、相对原采样增加的误差、几何阶次、材料和缩放行列式下界着色。橙点只标记当前可见区域的最大测点。体网格剖切先按单元映射中心筛选，按顶点编号消去内部公共面，再对曲边面求值。网格线只描出源单元的边。预览离散密度不影响数值检查。
+
+下载包中包含 `adaptive-tet10/` 网格和 `wall-report/` 报告。保存原始网格包以供后续复核。单独生成报告和复核时都会先核对升阶结果。复核还会检查网页和 CSV 是否与重新生成的内容一致。
 
 ## 升阶过程
 

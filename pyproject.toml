@@ -37,7 +37,7 @@ packages = ["eonmesh","eonmesh.examples"]
 "eonmesh.examples" = "examples"
 
 [tool.setuptools.package-data]
-"eonmesh" = ["hex_*.cpp", "wall_atlas.html", "study_wall.html"]
+"eonmesh" = ["hex_*.cpp", "wall_atlas.html", "study_wall.html", "order_report.html"]
 "eonmesh.examples" = ["*.json","*.obj","*.brep"]
 
 [tool.ruff]
