@@ -292,6 +292,7 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     points = points * 1000
     fig = go.Figure()
     continuous = field in ("ErrorUpperBound_um", "WitnessError_um", "SamplingMiss_um",
+                           "PoissonValueRMS", "ScaledGradientRMS",
                            "ScaledDetLowerBound", "GapError", "MeanRatio", "MetricMeanRatio", "MinJacobian_m3", "Volume_m3",
                            "JacobianBound_m3", "QuadratureOrder", "RelativeStiffnessChange",
                            "CornerQuality", "WarpDeg", "MinFirstHeightFraction",
@@ -347,7 +348,11 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
             if continuous:
                 unit = " µm" if field.endswith("_um") else ""
                 hover += "<br>%{customdata[1]:.7g}" + unit
-                options["colorbar"]["title"] = "µm" if unit else "det"
+                options["colorbar"]["title"] = "µm" if unit else {
+                    "ScaledDetLowerBound": "det", "PoissonValueRMS": "RMS",
+                    "ScaledGradientRMS": "梯度 RMS", "QuadratureOrder": "积分阶数",
+                    "RelativeStiffnessChange": "ΔK/K",
+                }.get(field,field)
         fig.add_trace(
             go.Mesh3d(
                 x=x,

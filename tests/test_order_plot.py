@@ -158,3 +158,23 @@ class GeometryTests(unittest.TestCase):
         self.assertFalse(list(app.error) + list(app.exception))
         self.assertEqual(len(app.get("plotly_chart")), 2)
         self.assertFalse(any(r.label == "壁面范围" for r in app.radio))
+        if find_spec("scipy"):
+            app.checkbox(key="order-fe").check().run()
+            self.assertFalse(any(c.label == "Tet10" for c in app.metric))
+            app.button(key="process-mesh").click().run()
+            self.assertFalse(list(app.error) + list(app.exception))
+            result = app.session_state["processed"][1]
+            with ZipFile(io.BytesIO(result["zip"])) as z:
+                for name in tools.FE_TRIALS:
+                    self.assertIn(name + "/operators.npz", z.namelist())
+                    self.assertIn(name + "/patch.vtu", z.namelist())
+                    self.assertEqual(result["reports"][name]["unresolved_quadrature"], 0)
+            a, b = result["fe_mesh"].values()
+            np.testing.assert_array_equal(a.points, b.points)
+            self.assertFalse(np.array_equal(a.point_data["Poisson"], b.point_data["Poisson"]))
+            next(c for c in app.selectbox if c.label == "结果着色").select(
+                "体网格 · 试验解均方根误差"
+            ).run()
+            next(c for c in app.radio if c.label == "试验场插值").set_value("全域一阶插值").run()
+            self.assertFalse(list(app.error) + list(app.exception))
+            self.assertEqual(len(app.get("plotly_chart")), 2)

@@ -125,6 +125,18 @@ def _adaptive_order(args):
     return 0
 
 
+def _tet10_fe(args):
+    from . import tet10_fe
+
+    if args.command == "tet10-fe":
+        cfg = load_json(args.settings) if args.settings else {}
+        row = tet10_fe.export(args.source, args.archive, cfg, args.out, args.prescription)
+    else:
+        row = tet10_fe.verify(args.source, args.archive, args.out, args.prescription)
+    print(json.dumps(row, indent=2, allow_nan=False))
+    return 0
+
+
 def _order_report(args):
     from . import order_report
 
@@ -497,6 +509,14 @@ def register(commands):
         "inspect radial error on the unwrapped tube and individual Tri6 faces",
         inputs=("source", "archive"),
         settings=None,
+    )
+    pair(
+        "tet10-fe",
+        _tet10_fe,
+        "assemble P1 or constrained P1/P2 operators on verified Tet4/Tet10 geometry",
+        inputs=("source", "archive"),
+        settings="optional",
+        option="prescription",
     )
     pair(
         "dynamic-layers",
