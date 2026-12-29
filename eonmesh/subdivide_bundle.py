@@ -66,6 +66,8 @@ def _compute(source, config, fields):
     inputs = {}
     digest = None
     crease = isinstance(config, dict) and config.get("method") == "wall_crease"
+    gap = isinstance(config, dict) and config.get("method") == "gap"
+    groups = None
     wall_fields = {"wall_displacement_m", "wall_traction_Pa"}
     allowed = {"error", "nodal", "cell_density"}
     if crease:
@@ -87,10 +89,20 @@ def _compute(source, config, fields):
             raise ValueError("supply both wall_displacement_m and wall_traction_Pa")
         data, history, report = crease_refinement.refine(p, t, r, a, tags, config)
         op = crease_transfer.build((p, t, r, a, tags), data, history, source_components(source))
+        groups = op["regions"]
         if wall_fields.issubset(inputs):
             report["wall_transfer"] = crease_transfer.transfer(
                 op, inputs["wall_displacement_m"], inputs["wall_traction_Pa"], history
             )
+    elif gap:
+        from . import gap_refinement
+        from .channel_transfer import identify
+
+        if "error" in inputs:
+            raise ValueError("gap measurements select cells without a separate error field")
+        groups = identify(p, t, r, a, tags, source_components(source))
+        data, history, report = gap_refinement.refine(p, t, r, a, tags, groups, config)
+        groups = np.where(groups, groups, r)
     else:
         data, history, report = refine(p, t, r, tags, config, error=inputs.get("error"))
     x, c, s, b, labels = data
@@ -109,8 +121,7 @@ def _compute(source, config, fields):
             raise ValueError("invalid subdivision field shape")
         out = field[history["cell_parent"]] if cell else prolong(field, history["node_parents"])
         report[key + "_integral_error"] = _audit(field, out, t, c, r, s, a.volumes, b.volumes, cell)
-        if crease and op["regions"].max() > 1:
-            groups = op["regions"]
+        if groups is not None and np.any(groups == 2):
             report[key + "_component_error"] = _audit(
                 field, out, t, c, groups, groups[history["cell_parent"]], a.volumes, b.volumes, cell
             )

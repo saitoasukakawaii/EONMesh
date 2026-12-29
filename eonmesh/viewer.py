@@ -20,6 +20,7 @@ PRESETS = {
     "Gmsh 5 + TetGen · 分层 FSI": "gmsh-tetgen-fsi",
     "变径管 · FSI": "tube-fsi",
     "短管 · 网格处理示例": "regrid-tube",
+    "缩颈管 · 对壁加密与跨缝复查": "narrow-channel",
     "FSI · 锁定界面与条件数平滑": "smooth-fsi",
     "FSI · 加权条件数与组合平滑": "wcn-fsi",
     "FSI · 狭缝加密与近壁层验收": "resolution-fsi",
@@ -87,7 +88,7 @@ def run(raw, uploaded=None):
                 if uploaded[0] != name:
                     raise ValueError("请将 geometry.path 设为上传的几何文件名")
                 data = uploaded[1]
-            elif name in ("branch.obj", "lumen.obj", "lumen-leak.obj", "two-solids.brep", "stepped.brep"):
+            elif name in ("narrow-channel.obj", "branch.obj", "lumen.obj", "lumen-leak.obj", "two-solids.brep", "stepped.brep"):
                 data = (EXAMPLES / name).read_bytes()
             else:
                 raise ValueError("请上传配方对应的几何文件")
@@ -286,7 +287,7 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
         points, tri, values, pairs = _shell(data["mesh"], axis, cut, field, with_edges=True)
     points = points * 1000
     fig = go.Figure()
-    continuous = field in ("MeanRatio", "MetricMeanRatio", "MinJacobian_m3", "Volume_m3",
+    continuous = field in ("GapError", "MeanRatio", "MetricMeanRatio", "MinJacobian_m3", "Volume_m3",
                            "JacobianBound_m3", "QuadratureOrder", "RelativeStiffnessChange",
                            "CornerQuality", "WarpDeg", "MinFirstHeightFraction",
                            "MaxFirstHeightFraction", "MaxColumnAngle_deg",
@@ -298,6 +299,7 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     names["SurfaceNodes"] = {3: "保留三角形", 4: "配对四边形"}
     names["ElementNodes"] = {4: "四面体", 5: "金字塔", 6: "三棱柱", 8: "六面体"}
     names["Component"] = {0: "固体", 1: "流体区 1", 2: "流体区 2"}
+    names["Channel"] = {0: "固体", 1: "流体腔 1", 2: "流体腔 2"}
     names["SpacingPass"] = {0: "超限", 1: "达标"}
     if field in ("MinLayerCount", "MaxLayerCount"):
         names[field] = {i: "推进层数" for i in np.unique(values)}
@@ -322,7 +324,7 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
                 "colorscale": "Viridis",
                 "colorbar": {"title": field, "thickness": 12, "len": 0.72},
             }
-            if field in ("MeanRatio", "MetricMeanRatio"):
+            if field in ("MeanRatio", "MetricMeanRatio", "GapError"):
                 options.update(cmin=0, cmax=1)
             title = field
         else:

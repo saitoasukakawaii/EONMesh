@@ -51,7 +51,8 @@ def _planes(cell, vertices, boundary):
         yield normal, offset, boundary.get(tuple(sorted((a,b,c))))
 
 
-def _clip(planes, start, end, start_tag, end_tag):
+def _intersection(planes, start, end):
+    """Exact parameter interval and physical face contacts on a finite segment."""
     # Inside each outward face means offset - normal dot x >= 0.
     lo, hi = 0, 1
     physical = []
@@ -70,6 +71,7 @@ def _clip(planes, start, end, start_tag, end_tag):
             physical.append((tag, a, b))
     # Check only contacts inside the clipped face, including isolated
     # vertex touches and segments coplanar with the physical boundary.
+    contacts = []
     for tag, a, b in physical:
         if not a and not b:
             contact_lo, contact_hi = lo, hi
@@ -79,6 +81,16 @@ def _clip(planes, start, end, start_tag, end_tag):
             contact_lo = contact_hi = Fraction(a, a-b)
             if not lo <= contact_lo <= hi:
                 continue
+        contacts.append((tag, contact_lo, contact_hi))
+    return lo, hi, contacts
+
+
+def _clip(planes, start, end, start_tag, end_tag):
+    hit = _intersection(planes, start, end)
+    if hit is None:
+        return None
+    lo, hi, contacts = hit
+    for tag, contact_lo, contact_hi in contacts:
         if contact_lo == contact_hi == 0 and tag == start_tag:
             continue
         if contact_lo == contact_hi == 1 and tag == end_tag:
