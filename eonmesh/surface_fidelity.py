@@ -157,6 +157,10 @@ def _compare(original, final, policy, digest, archive=None):
     traces = {}
     report = dict(version=1, source_sha256=digest, patches={})
     fields = [_fields(original), _fields(final)]
+    oriented = "max_match_angle_deg" in controls
+    if oriented:
+        for data in fields:
+            data["MaxAssignedAngle_deg"] = np.full(len(data["BoundaryID"]), np.nan)
     remaining = [controls["max_patches"]] * 2
     low = high = 0.0
     for tag in labels:
@@ -196,7 +200,8 @@ def _compare(original, final, policy, digest, archive=None):
                     traces.update({prefix + name: v for name, v in arrays.items()})
                 else:
                     arrays = {k: archive[prefix + k] for k in surface_certificate.FIELDS}
-                bound, item = surface_certificate.replay(a, b, arrays, maximum, cfg)
+                angles = np.zeros(len(a[1])) if oriented else None
+                bound, item = surface_certificate.replay(a, b, arrays, maximum, cfg, angles=angles)
             except ValueError as exc:
                 raise ValueError(f"surface fidelity tag {tag} {direction}: {exc}") from exc
             remaining[j] -= item["patches"]
@@ -205,6 +210,8 @@ def _compare(original, final, policy, digest, archive=None):
             data["PatchFaceIndex"][rows[j]] = np.arange(len(rows[j]))
             data["DistanceUpperBound_m"][rows[j]] = bound
             data["Limit_m"][rows[j]] = maximum
+            if oriented:
+                data["MaxAssignedAngle_deg"][rows[j]] = angles
         entry["measured_m"] = max(entry[d]["witness"]["distance_m"] for d in _DIRECTIONS)
         entry["upper_bound_m"] = max(entry[d]["upper_bound_m"] for d in _DIRECTIONS)
         low = max(low, entry["measured_m"])

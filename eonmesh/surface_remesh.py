@@ -32,6 +32,7 @@ def settings(cfg):
             "flip",
             "min_operations",
             "distance_bound",
+            "local_retries",
         ),
     )
     control = dict(
@@ -47,6 +48,11 @@ def settings(cfg):
     )
     control.update(cfg)
     control["distance_bound"] = surface_distance.settings(cfg.get("distance_bound", {}))
+    control.setdefault(
+        "local_retries", 6 if "max_match_angle_deg" in control["distance_bound"] else 0
+    )
+    if type(control["local_retries"]) is not int or not 0 <= control["local_retries"] <= 16:
+        raise ValueError("invalid surface remeshing local_retries")
     for k in (
         "collapse_below",
         "feature_angle_deg",
@@ -322,6 +328,68 @@ def _apply(mesh, name, batch):
     return _Mesh(p, f, t, h.copy(), locked)
 
 
+def _shorten(mesh, batch, suspects, ref, cfg):
+    """Try smaller projected moves on the same independent vertex stars."""
+    p, f, _, h, _ = mesh
+    order = np.array(sorted(suspects), dtype=int)
+    ids = np.array([batch[k][0] for k in order])
+    trial = np.array([batch[k][1] for k in order])
+    moved = ref.query(0.5 * (p[ids] + trial))[2]
+    key = np.full(len(p), -1)
+    key[ids] = np.arange(len(ids))
+    owner = key[f].max(axis=1)
+    affected = owner >= 0
+    cells = f[affected]
+    parent = owner[affected]
+    changed = p.copy()
+    changed[ids] = moved
+    old_n, old_q = _geom(p[cells])
+    normal, q = _geom(changed[cells])
+    ok = np.sum(old_n * normal, axis=1) >= np.cos(np.radians(cfg["max_normal_deg"]))
+    a, b = cells, cells[:, [1, 2, 0]]
+    lengths = np.linalg.norm(changed[a] - changed[b], axis=2)
+    ok &= (lengths <= np.minimum(h[a], h[b]) * (1 + 1e-12)).all(axis=1)
+    before = np.full(len(ids), np.inf)
+    after = before.copy()
+    np.minimum.at(before, parent, old_q)
+    np.minimum.at(after, parent, np.where(ok, q, 0.0))
+    better = (after > before + 1e-10) & np.any(moved != trial, axis=1)
+    return {int(order[k]): (ids[k], moved[k]) for k in np.flatnonzero(better)}
+
+
+def _suspects(mesh, name, batch, failure):
+    """Identify proposals near failing probes. The entire next batch is rechecked."""
+    p, f, t, _, _ = mesh
+    live = np.ones(len(t), dtype=bool)
+    if name == "flipped":
+        action = np.full(len(t), -1)
+        for k, (i, j, _, _) in enumerate(batch):
+            action[i] = action[j] = k
+    else:
+        # The proposals in a batch have disjoint face stars.
+        node = np.full(len(p), -1)
+        node[[entry[0] for entry in batch]] = np.arange(len(batch))
+        action = node[f].max(axis=1)
+        if name == "collapsed":
+            mapping = np.arange(len(p))
+            for remove, keep in batch:
+                mapping[remove] = keep
+            new = mapping[f]
+            live = ~np.any(new == new[:, [1, 2, 0]], axis=1)
+    if failure.direction == "to_input":
+        # In the trial surface removed collapsed faces no longer contribute.
+        ids = action[live & (t == WALL)][failure.faces]
+    else:
+        # A reference point lost its target. Look for the closest changed
+        # triangle on the pre-trial mesh, including any removed faces.
+        changed = np.flatnonzero((t == WALL) & (action >= 0))
+        if not len(changed):
+            return set()
+        _, i, _ = Reference(p, f[changed]).query(failure.points)
+        ids = action[changed[i]]
+    return set(ids[ids >= 0].tolist())
+
+
 def _audit(mesh, ref, volume, cfg, limits, field):
     p, f, t, h, _ = mesh
     oriented = f.copy()
@@ -345,10 +413,15 @@ def _audit(mesh, ref, volume, cfg, limits, field):
     if np.any(length > np.minimum(h[a], h[b]) * (1 + 1.0e-12)):
         raise ValueError("surface edge limit")
     other = Reference(p, f[t == WALL])
-    report = {
-        name: surface_distance.directed(a, b, cfg["max_deviation"], cfg["distance_bound"])
-        for name, a, b in (("to_input", other, ref), ("from_input", ref, other))
-    }
+    report = {}
+    for name, a, b in (("to_input", other, ref), ("from_input", ref, other)):
+        try:
+            report[name] = surface_distance.directed(
+                a, b, cfg["max_deviation"], cfg["distance_bound"]
+            )
+        except surface_distance.Deviation as exc:
+            exc.direction = name
+            raise
     for measure in report.values():
         if measure["normal_angle_deg"] > cfg["max_normal_deg"] + 1.0e-8:
             raise ValueError("normal deviation")
@@ -376,6 +449,8 @@ def remesh(points, faces, tags, h, limits, source, field, report):
         locked |= selected
     mesh = _Mesh(points, faces, tags, h.copy(), locked)
     totals = dict(collapsed=0, flipped=0, projected=0)
+    dropped = {key: 0 for key in totals}
+    shortened = 0
     skipped = {}
     result = None
     for _ in range(cfg["passes"]):
@@ -390,7 +465,10 @@ def remesh(points, faces, tags, h, limits, source, field, report):
             batch = list(fun(mesh, cfg, ref))
             # Bisect a rejected proposal. Invalid candidates cannot leak their
             # coordinates, size field or connectivity into the next round.
-            for _trial in range(6):
+            retries = cfg["local_retries"]
+            reductions = 0
+            halvings = 0
+            while halvings < 6:
                 if not batch:
                     break
                 candidate = _apply(mesh, name, batch)
@@ -399,7 +477,22 @@ def remesh(points, faces, tags, h, limits, source, field, report):
                 except ValueError as exc:
                     key = str(exc).split(":")[0]
                     skipped[key] = skipped.get(key, 0) + 1
+                    if retries and isinstance(exc, surface_distance.Deviation):
+                        remove = _suspects(mesh, name, batch, exc)
+                        if remove:
+                            retries -= 1
+                            if name == "projected" and reductions < 3 and retries > 0:
+                                revised = _shorten(mesh, batch, remove, ref, cfg)
+                                for k, move in revised.items():
+                                    batch[k] = move
+                                shortened += len(revised)
+                                reductions += 1
+                                remove -= revised.keys()
+                            dropped[name] += len(remove)
+                            batch = [item for k, item in enumerate(batch) if k not in remove]
+                            continue
                     batch = batch[: len(batch) // 2]
+                    halvings += 1
                     continue
                 mesh = candidate
                 totals[name] += len(batch)
@@ -417,6 +510,8 @@ def remesh(points, faces, tags, h, limits, source, field, report):
             before=_triangle_scores(points, faces[tags == WALL]),
             after=_triangle_scores(mesh.p, mesh.f[mesh.t == WALL]),
             rejected_batches=skipped,
+            locally_removed_proposals=dropped,
+            shortened_projection_trials=shortened,
             **result,
         )
     return mesh.p, mesh.f, mesh.t, mesh.h
