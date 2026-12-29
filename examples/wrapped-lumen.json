@@ -8,6 +8,7 @@
     "wrapper": {
       "seed": [2.5, 0, 0],
       "spacing": 0.25, "max_gap": 0.45, "max_deviation": 0.35,
+      "distance_bound": {"max_uncertainty": 0.001},
       "seal_openings": [2],
       "channels": [{"points": [[1.75, 0, 0], [3.25, 0, 0]], "radius": 1.0}],
       "outside": [[2.5, 2.5, 0]]

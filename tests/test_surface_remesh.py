@@ -19,6 +19,7 @@ class RemeshTests(unittest.TestCase):
             {"flip": 1},
             {"max_normal_deg": 90},
             {"max_deviation": -1},
+            {"distance_bound": {"max_patches": True}},
             {"protect": [{"center": [0, 0], "radius": 1}]},
             {"relaxation": 2},
         ):
@@ -40,6 +41,12 @@ class RemeshTests(unittest.TestCase):
         self.assertGreater(r["projected"], 0)
         self.assertGreaterEqual(r["after"]["min"], r["before"]["min"])
         self.assertLessEqual(max(r[d]["distance"] for d in ("to_input", "from_input")), 0.02)
+        for name in ("to_input", "from_input"):
+            info = r[name]
+            self.assertLessEqual(info["distance_upper_bound"], 0.02)
+            self.assertLessEqual(info["distance_upper_bound"] - info["witness"]["distance"], 0.0001)
+        self.assertLess(r["from_input"]["distance"], 1e-12)
+        self.assertGreater(r["from_input"]["witness"]["distance"], 0.004)
         self.assertEqual(len(before[1]) - len(f), 2 * r["collapsed"])
         np.testing.assert_array_equal(before[0][before[1][before[2] != 3]], p[f[t != 3]])
         self.assertLess(ref.query(p[np.unique(f[t == 3])])[0].max(), 1.0e-12)
@@ -63,3 +70,5 @@ class RemeshTests(unittest.TestCase):
         self.assertLessEqual(r["relative_volume_change"], 0.01)
         self.assertLessEqual(r["to_input"]["normal_angle_deg"], 25.0)
         self.assertLessEqual(r["from_input"]["normal_angle_deg"], 25.0)
+        for side in ("to_input", "from_input"):
+            self.assertLessEqual(r[side]["distance_upper_bound"], 0.02)

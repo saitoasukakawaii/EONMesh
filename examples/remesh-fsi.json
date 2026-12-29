@@ -6,7 +6,8 @@
     "path": "lumen.obj",
     "ports": [{"id": 1, "tag": 1}, {"id": 2, "tag": 2}],
     "surface_size": {
-      "remesh": {"max_deviation": 0.02, "passes": 2, "min_operations": 1},
+      "remesh": {"max_deviation": 0.02, "passes": 2, "min_operations": 1,
+                 "distance_bound": {"max_uncertainty": 0.0001}},
       "min_size": 0.8, "max_size": 2, "angle_deg": 60, "gradation": 0.5, "flip_passes": 2,
       "proximity": {"samples_per_gap": 4}
     },

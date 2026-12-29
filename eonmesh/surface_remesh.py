@@ -2,13 +2,14 @@
 
 All displacements project onto the *input* wall. Labeled seams, cap triangles,
 user landmarks and tagged creases stay fixed. Every committed batch passes a
-two-way sampled geometric audit and an exact surface contact check.
+two-way surface distance bound and an exact surface contact check.
 """
 
 from typing import NamedTuple
 
 import numpy as np
 
+from . import surface_distance
 from .collision import check_intersections
 from .schema import WALL, keys, number, vector
 from .surface_features import classify
@@ -30,6 +31,7 @@ def settings(cfg):
             "protect",
             "flip",
             "min_operations",
+            "distance_bound",
         ),
     )
     control = dict(
@@ -44,6 +46,7 @@ def settings(cfg):
         min_operations=0,
     )
     control.update(cfg)
+    control["distance_bound"] = surface_distance.settings(cfg.get("distance_bound", {}))
     for k in (
         "collapse_below",
         "feature_angle_deg",
@@ -103,11 +106,27 @@ class Reference:
 
         self.p = np.ascontiguousarray(p, dtype=float)
         self.f = np.ascontiguousarray(f, dtype=np.int64)
-        if not len(f):
+        if not self.f.size:
             raise ValueError("surface remeshing requires wall triangles")
-        self.n, _ = _geom(self.p[self.f])
+        if (
+            self.p.ndim != 2
+            or self.p.shape[1] != 3
+            or not np.isfinite(self.p).all()
+            or self.f.ndim != 2
+            or self.f.shape[1] != 3
+            or np.asarray(f).dtype.kind not in "iu"
+            or self.f.min() < 0
+            or self.f.max() >= len(self.p)
+        ):
+            raise ValueError("invalid surface reference triangles")
+        self.n, quality = _geom(self.p[self.f])
+        if not np.all(quality > 0) or not np.isfinite(self.n).all():
+            raise ValueError("degenerate surface reference triangles")
         self.tree = igl.AABB()
         self.tree.init(self.p, self.f)
+
+    def local(self, origin, span):
+        return Reference((self.p - origin) / span, self.f)
 
     def query(self, x):
         d, i, q = self.tree.squared_distance(self.p, self.f, np.ascontiguousarray(x, dtype=float))
@@ -326,10 +345,11 @@ def _audit(mesh, ref, volume, cfg, limits, field):
     if np.any(length > np.minimum(h[a], h[b]) * (1 + 1.0e-12)):
         raise ValueError("surface edge limit")
     other = Reference(p, f[t == WALL])
-    report = {"to_input": other.directed(ref), "from_input": ref.directed(other)}
+    report = {
+        name: surface_distance.directed(a, b, cfg["max_deviation"], cfg["distance_bound"])
+        for name, a, b in (("to_input", other, ref), ("from_input", ref, other))
+    }
     for measure in report.values():
-        if measure["distance"] > cfg["max_deviation"] + np.ptp(p, axis=0).max() * 1.0e-12:
-            raise ValueError("sampled deviation")
         if measure["normal_angle_deg"] > cfg["max_normal_deg"] + 1.0e-8:
             raise ValueError("normal deviation")
     check_intersections(p, f, context="surface remeshing")
