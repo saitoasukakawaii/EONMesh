@@ -740,7 +740,8 @@ def _spacing(v, c, levels, f, m, cfg):
     return report, data
 
 
-def export(out, v, c, levels, f, m, a, caps, *, wall_data=None):
+def export(out, v, c, levels, f, m, a, caps, *, wall_data=None,
+           extra_cell_data=None, extra_boundary_data=None):
     import meshio
 
     # Output coordinates in SI. Quality arrays with mm units are explicitly named.
@@ -767,16 +768,34 @@ def export(out, v, c, levels, f, m, a, caps, *, wall_data=None):
         "EdgeRatio": [a[:, 2].astype("f4")],
         "JacobianLowerBound_mm3": [a[:, 4].astype("f4")],
     }
+    for key, values in (extra_cell_data or {}).items():
+        if (key in data or not key or values.shape != (len(c),)
+                or values.dtype.kind not in "iuf" or not np.isfinite(values).all()):
+            raise ValueError("Invalid or duplicate extra Hex8 field " + str(key))
+        data[key] = [values]
     meshio.write(
         out / "fluid.vtu", meshio.Mesh(xyz, [("hexahedron", c)], cell_data=data), binary=True
     )
     ids, rev = np.unique(f, return_inverse=True)
+    surface = {"BoundaryID": [m]}
+    for key, arrays in (wall_data or {}).items():
+        if (key in surface or len(arrays) != 1 or arrays[0].shape != (len(f),)
+                or arrays[0].dtype.kind not in "iuf" or not np.isfinite(arrays[0]).all()):
+            raise ValueError("Invalid or duplicate wall spacing field " + str(key))
+        surface[key] = arrays
+    for key, values in (extra_boundary_data or {}).items():
+        if (
+            key in surface or not key or values.shape != (len(f),)
+            or values.dtype.kind not in "iuf" or not np.isfinite(values).all()
+        ):
+            raise ValueError("Invalid or duplicate extra Quad4 field " + str(key))
+        surface[key] = [values]
     meshio.write(
         out / "boundaries.vtu",
         meshio.Mesh(
             xyz[ids],
             [("quad", rev.reshape(-1, 4))],
-            cell_data={"BoundaryID": [m], **(wall_data or {})},
+            cell_data=surface,
             point_data={"VolumePointID": ids},
         ),
         binary=True,
@@ -866,9 +885,22 @@ def verify(out):
             if not np.isclose(value, r[key][name], rtol=1e-9, atol=1e-12):
                 raise ValueError("Hex8 distribution mismatch: " + key)
     fields = _read(out / "fluid.vtu").cell_data
+    # The advanced quality bundle stores Verdict's minimum over the eight
+    # corners and the centre, plus a separate field for the eight corners.
+    scaled = a[:, 0]
+    if "CornerScaledJacobian" in fields:
+        from .hex_quality import center_scaled_jacobian
+
+        if not np.allclose(fields["CornerScaledJacobian"][0], scaled, rtol=2e-6, atol=0):
+            raise ValueError("Hex8 quality field mismatch: CornerScaledJacobian")
+        scaled = scaled.copy()
+        for start in range(0, len(c), 100000):
+            section = slice(start, start + 100000)
+            scaled[section] = np.minimum(scaled[section], center_scaled_jacobian(v, c[section]))
     for key, column in (("ScaledJacobian", 0), ("Volume_mm3", 1), ("EdgeRatio", 2),
                         ("JacobianLowerBound_mm3", 4)):
-        if key not in fields or not np.allclose(fields[key][0], a[:, column], rtol=2e-6, atol=0):
+        expected = scaled if column == 0 else a[:, column]
+        if key not in fields or not np.allclose(fields[key][0], expected, rtol=2e-6, atol=0):
             raise ValueError("Hex8 quality field mismatch: " + key)
     boundary = _read(out / "boundaries.vtu")
     if "wall_spacing" in r or "wall_spacing" in cfg or "SpacingPass" in boundary.cell_data:

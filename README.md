@@ -62,6 +62,10 @@ python -m eonmesh topology out/branch-layers --strict
 
 使用 `eonmesh centerline-hex recipe.json -o mesh` 生成全 Hex8 流体域和分层近壁网格，使用 `eonmesh centerline-hex-check mesh` 复核连通性及雅可比。输入为闭合 STL、中心线和端口表，详见[输入格式、分层和质量检查](docs/centerline-hex.md)。
 
+使用 `eonmesh optimize-hex mesh -o improved` 移动节点和优化完整的近壁网格列，用 `eonmesh hex-quality improved --strict-fsi` 逐单元检查 13 项指标。可选切向滑移、固定端口边缘、严格等比分层及直接扫掠分块的 Python 接口见[六面体优化与验收](docs/hex-optimization.md)。
+
+用 `eonmesh hex-quality mesh --profile regular` 同时核查常规 FSI 尺寸。自适应 O-grid、局部拓扑重构、奇异边网络、TMOP、超弹性、Winslow 和多重网格的命令与适用范围见 [Hex8 分块与高级优化](docs/hex-advanced.md)。
+
 ## 从管壁 STL 重建流固模型
 
 [逆向建模与误差验收](docs/reverse.md) 支持从闭合管壁 STL 识别环形端口，拟合双三次 B 样条，导出分域 STEP、共享拓扑 BREP 和修复后的 STL。用 `eonmesh wall-ports wall.stl` 核对端口，运行 `eonmesh reverse wall.stl --mesh -o out/reconstruction` 完成划分。需要 reverse 依赖、MMGS 和 FreeCAD Python。工作台左侧提供「STL 逆向建模」入口。

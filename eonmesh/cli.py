@@ -25,6 +25,62 @@ def main(argv=None):
     sweep.add_argument("-o", "--out", type=Path, required=True)
     hex_verify = commands.add_parser("centerline-hex-check", help="verify Hex8 bundle")
     hex_verify.add_argument("out", type=Path)
+    hadapt = commands.add_parser("adapt-hex", help="adapt a Hex8 core while locking its wall layers")
+    hadapt.add_argument("source", type=Path)
+    hadapt.add_argument("--method", default="tmop",
+                        choices=("tmop", "hyperelastic", "winslow", "multigrid", "topology", "singular"))
+    hadapt.add_argument("--guard", choices=("each", "fsi", "positive"), default="each")
+    select = hadapt.add_mutually_exclusive_group()
+    select.add_argument("--zone", type=int, help="restrict adaptation to this integer ZoneID")
+    select.add_argument("--cells", type=int, nargs="+", help="active core cells, zero-based VTU order")
+    select.add_argument("--flip", type=int, nargs="+", help="explicit cavity for --method topology")
+    target = hadapt.add_mutually_exclusive_group()
+    target.add_argument("--target-mm", type=float, help="isotropic target edge length")
+    target.add_argument("--target-matrix", type=Path, help="3x3 or per-element 3x3 .npy, in mm")
+    hadapt.add_argument("--weight", type=float, help="coefficient for the selected energy")
+    hadapt.add_argument("--budget", type=int, help="maximum automatic cavity candidates")
+    hgrid = commands.add_parser("rebuild-ogrid", help="rebuild one Hex8 vessel from wall contours")
+    hgrid.add_argument("recipe", type=Path)
+    for action in (hadapt, hgrid):
+        action.add_argument("-o", "--out", type=Path, required=True)
+        action.add_argument("--threads", type=int, default=1)
+        action.add_argument("--iterations", type=int, default=12)
+        action.add_argument("--mg-levels", type=int, help="maximum levels in a V-cycle")
+        action.add_argument("--strict-fsi", action="store_true")
+    hopt = commands.add_parser("optimize-hex", help="relocate a layered Q1 Hex8 bundle")
+    hopt.add_argument("source", type=Path)
+    hopt.add_argument("-o", "--out", type=Path, required=True)
+    hopt.add_argument("--iterations", type=int, default=40)
+    hopt.add_argument("--threads", type=int, default=1)
+    hopt.add_argument("--sweeps", type=int, default=0, help="optional max-min repair sweeps")
+    hopt.add_argument("--guard-fsi", action="store_true",
+                      help="protect passing cells during the local repair sweeps")
+    hopt.add_argument("--guard-each", action="store_true",
+                      help="protect each passing general and FSI criterion during local sweeps")
+    hopt.add_argument("--guard-size", choices=("regular", "high-resolution"),
+                      help="protect core sizes, wall-normal heights and individual quality criteria during local sweeps")
+    hopt.add_argument("--size-weight", type=float,
+                      help="positive sizing merit weight for --guard-size")
+    hopt.add_argument("--projected", action="store_true",
+                      help="guarded feasible-direction sweeps with --iterations 0 and --guard-size")
+    hopt.add_argument("--align-columns", type=float, metavar="TANGENT_MM",
+                      help="rotate straight columns toward wall normals while guarding quality and first-cell aspect ratio")
+    hopt.add_argument("--first-mm", type=float, help="rebuild the wall stack at this first height")
+    hopt.add_argument("--growth", type=float)
+    hopt.add_argument("--layers", type=int)
+    hopt.add_argument("--tangent-mm", type=float, help="wall pitch target when sliding or reporting")
+    hopt.add_argument("--wall-motion-mm", type=float, default=0.,
+                      help="bound wall displacement, on tangent planes in --projected mode")
+    hopt.add_argument("--strict-layers", action="store_true",
+                      help="require the requested first edge, growth and total in every column")
+    hopt.add_argument("--strict-fsi", action="store_true", help="return 1 if any FSI test fails")
+    haudit = commands.add_parser("hex-quality", help="recompute thirteen Hex8 quality checks")
+    haudit.add_argument("source", type=Path)
+    haudit.add_argument("--profile", choices=("regular", "high-resolution"),
+                        help="also measure physical sizing in mm")
+    haudit.add_argument("--strict-size", action="store_true",
+                        help="return 1 for any missed profile limit, using volume-equivalent core size")
+    haudit.add_argument("--strict-fsi", action="store_true", help="return 1 if any FSI test fails")
     quadratic = commands.add_parser("quadratic-tet", help="create and verify shared Tet10 geometry")
     quadratic.add_argument("source", type=Path, help="verified Tet4 reference bundle")
     quadratic.add_argument("--prescription", type=Path, help="NPZ with edges and targets_m")
@@ -252,6 +308,56 @@ def main(argv=None):
     advanced_cli.register(commands)
     args = parser.parse_args(argv)
     try:
+        if args.command in ("adapt-hex", "rebuild-ogrid"):
+            from .hex_advanced import run_cli
+
+            report = run_cli(args)
+            print(json.dumps(report["criteria"]["counts"], indent=2, allow_nan=False))
+            return int(args.strict_fsi and not report["criteria"]["fsi_pass"])
+        if args.command in ("optimize-hex", "hex-quality"):
+            from . import hex_bundle
+            from .hex_layers import LayerDesign
+
+            if args.command == "hex-quality":
+                if args.strict_size and not args.profile:
+                    raise ValueError("--strict-size requires --profile")
+                mesh, audit, _ = hex_bundle.read(args.source)
+                result = hex_bundle.analyse(mesh, audit=audit)[0]
+                if args.profile:
+                    from .hex_fit import HIGH_RESOLUTION, REGULAR
+
+                    window = REGULAR if args.profile == "regular" else HIGH_RESOLUTION
+                    result["criteria"]["size_window"] = window.evaluate(mesh, audit)
+            else:
+                design = None
+                options = (args.first_mm, args.tangent_mm, args.growth, args.layers)
+                if any(value is not None for value in options):
+                    if args.first_mm is None or args.growth is None or args.layers is None:
+                        raise ValueError("Specify --first-mm, --growth and --layers together")
+                    design = LayerDesign(args.first_mm, .5 if args.tangent_mm is None
+                                         else args.tangent_mm, args.growth, args.layers)
+                size_window = None
+                if args.guard_size:
+                    from .hex_fit import HIGH_RESOLUTION, REGULAR
+
+                    size_window = REGULAR if args.guard_size == "regular" else HIGH_RESOLUTION
+                elif args.size_weight is not None:
+                    raise ValueError("--size-weight requires --guard-size")
+                result = hex_bundle.optimize_bundle(
+                    args.source, args.out, design, iterations=args.iterations,
+                    threads=args.threads, sweeps=args.sweeps, wall_motion_mm=args.wall_motion_mm,
+                    strict_layers=args.strict_layers, guard_fsi=args.guard_fsi,
+                    guard_each=args.guard_each,
+                    size_window=size_window,
+                    projected=args.projected,
+                    size_weight=1.0 if args.size_weight is None else args.size_weight,
+                    align_columns_mm=args.align_columns,
+                )
+            print(json.dumps(result["criteria"], indent=2, allow_nan=False))
+            if args.command == "hex-quality" and args.strict_size:
+                if not result["criteria"]["size_window"]["sizing_pass"]:
+                    return 1
+            return int(args.strict_fsi and not result["criteria"]["fsi_pass"])
         if hasattr(args, "advanced"):
             return args.advanced(args)
         if args.command == "voxel-hex":

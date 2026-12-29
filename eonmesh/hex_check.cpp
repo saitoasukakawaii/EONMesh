@@ -38,6 +38,71 @@ double scaled(const Hex &h, const vector<P> &p) {
   }
   return low;
 }
+// Tighten a conservative lower bound by restricting the determinant
+// polynomial to reference subintervals. No mesh entity is created.
+static double lowerBound(const double *b, int depth = 0) {
+  double low = *min_element(b, b + 27);
+  if (low > 0 || depth == 12)
+    return low;
+  // A nonpositive corner is an actual point witness.
+  for (int i : {0, 2, 6, 8, 18, 20, 24, 26})
+    if (b[i] <= 0)
+      return low;
+  constexpr int axes[] = {1, 3, 9};
+  int stride = axes[depth % 3];
+  double left[27], right[27];
+  for (int i = 0; i < 27; ++i)
+    if ((i / stride) % 3 == 1) {
+      int a = i - stride, c = i + stride;
+      left[a] = b[a];
+      right[c] = b[c];
+      left[i] = .5 * (b[a] + b[i]);
+      right[i] = .5 * (b[i] + b[c]);
+      left[c] = right[a] = .5 * (left[i] + right[i]);
+    }
+  double l = lowerBound(left, depth + 1);
+  if (l <= 0)
+    return low;
+  double r = lowerBound(right, depth + 1);
+  return r <= 0 ? low : min(l, r);
+}
+// Return a conservative minimum over the entire reference cell. The tensor
+// coefficients are retained for use in the adjoint of the optimizer.
+double bernstein(const array<P, 8> &a, double (&det)[27], double &volume,
+                 double &low) {
+  low = 1.e100;
+  volume = 0.;
+  // Trilinear geometry gives a tensor triquadratic determinant. Integrate
+  // exactly by Simpson's rule, then bound it everywhere via Bernstein.
+  P u = a[1] - a[0], v = a[3] - a[0], w = a[4] - a[0];
+  P uv = a[2] - a[3] - u, uw = a[5] - a[4] - u, vw = a[7] - a[4] - v;
+  P uvw = a[6] - a[7] - u - uw - uv;
+  for (int k = 0; k < 3; k++)
+    for (int j = 0; j < 3; j++)
+      for (int i = 0; i < 3; i++) {
+        double x = .5 * i, y = .5 * j, z = .5 * k;
+        P dx = u + uv * y + uw * z + uvw * (y * z),
+          dy = v + uv * x + vw * z + uvw * (x * z),
+          dz = w + uw * x + vw * y + uvw * (x * y);
+        double d = dot(dx, cross(dy, dz));
+        low = min(low, d);
+        volume += d * (i == 1 ? 4 : 1) * (j == 1 ? 4 : 1) * (k == 1 ? 4 : 1);
+        det[i + 3 * j + 9 * k] = d;
+      }
+  for (int stride : {1, 3, 9})
+    for (int i = 0; i < 27; i++)
+      if (i / stride % 3 == 1)
+        det[i] = 2 * det[i] - .5 * (det[i - stride] + det[i + stride]);
+  volume /= 216.;
+  return low > 0 ? lowerBound(det) : *min_element(det, det + 27);
+}
+double boundOf(const Hex &h, const vector<P> &p) {
+  array<P, 8> a;
+  for (int i = 0; i < 8; ++i)
+    a[i] = p[h[i]];
+  double d[27], vol, low;
+  return bernstein(a, d, vol, low);
+}
 struct Grid {
   vector<P> p;
   vector<Hex> h;
@@ -267,36 +332,8 @@ struct Grid {
         }
       }
   }
-  // Tighten a conservative lower bound by restricting the determinant
-  // polynomial to reference subintervals. No mesh entity is created.
-  static double lowerBound(const double *b, int depth = 0) {
-    double low = *min_element(b, b + 27);
-    if (low > 0 || depth == 12)
-      return low;
-    // A nonpositive corner is an actual point witness.
-    for (int i : {0, 2, 6, 8, 18, 20, 24, 26})
-      if (b[i] <= 0)
-        return low;
-    constexpr int axes[] = {1, 3, 9};
-    int stride = axes[depth % 3];
-    double left[27], right[27];
-    for (int i = 0; i < 27; ++i)
-      if ((i / stride) % 3 == 1) {
-        int a = i - stride, c = i + stride;
-        left[a] = b[a];
-        right[c] = b[c];
-        left[i] = .5 * (b[a] + b[i]);
-        right[i] = .5 * (b[i] + b[c]);
-        left[c] = right[a] = .5 * (left[i] + right[i]);
-      }
-    double l = lowerBound(left, depth + 1);
-    if (l <= 0)
-      return low;
-    double r = lowerBound(right, depth + 1);
-    return r <= 0 ? low : min(l, r);
-  }
   array<double, 5> metrics(const Hex &cell) const {
-    P a[8];
+    array<P, 8> a;
     for (int i = 0; i < 8; i++)
       a[i] = p[cell[i]];
     double lo = 1e100, hi = 0, det[27], volume = 0, low = 1e100;
@@ -306,30 +343,8 @@ struct Grid {
         lo = min(lo, e);
         hi = max(hi, e);
       }
-    // Trilinear geometry gives a tensor triquadratic determinant. Integrate
-    // exactly by Simpson's rule, then bound it everywhere via Bernstein.
-    P u = a[1] - a[0], v = a[3] - a[0], w = a[4] - a[0];
-    P uv = a[2] - a[3] - u, uw = a[5] - a[4] - u, vw = a[7] - a[4] - v;
-    P uvw = a[6] - a[7] - u - uw - uv;
-    for (int k = 0; k < 3; k++)
-      for (int j = 0; j < 3; j++)
-        for (int i = 0; i < 3; i++) {
-          double x = .5 * i, y = .5 * j, z = .5 * k;
-          P dx = u + uv * y + uw * z + uvw * (y * z),
-            dy = v + uv * x + vw * z + uvw * (x * z),
-            dz = w + uw * x + vw * y + uvw * (x * y);
-          double d = dot(dx, cross(dy, dz));
-          low = min(low, d);
-          volume +=
-              d * (i == 1 ? 4 : 1) * (j == 1 ? 4 : 1) * (k == 1 ? 4 : 1);
-          det[i + 3 * j + 9 * k] = d;
-        }
-    for (int stride : {1, 3, 9})
-      for (int i = 0; i < 27; i++)
-        if (i / stride % 3 == 1)
-          det[i] = 2 * det[i] - .5 * (det[i - stride] + det[i + stride]);
-    double bound = low > 0 ? lowerBound(det) : *min_element(det, det + 27);
-    return {scaled(cell, p), volume / 216., sqrt(hi / lo), low, bound};
+    const double bound = bernstein(a, det, volume, low);
+    return {scaled(cell, p), volume, sqrt(hi / lo), low, bound};
   }
   // Fixed-connectivity stages. Keep all skin nodes and every layer node
   // (including the common core front) bitwise fixed.
@@ -468,6 +483,7 @@ template <class V> void fetch(ifstream &s, V &v, int n) {
   v.resize(n);
   s.read(reinterpret_cast<char *>(v.data()), n * sizeof(v[0]));
 }
+#ifndef EONMESH_HEX_LIBRARY
 int main() try {
   ifstream f("check.bin", ios::binary);
   f.exceptions(ios::failbit | ios::badbit);
@@ -504,3 +520,4 @@ int main() try {
   cerr << e.what() << endl;
   return 1;
 }
+#endif
