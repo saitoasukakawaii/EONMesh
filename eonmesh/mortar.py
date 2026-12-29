@@ -6,6 +6,7 @@ import numpy as np
 
 from .collision import check_intersections
 from .lumen_path import _boxes, _candidates
+from .triangle_clip import clip_barycentric as _clip
 
 _MASS = (np.eye(3) + np.ones((3, 3))) / 12
 _EPS = np.finfo(float).eps
@@ -47,31 +48,6 @@ def _trace(x, tri, name):
         raise ValueError(f"degenerate {name} triangle")
     check_intersections(p, t, name)
     return p, t, x, a / 2, n / a[:, None]
-
-
-def _clip(fs):
-    """Vertices in simultaneous barycentric coordinates (fluid, solid)."""
-    poly = np.hstack((np.eye(3), fs))
-    for axis in range(3, 6):
-        keep = poly[:, axis] >= 0
-        if keep.all():
-            continue
-        if not keep.any():
-            return None
-        q = []
-        for i, b in enumerate(poly):
-            a = poly[i - 1]
-            if keep[i - 1] != keep[i]:
-                t = a[axis] / (a[axis] - b[axis])
-                cut = a + t * (b - a)
-                cut[axis] = 0.0
-                q.append(cut)
-            if keep[i]:
-                q.append(b)
-        if len(q) < 3:
-            return None
-        poly = np.asarray(q)
-    return poly
 
 
 def _overlap(f, s, dual, area):

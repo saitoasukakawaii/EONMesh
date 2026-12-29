@@ -30,7 +30,7 @@ python -m eonmesh check out/resolution
 
 [工作台网格处理、各向异性四面体推进与棱柱重组](docs/tet-march.md)
 
-[四边形壁面、分叉混合层、凹棱分区、逐腔核心重填与间距验收](docs/quad-layers.md)
+[缩颈与狭缝的对壁投影采样](docs/surface-gap.md) · [四边形壁面、分叉混合层、凹棱分区、逐腔核心重填与间距验收](docs/quad-layers.md)
 
 [多标签影像、分区体积约束、共形细化与简化](docs/image-tet.md)
 

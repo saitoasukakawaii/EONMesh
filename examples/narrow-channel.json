@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "units": "mm",
+  "geometry": {
+    "type": "surface",
+    "path": "narrow-channel.obj",
+    "ports": [{"id": 1, "tag": 1}, {"id": 2, "tag": 2}],
+    "max_volume": 0.03,
+    "surface_size": {
+      "min_size": 0.04, "max_size": 1.0,
+      "angle_deg": 90, "gradation": 0.25, "flip_passes": 6,
+      "proximity": {"method": "overlap", "samples_per_gap": 2}
+    }
+  }
+}

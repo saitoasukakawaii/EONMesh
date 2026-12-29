@@ -10,7 +10,7 @@ from itertools import combinations
 import numpy as np
 
 from .schema import keys
-from .spatial_order import morton
+from .spatial_order import box_pairs
 
 # Coordinates are scaled by a power of two. Keep a roundoff allowance through
 # subdivision, including when the whole surface undergoes large translation.
@@ -84,42 +84,7 @@ def _candidates(coords, faces, limit):
     """Morton-ordered binary boxes at both endpoints, traversed in bounded batches."""
     low = np.stack([x[faces].min(axis=1) for x in coords], axis=1)
     high = np.stack([x[faces].max(axis=1) for x in coords], axis=1)
-    centers = (low + high).mean(axis=1) * 0.5
-    order = np.argsort(morton(centers, centers.min(axis=0), centers.max(axis=0)), kind="stable")
-    levels = [(low[order], high[order])]
-    while len(levels[-1][0]) > 1:
-        lo, hi = levels[-1]
-        first = np.arange(0, len(lo), 2)
-        last = np.minimum(first + 1, len(lo) - 1)
-        levels.append((np.minimum(lo[first], lo[last]), np.maximum(hi[first], hi[last])))
-
-    remaining = 64 * len(faces) + 32 * limit
-
-    def descend(level, a, b):
-        nonlocal remaining
-        if level == 0:
-            yield np.column_stack((order[a], order[b]))
-            return
-        lo, hi = levels[level - 1]
-        i = (2 * a[:, None] + [0, 0, 1, 1]).ravel()
-        j = (2 * b[:, None] + [0, 1, 0, 1]).ravel()
-        valid = (j < len(lo)) & ((i < j) if level == 1 else (i <= j))
-        i, j = i[valid], j[valid]
-        remaining -= len(i)
-        if remaining < 0:
-            raise ValueError("swept contact box traversal budget exceeded")
-        # The same strict order on an axis at BOTH ends separates every
-        # vertex pair for the entire interval. Opposite orders allow a crossing.
-        apart = np.any(
-            np.all(hi[i] + _EPS < lo[j], axis=1) | np.all(hi[j] + _EPS < lo[i], axis=1),
-            axis=1,
-        )
-        i, j = i[~apart], j[~apart]
-        for k in range(0, len(i), _BATCH):
-            yield from descend(level - 1, i[k : k + _BATCH], j[k : k + _BATCH])
-
-    if len(faces) > 1:
-        yield from descend(len(levels) - 1, np.array([0]), np.array([0]))
+    yield from box_pairs(low, high, limit, padding=_EPS, batch=_BATCH, context="swept contact")
 
 
 def _unit(v):
