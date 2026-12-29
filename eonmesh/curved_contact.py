@@ -10,10 +10,9 @@ import numpy as np
 from .schema import keys
 from .spatial_order import box_pairs
 from .swept_contact import _directions, _unit
+from .tri6 import CHILD, EDGES, bernstein, children
 
-_EDGES = np.array([[0, 1], [1, 2], [2, 0]])
 _INDEX = np.array([[0, 3, 5], [3, 1, 4], [5, 4, 2]])
-_CHILD = np.array([[0, 3, 5], [3, 1, 4], [5, 4, 2], [3, 4, 5]])
 _EPS = 1024 * np.finfo(float).eps
 _BATCH = 2048
 
@@ -59,7 +58,7 @@ def _controls(points, faces, midsides):
     ids = np.sort(f, axis=1)
     if np.any(np.diff(ids, axis=1) == 0) or len(np.unique(ids, axis=0)) != len(f):
         raise ValueError("repeated corner or duplicate curved face")
-    edges = np.sort(f[:, _EDGES].reshape(-1, 2), axis=1)
+    edges = np.sort(f[:, EDGES].reshape(-1, 2), axis=1)
     order = np.lexsort(edges.T)
     same = np.all(edges[order[1:]] == edges[order[:-1]], axis=1)
     flat = m.reshape(-1, 3)
@@ -71,24 +70,7 @@ def _controls(points, faces, midsides):
     c = np.ldexp(c, -int(np.frexp(np.abs(c).max())[1]))
     c -= c[0, 0].copy()
     c = np.ldexp(c, -int(np.frexp(np.abs(c).max())[1]))
-    c[:, 3:] = 2 * c[:, 3:] - 0.5 * (c[:, :3] + c[:, [1, 2, 0]])
-    return c, f
-
-
-def _restriction():
-    """Quadratic blossom evaluated at each pair of child corners."""
-    v = np.vstack([np.eye(3), np.eye(3)[_EDGES].mean(axis=1)])[_CHILD]
-    s = np.vstack([np.column_stack([np.arange(3)] * 2), _EDGES])
-    a, b = v[:, s[:, 0]], v[:, s[:, 1]]
-    i, j = _EDGES.T
-    return np.concatenate([a * b, a[:, :, i] * b[:, :, j] + a[:, :, j] * b[:, :, i]], axis=2)
-
-
-_RESTRICT = _restriction().reshape(24, 6)
-
-
-def _children(c):
-    return (_RESTRICT @ c).reshape(-1, 4, 6, 3)
+    return bernstein(c), f
 
 
 def _positive(v, tol):
@@ -131,7 +113,7 @@ def _regular(c):
     # the entire parameter triangle implies injectivity of this patch.
     base = c[:, [0, 3, 5]]
     a, b = c[:, [3, 1, 4]] - base, c[:, [5, 4, 2]] - base
-    i, j = _EDGES.T
+    i, j = EDGES.T
     mixed = 0.5 * (np.cross(a[:, i], b[:, j]) + np.cross(a[:, j], b[:, i]))
     return _positive(np.concatenate((np.cross(a, b), mixed), axis=1), _tolerance(a, b))
 
@@ -158,7 +140,7 @@ def _separate(a, b, shared):
 
 
 def _permute(c, order):
-    i, j = _EDGES.T
+    i, j = EDGES.T
     idx = np.column_stack([order, _INDEX[order[:, i], order[:, j]]])
     return c[np.arange(len(c))[:, None], idx]
 
@@ -185,7 +167,7 @@ def _groups(a, b, left, right):
 
 def _overlap(a, b, shared):
     """Cull disjoint child hull boxes. Child IDs are local to each pair."""
-    a, b = _children(a), _children(b)
+    a, b = children(a), children(b)
     apart = np.any(
         (a.max(axis=2)[:, :, None] + _EPS < b.min(axis=2)[:, None])
         | (b.max(axis=2)[:, None] + _EPS < a.min(axis=2)[:, :, None]),
@@ -196,7 +178,7 @@ def _overlap(a, b, shared):
     mapping[:shared] = np.arange(shared)
     if shared == 2:
         mapping[3] = 3
-    return owner, a[owner, ia], b[owner, ib], _CHILD[ia], mapping[_CHILD[ib]]
+    return owner, a[owner, ia], b[owner, ib], CHILD[ia], mapping[CHILD[ib]]
 
 
 def check_surface(points, faces, midsides, **options):
@@ -237,7 +219,7 @@ def check_surface(points, faces, midsides, **options):
         todo = unresolved(_regular(x), ids, depth)
         for k in range(0, len(todo), _BATCH // 4):
             rows = todo[k : k + _BATCH // 4]
-            patch(_children(x[rows]).reshape(-1, 6, 3), np.repeat(ids[rows], 4, axis=0), depth + 1)
+            patch(children(x[rows]).reshape(-1, 6, 3), np.repeat(ids[rows], 4, axis=0), depth + 1)
 
     def pairs(ids, x, y, left, right, depth):
         charge("pair_tests", len(ids), depth)

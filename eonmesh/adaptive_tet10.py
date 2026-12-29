@@ -5,7 +5,7 @@ from pathlib import Path
 import meshio
 import numpy as np
 
-from . import curved_contact
+from . import curved_contact, tube_error
 from .bundle_io import _consistent, _hash, _read, _write_json
 from .curved_wcn import smooth
 from .derived import staging
@@ -33,11 +33,13 @@ def settings(raw):
             "max_surface_error_m",
             "max_elevated_cells",
             "surface_contact",
+            "surface_bound",
         ),
     )
     cfg = dict(transition_rings=0, max_step_fraction=0.05, iterations=0, max_elevated_cells=250000)
     cfg.update(raw)
     cfg["surface_contact"] = curved_contact.settings(cfg.get("surface_contact", {}))
+    cfg["surface_bound"] = tube_error.settings(cfg.get("surface_bound", {}))
     for name in ("max_chord_error_m", "max_step_fraction", "max_surface_error_m"):
         if name in cfg:
             cfg[name] = number(cfg[name], name, positive=False)
@@ -81,13 +83,7 @@ def _tube_targets(p, a, tags, scale, geom):
 
     if geom["type"] != "tube" or "algorithm" in geom:
         raise ValueError("provide edges and targets_m on a non-tube source")
-    samples = _profiles(geom["stations"]) * scale
-
-    def radius(x, tag):
-        return np.interp(
-            x, samples[:, 0], samples[:, 1] + (samples[:, 2] if tag == EXTERIOR else 0.0)
-        )
-
+    radius = tube_error.TubeRadius(_profiles(geom["stations"]) * scale)
     selected, xyz = [], []
     for tag in (WALL, EXTERIOR):
         f = a.faces[tags == tag]
@@ -107,31 +103,97 @@ def _tube_targets(p, a, tags, scale, geom):
     return np.vstack(selected), np.vstack(xyz), radius
 
 
-def _surface_error(p, faces, tags, midpoints, reference):
-    """Sample a triangular lattice with spacing 1/6 in barycentric coordinates."""
-    L = np.array([(i, j, 6 - i - j) for i in range(7) for j in range(7 - i)]) / 6
-    shape = np.column_stack((L * (2 * L - 1), 4 * np.prod(L[:, _TRI], axis=2)))
-    result = np.zeros(len(faces))
-    for tag in (WALL, EXTERIOR):
-        which = np.flatnonzero(tags == tag)
-        for start in range(0, len(which), 2048):
-            ids = which[start : start + 2048]
-            centers = np.concatenate((p[faces[ids]], midpoints[ids]), axis=1)
-            q = shape @ centers
-            result[ids] = abs(np.linalg.norm(q[:, :, 1:], axis=2) - reference(q[:, :, 0], tag)).max(
-                axis=1
+def _resolve_trace(p, t, a, tags, index, trace, mid, requested, error, reference, cfg):
+    """Promote complete stars until the tube wall and transition Jacobians pass."""
+    limit = cfg.get("max_surface_error_m")
+    analytic = isinstance(reference, tube_error.TubeRadius)
+    if limit is not None and not analytic:
+        raise ValueError("surface error gate requires the analytic tube reference")
+    forced = np.zeros(len(error), dtype=bool)
+    # Rounding a polar midpoint on an axial edge can move it by a few ulps.
+    # Do not grow the high-order region just to recover that difference.
+    scale = np.maximum(abs(mid), abs(requested)).max(axis=1)
+    changed = error > 64 * np.finfo(float).eps * scale
+    history = []
+    used = 0
+    while True:
+        marked = (error > cfg["max_chord_error_m"]) | forced
+        high = _mark(index, marked, a, cfg)
+        linear = np.zeros(len(error), dtype=bool)
+        linear[index[~high]] = True
+        geometry = np.where(linear[:, None], mid, requested)
+        if not analytic:
+            fields = {}
+            if reference is not None:
+                fields["SampledError_m"] = tube_error.sampled_error(
+                    p, a.faces, tags, geometry[trace], reference
+                )
+            return high, linear, geometry, fields, None
+        fields, row = tube_error.measure(
+            p, a.faces, tags, geometry[trace], reference, cfg["surface_bound"], limit, used=used
+        )
+        used += row["patches"]
+        available = linear & changed
+        if limit is not None and row["max_upper_bound_m"] > limit:
+            missed = fields["ErrorUpperBound_m"] > limit
+            fixed = missed & ~available[trace].any(axis=1)
+            if fixed.any():
+                face = int(np.where(fixed, fields["ErrorUpperBound_m"], -1).argmax())
+                value = fields["WitnessError_m"][face]
+                bound = fields["ErrorUpperBound_m"][face]
+                status = "exceeds limit" if value > limit else "unresolved at depth limit"
+                raise ValueError(
+                    f"tube surface error {status} on face {face}, "
+                    f"witness {value:.12g} m, upper bound {bound:.12g} m, limit {limit:.12g} m"
+                )
+            edges = trace[missed]
+            reason = dict(trigger="wall_error", over_limit_or_unresolved=int(missed.sum()))
+        else:
+            # A curved boundary and a chord-constrained edge can invert a thin
+            # element even when elevation of both edges is admissible.
+            bad = np.empty(0, dtype=np.intp)
+            if high.any():
+                ten = np.column_stack([t[high], len(p) + index[high]])
+                audit = audit_recursive(np.vstack([p, geometry]), ten)
+                bad = np.flatnonzero(high)[audit["status"] != 1]
+            if not len(bad):
+                row.update(
+                    promotion_history=history, total_patches=used, forced_edges=int(forced.sum())
+                )
+                return high, linear, geometry, fields, row
+            edges = index[bad]
+            fixed = ~available[edges].any(axis=1)
+            if fixed.any():
+                raise ValueError(f"nonpositive or unresolved Tet10 at source cell {bad[fixed][0]}")
+            reason = dict(
+                trigger="jacobian",
+                nonpositive=audit["sampled_nonpositive"],
+                unresolved=audit["unresolved"],
             )
-    return result
+        if len(history) >= cfg["surface_bound"]["max_promotion_rounds"]:
+            raise ValueError("tube order promotion budget exceeded")
+        promote = np.unique(edges[available[edges]])
+        history.append(
+            dict(
+                tet10=int(high.sum()),
+                promoted_edges=len(promote),
+                patches=row["patches"],
+                max_witness_m=row["max_witness_m"],
+                max_upper_bound_m=row["max_upper_bound_m"],
+                **reason,
+            )
+        )
+        forced[promote] = True
 
 
-def _mark(index, error, a, cfg):
-    high = (error[index] > cfg["max_chord_error_m"]).any(axis=1)
+def _mark(index, marked, a, cfg):
+    high = marked[index].any(axis=1)
     shared = a.neighbors >= 0
     u, v = a.owners[shared], a.neighbors[shared]
     # A material pair always exposes identical polynomial order on both sides.
     for ring in range(cfg["transition_rings"] + 1):
         if ring:
-            grow = np.zeros(len(error), dtype=bool)
+            grow = np.zeros(len(marked), dtype=bool)
             grow[index[high]] = True
             high |= grow[index].any(axis=1)
         while (high[u] != high[v]).any():
@@ -210,11 +272,11 @@ def elevate(p, t, r, tags, edges, targets, options, *, anatomy=None, reference=N
     error = np.linalg.norm(requested - mid, axis=1)
     if not np.isfinite(error).all():
         raise ValueError("unresolved chord error")
-    high = _mark(index, error, a, cfg)
-    active = np.unique(index[high])
-    linear = np.zeros(len(u), bool)
-    linear[index[~high]] = True
     trace = lookup(a.faces[:, _TRI])
+    high, linear, geometry, extra, bound_row = _resolve_trace(
+        p, t, a, tags, index, trace, mid, requested, error, reference, cfg
+    )
+    active = np.unique(index[high])
     locked = linear.copy()
     locked[trace] = True
     locked[supplied] = True
@@ -222,17 +284,13 @@ def elevate(p, t, r, tags, edges, targets, options, *, anatomy=None, reference=N
     interior = active[~locked[active]]
     node = np.full(len(u), -1, dtype=np.int64)
     node[active] = len(p) + np.arange(len(active))
-    geometry = mid.copy()
-    curve = active[~linear[active]]
-    geometry[curve] = requested[curve]
     ten = np.column_stack((t[high], node[index[high]]))
     z = np.vstack((p, geometry[active]))
     audit = None
     smoothing = None
     kappa = bounds = np.empty(0)
     if len(ten):
-        audit = audit_recursive(z, ten)
-        if not audit["all_positive"]:
+        if bound_row is None and not audit_recursive(z, ten)["all_positive"]:
             raise ValueError("prescribed curved geometry has nonpositive or unresolved Tet10 cells")
         lengths = np.linalg.norm(p[u[interior, 0]] - p[u[interior, 1]], axis=1)
         limits = cfg["max_step_fraction"] * lengths
@@ -248,6 +306,9 @@ def elevate(p, t, r, tags, edges, targets, options, *, anatomy=None, reference=N
         if not audit["all_positive"]:
             raise ValueError("curved smoothing lost the positive determinant bound")
         bounds = audit["lower_bound_scaled"]
+        protected = active[locked[active]]
+        if not np.array_equal(z[node[protected]], geometry[protected]):
+            raise ValueError("curved smoothing moved a protected edge")
         geometry[active] = z[len(p) :]
     if not np.array_equal(geometry[shared], mid[shared]):
         raise ValueError("geometric jump at linear/quadratic transition")
@@ -267,10 +328,7 @@ def elevate(p, t, r, tags, edges, targets, options, *, anatomy=None, reference=N
         "OtherSideID": np.where(a.neighbors >= 0, 13, 0),
         "SourceFaceID": np.arange(len(tags)),
     }
-    if reference is not None:
-        data["SampledError_m"] = _surface_error(p, a.faces, tags, geometry[trace], reference)
-    elif "max_surface_error_m" in cfg:
-        raise ValueError("surface error gate requires the analytic tube reference")
+    data.update(extra)
     pieces = []
     arrays = {name: [] for name in data}
     for kind, mask, conn in (
@@ -308,13 +366,13 @@ def elevate(p, t, r, tags, edges, targets, options, *, anatomy=None, reference=N
         surface_contact=contact,
     )
     if reference is not None:
-        old = _surface_error(p, a.faces, tags, mid[trace], reference)
+        old = tube_error.sampled_error(p, a.faces, tags, mid[trace], reference)
         sampled = float(data["SampledError_m"].max())
         report.update(
             initial_max_sampled_error_m=float(old.max()), final_max_sampled_error_m=sampled
         )
-        if "max_surface_error_m" in cfg and sampled > cfg["max_surface_error_m"]:
-            raise ValueError("sampled curved surface error exceeds limit")
+        if bound_row is not None:
+            report["surface_bound"] = bound_row
     return volume, surface, constraints, report
 
 

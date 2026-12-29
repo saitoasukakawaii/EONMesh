@@ -1,0 +1,15 @@
+{
+  "max_chord_error_m": 0.00013,
+  "max_surface_error_m": 0.0001,
+  "max_elevated_cells": 800,
+  "surface_bound": {
+    "max_depth": 10,
+    "max_promotion_rounds": 8,
+    "max_patches": 100000,
+    "relative_gap": 0.0001,
+    "absolute_gap_m": 1e-11
+  },
+  "iterations": 3,
+  "max_step_fraction": 0.03,
+  "wcn": {"metric": [[0.8, 0, 0], [0, 1, 0], [0, 0, 1]], "power": 4}
+}
