@@ -1,0 +1,17 @@
+# Square open duct in millimetres, length 5, side 4.
+v 0 -2 -2
+v 0 2 -2
+v 0 2 2
+v 0 -2 2
+v 5 -2 -2
+v 5 2 -2
+v 5 2 2
+v 5 -2 2
+f 1 2 6
+f 1 6 5
+f 2 3 7
+f 2 7 6
+f 3 4 8
+f 3 8 7
+f 4 1 5
+f 4 5 8

@@ -34,8 +34,8 @@ def _same_view(actual, expected):
     )
 
 
-def _validate(root, name, meshes, arrays, report):
-    expected = set(meshes) | set(arrays) | {name}
+def _validate(root, name, meshes, arrays, report, views):
+    expected = set(meshes) | set(arrays) | set(views) | {name}
     if (
         any(p.is_symlink() or not p.is_file() for p in root.iterdir())
         or {p.name for p in root.iterdir()} != expected
@@ -45,6 +45,9 @@ def _validate(root, name, meshes, arrays, report):
     row = dict(report, sha256=digest)
     if not _consistent(load_json(root / name), row):
         raise ValueError(f"{name} receipt differs")
+    for key, content in views.items():
+        if (root / key).read_bytes() != content:
+            raise ValueError(f"{key} view differs")
     for key, mesh in meshes.items():
         if not _same_view(_read(root / key), mesh):
             raise ValueError(f"{key} geometry or fields differ")
@@ -61,16 +64,19 @@ def _validate(root, name, meshes, arrays, report):
     return row
 
 
-def publish(dest, name, meshes, arrays, report):
+def publish(dest, name, meshes, arrays, report, *, views=None):
+    views = {} if views is None else views
     with staging(dest) as root:
         for key, mesh in meshes.items():
             mesh.write(root / key)
         for key, data in arrays.items():
             np.savez_compressed(root / key, **data)
-        hashes = {k: _hash(root / k) for k in sorted(set(meshes) | set(arrays))}
+        for key, content in views.items():
+            (root / key).write_bytes(content)
+        hashes = {k: _hash(root / k) for k in sorted(set(meshes) | set(arrays) | set(views))}
         _write_json(root / name, dict(report, sha256=hashes))
-        return _validate(root, name, meshes, arrays, report)
+        return _validate(root, name, meshes, arrays, report, views)
 
 
-def replay(dest, name, meshes, arrays, report):
-    return _validate(Path(dest), name, meshes, arrays, report)
+def replay(dest, name, meshes, arrays, report, *, views=None):
+    return _validate(Path(dest), name, meshes, arrays, report, {} if views is None else views)

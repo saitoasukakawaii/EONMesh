@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>壁面局部差异 · EONMesh</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#183239;background:#f3f6f5;font:15px/1.5 system-ui,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+header{background:#103339;color:white;border-top:4px solid #49d5b6}
+main,.wrap{max-width:1250px;margin:auto;padding:22px clamp(14px,3vw,40px)}
+h1,h2,p{margin:0}h1{font-size:clamp(24px,3vw,32px);font-weight:660}h2{font-size:17px}
+small,.sub{font-size:13px;color:#567078}.brand{font-weight:650;letter-spacing:.14em;font-size:12px;color:#7de8ce}
+header p{color:#c1d6d4;font-size:14px;margin-top:5px}button,select{font:inherit;color:inherit;cursor:pointer}
+button,select,.control{border:1px solid #cbd9d7;border-radius:8px;background:white;padding:7px 13px}
+button:hover,select:hover{border-color:#12816d}button:focus-visible,select:focus-visible,canvas:focus-visible{outline:3px solid #e69c47}
+.row,.controls,.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row{justify-content:space-between}
+.controls{margin-bottom:16px;gap:12px}.controls label{display:flex;align-items:center;gap:9px;font-size:14px}
+.tabs{display:flex;flex-wrap:wrap;gap:5px;padding:4px;border-radius:10px;background:#e1ebe8}
+.tabs button{border:0;background:transparent;padding:6px 16px;font-size:14px;font-weight:580}
+.tabs button[aria-pressed=true]{background:#0b7161;color:white;box-shadow:0 2px 4px #0b716138}
+.card{border:1px solid #d7e3e0;background:#fff;border-radius:14px;overflow:hidden}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:15px}
+.metric{padding:13px 17px}.metric strong{display:block;font-size:clamp(18px,2vw,25px);font-weight:620;overflow-wrap:anywhere}
+.metric small{font-size:12px}.metric:first-child{border-left:4px solid #16836e}
+.content{display:grid;grid-template-columns:minmax(0,1.73fr) minmax(310px,1fr);gap:15px}
+.body,.side{padding:18px}.side{display:flex;flex-direction:column;gap:13px}
+.toolbar button{font-size:13px;padding:6px 10px}.toolbar{gap:6px}
+.scene{background:#142c35;margin-top:14px;border-radius:10px;overflow:hidden;position:relative}
+canvas{display:block;width:100%;height:clamp(275px,34vw,455px);touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}.scene .hint{position:absolute;top:12px;left:14px;color:#c6d7d9;font-size:12px;pointer-events:none}
+.legend{padding:0 14px 11px;color:#f6fbfb;font-size:12px}.bar{height:8px;border-radius:3px;margin-bottom:4px}
+.legend .row{gap:4px}.picked{background:#f1f6f5;padding:10px 12px;border-radius:8px;margin-top:12px;font-size:13px}
+#inspect{overflow-wrap:anywhere}.tools{margin-top:10px;font-size:13px}.tools label{display:flex;align-items:center;gap:6px}
+input{accent-color:#0b7161}.level,.heading{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:8px;align-items:center;text-align:right;font-size:13px}
+.level{display:grid;width:100%;border:1px solid transparent;padding:10px 8px}
+.heading{font-size:12px;color:#587176;padding:0 8px 6px}.level span:first-child,.heading span:first-child{text-align:left}
+.level[aria-pressed=true]{border-color:#77b6a6;background:#e8f5f0}
+.mini{display:block;height:5px;border-radius:3px;background:#e1ece9;margin-top:3px}.mini i{display:block;background:#269681;height:100%;border-radius:3px}
+.label{background:#e9f4ef;color:#116152;border-radius:5px;font-size:12px;padding:4px 8px}
+.note{padding:13px 15px;background:#f1f6f5;border-radius:9px;font-size:13px}
+.note strong{display:block;margin-bottom:4px}.side .note{margin-top:auto}
+footer{margin-top:15px;font-size:13px;color:#476369}footer p+p{margin-top:5px}
+@media(max-width:920px){.content{grid-template-columns:1fr}.metric{padding:11px}.controls{gap:9px}}
+@media(max-width:600px){main{padding-top:14px}.metrics{grid-template-columns:repeat(2,1fr);gap:8px}.side,.body{padding:12px}.tabs{width:100%}.tabs button{flex:1;padding:6px 5px;font-size:13px}.controls label{flex:1}.controls select{flex:1;max-width:75vw}.toolbar{gap:4px}.toolbar button{padding:6px 8px}.legend{font-size:11px}canvas{height:245px}.metric strong{font-size:19px}}
+@media(max-width:600px){.controls label{display:grid;gap:3px}.controls select{width:100%}.controls label{min-width:126px}}
+</style>
+<header><div class="wrap">
+<div class="brand">EONMESH &nbsp; / &nbsp; FSI</div>
+<h1>壁面局部差异</h1>
+<p>对齐同一参考壁面，比较两个网格在末周期的局部结果。</p>
+</div></header>
+<main>
+<div class="controls">
+<label>加密方向<select id="axis"></select></label>
+<label>间距 mm<select id="pair"></select></label>
+<div class="tabs" id="tabs" aria-label="比较物理量"></div>
+</div>
+<section id="metrics" class="metrics" aria-live="polite"></section>
+<div class="content">
+<section class="card body">
+<div class="row"><h2 id="title"></h2><div class="toolbar">
+<button id="peak">定位峰值</button><button id="minus" aria-label="缩小">−</button>
+<button id="plus" aria-label="放大">＋</button><button id="reset">重置</button>
+</div></div>
+<div class="scene">
+<canvas id="view" tabindex="0" aria-label="壁面对照图。拖动或按方向键旋转，点击三角形查询。"></canvas>
+<div class="hint">拖动旋转 · 点击查面</div>
+<div class="legend"><div class="bar" id="bar"></div><div class="row" id="ticks"></div></div>
+</div>
+<div class="tools row">
+<label><input type="checkbox" id="mark"><span id="markLabel"></span></label>
+<label><input type="checkbox" id="edges">显示三角形</label>
+<span id="faceCount" class="sub"></span></div>
+<div id="inspect" class="picked" aria-live="polite"></div>
+</section>
+<section class="card side">
+<div class="row"><h2>各级差异</h2><span class="label" id="unit"></span></div>
+<p class="sub" id="description"></p>
+<div>
+<div class="heading"><span>间距 mm</span><span>均方根</span><span>峰值</span></div>
+<div id="levels"></div>
+</div>
+<div class="note" id="indicator"></div>
+</section>
+</div>
+<footer>
+<p id="support"></p>
+<p>位移取固体侧矢量，压力减去各自出口的瞬时面积均值。两者按分片线性时间与空间插值积分。灰色区域表示 OSI 缺少共同定义。</p>
+<p>此处的差异用于定位网格敏感区域。加密后仍需重算和复查各物理量。数值明细及原面编号见同目录的 wall-comparison.json 和 VTU 文件。</p>
+</footer>
+</main>
+<script type="application/json" id="data">__WALL_DATA__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), data=JSON.parse($("data").textContent);
+const axes={tangential:"切向",normal:"近壁法向",core:"核心区"};
+const labels={TAWSS_Pa:["TAWSS","Pa",1],OSI:["OSI","无量纲",1],displacement_m:["壁位移","μm",1e6],outlet_relative_pressure_Pa:["相对压力","Pa",1]};
+const canvas=$("view"),ctx=canvas.getContext("2d",{alpha:false});
+const fmt=(x,n=4)=>x===null?"—":Number(x.toPrecision(n)).toString();
+const interval=r=>fmt(r.coarse_spacing_mm)+" → "+fmt(r.fine_spacing_mm);
+let metric="TAWSS_Pa",row,values,overlay,colors,selected=-1,pixels,points,extent;
+let yaw=.32,pitch=.26,zoom=1,drag=null,pending=false;
+function option(id,value,name){$(id).add(new Option(name,value))}
+for(const k of Object.keys(axes)) if(data.families[k]) option("axis",k,axes[k]);
+for(const [key,label] of Object.entries(labels)){
+  const b=document.createElement("button");
+  b.textContent=label[0]; b.dataset.key=key;
+  b.onclick=()=>{metric=key;update()}; $("tabs").append(b);
+}
+const signed=()=>metric==="TAWSS_Pa"||metric==="OSI";
+function valid(id){return metric!=="OSI"||(overlay.coarse_OSI_defined[id]&&overlay.fine_OSI_defined[id])}
+function pick(id){
+  selected=id;
+  const value=id<0?"":valid(id)?fmt(values[id]*labels[metric][2],5)+" "+labels[metric][1]:"无共同定义";
+  const peak=id<0||signed()?"":"  ·  峰值 "+fmt(overlay[metric+"_maximum"][id]*labels[metric][2],5)+" "+labels[metric][1];
+  $("inspect").textContent=id<0?"点击壁面或定位峰值，查看三角形编号与面积。":
+    "粗面 "+overlay.coarse_face[id]+"  ·  细面 "+overlay.fine_face[id]+"  ·  面积 "+fmt(overlay.area_m2[id]*1e6)+" mm²  ·  "+(signed()?"差值 ":"均方根 ")+value+peak;
+  schedule();
+}
+function palette(){
+  const ramp=signed()?[[20,109,185],[78,185,208],[240,244,231],[247,164,86],[203,62,42]]:
+    [[232,249,238],[109,221,203],[37,158,182],[56,94,170],[92,46,119]];
+  const factor=labels[metric][2], unit=labels[metric][1];
+  let high=0;
+  for(const v of values)high=Math.max(high,Math.abs(v));
+  $("bar").style.background=high?"linear-gradient(90deg,"+ramp.map(c=>"rgb("+c.join(",")+")").join(",")+")":"#e8f4ef";
+  $("ticks").replaceChildren();
+  for(const t of signed()?[-1,0,1]:[0,.5,1]){
+    const s=document.createElement("span");
+    s.textContent=fmt(t*high*factor,3)+(t===1?" "+unit:""); $("ticks").append(s);
+  }
+  colors=values.map((v,id)=>{
+    if(!valid(id))return [126,139,145];
+    const f=high?v/high:0, x=Math.min(4,Math.max(0,(signed()?2+2*f:4*f)));
+    const i=Math.min(3,Math.floor(x));
+    return ramp[i].map((n,k)=>Math.round(n+(x-i)*(ramp[i+1][k]-n)));
+  });
+}
+
+function update(){
+  const family=data.families[$("axis").value], rows=family.pairs, index=Number($("pair").value);
+  row=rows[index]; overlay=data.overlays[row.overlay];
+  values=overlay[metric+(signed()?"_delta":"_rms")];
+  for(const b of $("tabs").children)b.setAttribute("aria-pressed",b.dataset.key===metric);
+  const [name,unit,factor]=labels[metric], q=row.quantities[metric], mark=row.indicator;
+  const str=x=>x===null?"—":fmt(x*factor);
+  $("title").textContent=name+(signed()?" · 粗减细":" · 局部均方根");
+  $("unit").textContent=name+" / "+unit;
+  $("metrics").replaceChildren();
+  const kpis=[
+    ["均方根差",str(q.rms),unit],["最大绝对差",str(q.maximum),unit],
+    signed()?["有符号均值",str(q.signed_mean),unit]:["周期采样",row.samples,"个时刻"],
+    ["共同有效面积",fmt(100*q.valid_area_fraction)+"%",fmt(1e6*q.valid_area_m2)+" mm²"]
+  ];
+  for(const [key,value,caption] of kpis){
+    const div=document.createElement("div"); div.className="card metric";
+    for(const [tag,text] of [["small",key],["strong",value],["small",caption]]){
+      const node=document.createElement(tag);node.textContent=text;div.append(node);
+    }
+    $("metrics").append(div);
+  }
+  $("description").textContent=(signed()?"比较周期汇总的逐面标量，按共同参考面积加权。":"颜色表示时空均方根差。峰值取所有时刻与三角形顶点的最大差。");
+  $("levels").replaceChildren();
+  const scale=Math.max(...rows.map(r=>r.quantities[metric].rms||0));
+  rows.forEach((r,i)=>{
+    const q=r.quantities[metric], b=document.createElement("button");b.className="level";
+    b.setAttribute("aria-pressed",i===index);b.onclick=()=>{$("pair").value=i;update()};
+    for(const text of [interval(r),str(q.rms),str(q.maximum)]){
+      const s=document.createElement("span");s.textContent=text;b.append(s);
+    }
+    const mini=document.createElement("span"),bar=document.createElement("i");
+    mini.className="mini";bar.style.width=(scale?100*q.rms/scale:0)+"%";mini.append(bar);b.children[1].append(mini);
+    $("levels").append(b);
+  });
+  const criterion=labels[data.settings.quantity][0];
+  $("markLabel").textContent="高亮 "+criterion+" 加密标记";
+  $("mark").disabled=mark.status!=="marked";
+  if($("mark").disabled)$("mark").checked=false;
+  const head=document.createElement("strong");
+  head.textContent=criterion+" 加密建议";
+  const reason=mark.status==="marked"
+    ?mark.marked_faces+" / "+row.coarse_faces+" 个粗面贡献了 "+fmt(100*mark.squared_difference_fraction,3)+"% 的平方差，标记双侧共 "+mark.marked_cells+" 个单元。"
+    :mark.status==="incomplete_osi_support"?"OSI 有效范围不完整，未给出标记。":"差异接近舍入误差，未给出标记。";
+  $("indicator").replaceChildren(head,reason);
+  $("faceCount").textContent="粗面 "+row.coarse_faces+" · 细面 "+row.fine_faces;
+  const warning=$("axis").value==="tangential"&&row.same_wall_partition?"切向尺寸参数变小，但壁面三角剖分保持不变。":"";
+  $("support").textContent=warning+"平均面面积 "+fmt(row.coarse_mean_face_area_mm2)+" → "+fmt(row.fine_mean_face_area_mm2)+" mm²。时间窗 "+fmt(row.start_s)+" 至 "+fmt(row.end_s)+" s，"+row.triangles+" 个共同三角形。最大相对面积误差 "+fmt(row.max_face_coverage_error,3)+"。";
+  $("peak").disabled=q.worst_triangle===null;
+  points=overlay.xyz_mm;
+  const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+  for(const tri of points) for(let k=0;k<9;k++){
+    const i=k%3; lo[i]=Math.min(lo[i],tri[k]);hi[i]=Math.max(hi[i],tri[k]);
+  }
+  const center=lo.map((n,i)=>(n+hi[i])/2);
+  extent=Math.max(...lo.map((n,i)=>hi[i]-n));
+  points=points.map(t=>t.map((v,i)=>(v-center[i%3])/extent));
+  palette();pick(-1);
+}
+function direction(){
+  $("pair").replaceChildren();
+  data.families[$("axis").value].pairs.forEach((r,i)=>option("pair",i,interval(r)));
+  $("pair").selectedIndex=$("pair").options.length-1;update();
+}
+function schedule(){if(!pending){pending=true;requestAnimationFrame(draw)}}
+function draw(){
+  pending=false;
+  const dpr=Math.min(2,window.devicePixelRatio||1), w=Math.round(canvas.clientWidth*dpr),h=Math.round(canvas.clientHeight*dpr);
+  if(!w||!h)return;
+  canvas.width=w;canvas.height=h;
+  const img=ctx.createImageData(w,h),zbuf=new Float64Array(w*h);
+  zbuf.fill(-Infinity);pixels=new Int32Array(w*h);pixels.fill(-1);
+  for(let k=0;k<img.data.length;k+=4){
+    img.data[k]=20;img.data[k+1]=44;img.data[k+2]=53;img.data[k+3]=255;
+  }
+  const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+  const projected=[], bounds=[Infinity,Infinity,-Infinity,-Infinity];
+  for(const t of points){
+    const u=[];
+    for(let k=0;k<9;k+=3){
+      const x=cy*t[k]-sy*t[k+1], y=sy*t[k]+cy*t[k+1], b=sp*y-cp*t[k+2], z=cp*y+sp*t[k+2];
+      u.push(x,b,z);
+      bounds[0]=Math.min(bounds[0],x);bounds[1]=Math.min(bounds[1],b);
+      bounds[2]=Math.max(bounds[2],x);bounds[3]=Math.max(bounds[3],b);
+    }
+    projected.push(u);
+  }
+  const size=.83*zoom*Math.min(w/Math.max(1e-8,bounds[2]-bounds[0]),h/Math.max(1e-8,bounds[3]-bounds[1]));
+  const ox=w/2-(bounds[2]+bounds[0])*size/2,oy=h/2-(bounds[3]+bounds[1])*size/2;
+  const marked=$("mark").checked&&overlay.marked_coarse_face;
+  for(let id=0;id<projected.length;id++){
+    const t=projected[id];
+    for(let k=0;k<9;k+=3){t[k]=ox+size*t[k];t[k+1]=oy+size*t[k+1]}
+    const [ax,ay,az,bx,by,bz,cx,ct,cz]=t;
+    const x0=Math.max(0,Math.floor(Math.min(ax,bx,cx))),x1=Math.min(w-1,Math.ceil(Math.max(ax,bx,cx)));
+    const y0=Math.max(0,Math.floor(Math.min(ay,by,ct))),y1=Math.min(h-1,Math.ceil(Math.max(ay,by,ct)));
+    const ex=bx-ax,ey=by-ay,fx=cx-ax,fy=ct-ay,det=ex*fy-ey*fx;
+    if(Math.abs(det)<1e-12)continue;
+    const shade=marked && !marked[id] ? .31 : 1;
+    const rgb=colors[id].map(v=>v*shade);
+    for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+      const dx=x+.5-ax,dy=y+.5-ay, b=(dx*fy-dy*fx)/det,c=(ex*dy-ey*dx)/det,a=1-b-c;
+      if(Math.min(a,b,c)<-1e-9)continue;
+      const z=a*az+b*bz+c*cz, n=y*w+x;
+      if(z<zbuf[n])continue;
+      zbuf[n]=z;pixels[n]=id;
+      const color=id===selected?[255,221,68]:rgb;
+      for(let k=0;k<3;k++)img.data[4*n+k]=color[k];
+    }
+  }
+  if($("edges").checked){
+    for(let n=w;n<pixels.length;n++){
+      const id=pixels[n];
+      if(id>=0&&(pixels[n-w]!==id||pixels[n-1]!==id)){
+        for(let k=0;k<3;k++)img.data[4*n+k]*=.52;
+      }
+    }
+  }
+  ctx.putImageData(img,0,0);
+  if(selected>=0){
+    const t=projected[selected],x=(t[0]+t[3]+t[6])/3,y=(t[1]+t[4]+t[7])/3;
+    ctx.beginPath();ctx.arc(x,y,9*dpr,0,Math.PI*2);
+    ctx.strokeStyle="#102f36";ctx.lineWidth=4*dpr;ctx.stroke();
+    ctx.strokeStyle="#ffee6e";ctx.lineWidth=2*dpr;ctx.stroke();
+  }
+}
+
+function rotate(dx,dy){yaw+=dx;pitch+=dy;schedule()}
+function scale(factor){zoom=Math.min(5,Math.max(.5,zoom*factor));schedule()}
+canvas.onpointerdown=e=>{
+  drag=[e.pointerId,e.clientX,e.clientY,yaw,pitch];
+  canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove=e=>{
+  if(!drag||drag[0]!==e.pointerId)return;
+  yaw=drag[3]+(e.clientX-drag[1])*.01;
+  pitch=drag[4]+(e.clientY-drag[2])*.01;
+  schedule();
+};
+canvas.onpointercancel=()=>{drag=null};
+canvas.onpointerup=e=>{
+  if(!drag||drag[0]!==e.pointerId)return;
+  if(Math.hypot(e.clientX-drag[1],e.clientY-drag[2])<4){
+    const r=canvas.getBoundingClientRect();
+    const x=Math.floor((e.clientX-r.left)*canvas.width/r.width);
+    const y=Math.floor((e.clientY-r.top)*canvas.height/r.height);
+    if(x>=0&&y>=0&&x<canvas.width&&y<canvas.height)pick(pixels[y*canvas.width+x]);
+  }
+  drag=null;
+};
+canvas.onkeydown=e=>{
+  const move={ArrowLeft:[-.17,0],ArrowRight:[.17,0],ArrowUp:[0,-.17],ArrowDown:[0,.17]}[e.key];
+  if(move){e.preventDefault();rotate(...move)}
+};
+$("peak").onclick=()=>{
+  const id=row.quantities[metric].worst_triangle;
+  if(id===null)return;
+  const t=points[id],[a,b,c,d,e,f]=t.slice(3).map((n,k)=>n-t[k%3]);
+  const nx=b*f-c*e,ny=c*d-a*f,nz=a*e-b*d;
+  yaw=Math.atan2(nx,ny);pitch=Math.atan2(nz,Math.hypot(nx,ny));zoom=1;pick(id);
+};
+$("reset").onclick=()=>{yaw=.32;pitch=.26;zoom=1;pick(-1)};
+$("plus").onclick=()=>scale(1.22);$("minus").onclick=()=>scale(1/1.22);
+$("axis").onchange=direction;$("pair").onchange=update;$("mark").onchange=schedule;
+$("edges").onchange=schedule;
+new ResizeObserver(schedule).observe(canvas);
+direction();
+</script>
+</html>

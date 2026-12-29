@@ -492,6 +492,12 @@ def register(commands):
         "analyze unequal-spacing convergence and write a local interactive report",
         settings=None,
     )
+    pair(
+        "mesh-study-wall",
+        _study_wall,
+        "compare FSI wall fields on common triangles and mark incident cells",
+        settings="optional",
+    )
 
     cmd = commands.add_parser(
         "insert-layers", help="deform an existing Tet4 core and insert Wedge6 layers"
@@ -528,6 +534,18 @@ def register(commands):
     cmd.add_argument("out", type=Path)
     cmd.add_argument("--strict", action="store_true")
     cmd.set_defaults(advanced=_study)
+
+
+def _study_wall(args):
+    from . import study_wall
+
+    if args.command == "mesh-study-wall":
+        options = load_json(args.settings) if args.settings else {}
+        report = study_wall.export(args.source, options, args.out)
+    else:
+        report = study_wall.verify(args.source, args.out)
+    print(json.dumps({k: len(v["pairs"]) for k, v in report["families"].items()}))
+    return 0
 
 
 def _trends(args):
