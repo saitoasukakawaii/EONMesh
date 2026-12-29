@@ -8,6 +8,7 @@ import meshio
 import numpy as np
 
 from . import __version__, cad, cad_layers, cad_patches, cad_plan, direct
+from .bundle_geometry import _verify_msh, _volume_boundary
 from .bundle_io import _consistent, _hash, _read, _write_json, _write_msh
 from .config import SCALES, load_json, recipe
 from .domains import interface_pairs, label_faces, patch_stats, solver_fragment, split
@@ -226,6 +227,10 @@ def _stage(directory, cfg, source, scale, threshold):
         if a.mean_ratio.min() < threshold:
             raise ValueError("repair result below min_mean_ratio")
         domains = split(points, cells, regions, a, tags)
+    if "surface_fidelity" in geom:
+        from . import surface_fidelity
+
+        surface_fidelity.write(directory, cfg, source, domains[0], digest)
     pairs = []
     if len(domains) == 2:
         pairs = interface_pairs(*domains)
@@ -332,30 +337,12 @@ def build(config_path, destination):
     return report
 
 
-def _verify_msh(path, domain):
-    with path.open("rb") as f:
-        if f.readline().strip() != b"$MeshFormat" or f.readline().strip() != b"2.2 0 8":
-            raise ValueError(f"{path.name}: expected Gmsh 2.2 ASCII")
-    m = _read(path)
-    if [b.type for b in m.cells] != ["triangle", "tetra"] or not (
-        np.array_equal(m.points, domain.points)
-        and np.array_equal(m.cells[0].data, domain.faces)
-        and np.array_equal(m.cells[1].data, domain.cells)
-    ):
-        raise ValueError(f"{path.name}: coordinates or connectivity do not match VTU")
-    for field in ("gmsh:physical", "gmsh:geometrical"):
-        if (
-            field not in m.cell_data
-            or not np.array_equal(m.cell_data[field][0], domain.tags)
-            or not np.all(m.cell_data[field][1] == domain.region)
-        ):
-            raise ValueError(f"{path.name}: incorrect {field} labels")
-
-
-def check(directory):
+def check(directory, *, reference_surface=None):
     """Reconstruct quality, patches and interface from exported files without a backend."""
     directory = Path(directory)
     if (directory / "hybrid.json").exists():
+        if reference_surface is not None:
+            raise ValueError("reference surface requires a surface_fidelity bundle")
         from . import hybrid
 
         return hybrid.check(directory)
@@ -373,6 +360,12 @@ def check(directory):
     }
     cfg = load_json(directory / "recipe.json")
     backend = _layer_backend(cfg["geometry"])
+    if "surface_fidelity" in cfg["geometry"]:
+        from . import surface_fidelity
+
+        required.update(surface_fidelity.FILES)
+    elif reference_surface is not None:
+        raise ValueError("reference surface requires a surface_fidelity bundle")
     if cad_plan.enabled(cfg["geometry"]):
         required.add("cad_plan.json")
     if backend:
@@ -427,15 +420,7 @@ def check(directory):
         if _hash(directory / name) != entries[name]:
             raise ValueError(f"SHA-256 mismatch: {name}")
     minimum = cfg.get("quality", {}).get("min_mean_ratio", 0)
-    volume = _read(directory / "volume.vtu")
-    surface = _read(directory / "boundaries.vtu")
-    if [b.type for b in volume.cells] != ["tetra"] or [b.type for b in surface.cells] != [
-        "triangle"
-    ]:
-        raise ValueError("expected Tet4 volume and Tri3 boundary")
-    points, cells = volume.points, volume.cells[0].data
-    regions = volume.cell_data["RegionID"][0]
-    a = analyze(points, cells, regions, min_mean_ratio=minimum)
+    volume, surface, points, cells, regions, a, tags = _volume_boundary(directory, minimum)
     anatomy = volume.cell_data["AnatomyID"][0] if cfg["geometry"]["type"] in ("dissection", "labelled_tet") else None
     lines = None
     if "centerline" in cfg:
@@ -504,16 +489,6 @@ def check(directory):
     for name, metric in (("MeanRatio", a.mean_ratio), ("Volume_m3", a.volumes)):
         if not np.allclose(volume.cell_data[name][0], metric, rtol=1e-12, atol=0):
             raise ValueError(f"{name} is inconsistent with geometry")
-    surface_ids, local = np.unique(a.faces.ravel(), return_inverse=True)
-    if not (
-        np.array_equal(surface.point_data["VolumeNodeID"], surface_ids + 1)
-        and np.array_equal(surface.points, points[surface_ids])
-        and np.array_equal(surface.cells[0].data, local.reshape(-1, 3))
-        and np.array_equal(surface.cell_data["OtherSideID"][0], np.where(a.neighbors >= 0, 13, 0))
-        and np.array_equal(surface.cell_data["OwnerRegion"][0], regions[a.owners])
-    ):
-        raise ValueError("boundary VTU is inconsistent with tetrahedra")
-    tags = surface.cell_data["BoundaryID"][0]
     layer = volume.cell_data.get("LayerID", [None])[0]
     patches = cad_patches.read_fields(cfg["geometry"], volume, surface)
     column_order = None
@@ -553,6 +528,9 @@ def check(directory):
         verify(directory, after_slip, cells, regions, cfg["geometry"]["surface_slip"],
                physical_tags=tags, layer=layer)
     domains = split(points, cells, regions, a, tags)
+    if "surface_fidelity" in cfg["geometry"]:
+        surface_fidelity.verify(directory, cfg, domains[0], manifest.get("source_sha256"),
+                                reference_surface)
     if "boundary_layer" in cfg["geometry"] and not backend:
         from .prisms import verify
 

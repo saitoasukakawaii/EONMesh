@@ -46,6 +46,10 @@ class TestArchitecture(unittest.TestCase):
         for name in (
             "schema",
             "bundle_io",
+            "bundle_geometry",
+            "surface_distance",
+            "surface_certificate",
+            "surface_fidelity",
             "_native",
             "quality",
             "spr_metric",

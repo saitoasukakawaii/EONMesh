@@ -15,7 +15,7 @@ python -m eonmesh topology out/remeshed-branch --strict
 - 沿端口向外临时延长，使用到三角面的距离构造笛卡尔阻隔带，宽度取 0.875 倍格距和半个最大缺口的较大者。从内部种子六邻域填充，遇到外框则拒绝。由距离场提取封闭等值面，按原端口平面裁剪，回投壁面，端口边缘只允许平面内回投。经检查后才接受。默认最多 300 万个栅格点，适用于小型模型，狭窄区域应按最细尺度选择格距。
 - `channels` 中每一项给出一条必须保留的 `points` 折线和 `radius`。用采样最小净距减去半个最大采样步长给出沿线净距下界，并检查连通性和内部位置。禁止穿过原有壁面来开辟通道。用 `outside` 标出必须位于外部的探针。默认 `max_port_area_change` 为 0.15。在包裹壁面和原始含孔壁面之间双向检查几何偏差。报告保存在 `manifest.json → surface_stages → wrapper`。无法根据影像自动判定某个破口的物理意义。
 - `geometry.surface_size.remesh` 在共形细分后试行短边折叠、同标签换边和切向松弛回投。必须给出 `max_deviation`。可调 `passes`、`collapse_below`（边长与目标长度之比）、`flip`、`relaxation`、`feature_angle_deg`、`max_normal_deg`、`max_volume_change` 和 `min_operations`。用 `protect` 数组指定中心 `center` 和半径 `radius`，额外固定原有节点。端口和特征线自动锁定。折叠遵守三角面链接条件。每批检查双向最大距离上界、面心法向角、体积变化和尺寸限制，执行闭合、绕向及自交检查。失败时减小批量或回退。
-- 若同时启用包裹和曲面重构，重构的参考面为已经通过包裹检查的表面。两级偏差使用各自的参考面，不能把第二级误差当作输入到最终壁面的误差。
+- 若同时启用包裹和曲面重构，重构的参考面为已经通过包裹检查的表面。要直接核查原始输入到最终求解器网格的偏差，可用 [`geometry.surface_fidelity`](surface-fidelity.md) 逐标签限制距离和面积变化。
 
 ### 核查整片三角面的距离
 

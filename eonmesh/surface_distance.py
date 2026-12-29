@@ -62,7 +62,8 @@ def _to_triangle(x, y):
 
 def _bound(x, candidates, triangles, goal):
     """Minimize the corner bound over targets near this subtriangle."""
-    upper, bary = _to_triangle(x, triangles[candidates[:, 0]])
+    chosen = candidates[:, 0].copy()
+    upper, bary = _to_triangle(x, triangles[chosen])
     # Duplicates are frequent on unchanged or nested facets.
     for j in range(1, candidates.shape[1]):
         ids = np.flatnonzero(
@@ -70,40 +71,66 @@ def _bound(x, candidates, triangles, goal):
         )
         if len(ids):
             value, _ = _to_triangle(x[ids], triangles[candidates[ids, j]])
+            better = ids[value < upper[ids]]
+            chosen[better] = candidates[better, j]
             upper[ids] = np.minimum(upper[ids], value)
-    return upper, bary
+    return upper, bary, chosen
 
 
-def _cut(x, bary, depth):
+def _plan(bary, depth, active):
     """Partition along a target edge projected onto the source plane.
 
     In each triangle one corner lies on the opposite side from the other
     two. Connect two points on its incident sides and triangulate the
     remainder. Periodic four-way splits guarantee geometric progress.
     """
+    kind = np.zeros(len(bary), dtype=np.uint8)
+    if not len(active):
+        return kind, np.empty((0, 2))
+    kind[active] = 1
+    bary = bary[active]
     hi = bary.max(axis=1)
     lo = bary.min(axis=1)
     strength = np.minimum(hi, -lo)
     axis = strength.argmax(axis=1)
-    b = bary[np.arange(len(x)), :, axis]
+    b = bary[np.arange(len(bary)), :, axis]
     split = (strength.max(axis=1) > _EPS * (hi - lo).max(axis=1)) & (depth % 4 != 3)
     idx = np.flatnonzero(split)
+    ratio = np.empty((0, 2))
     if len(idx):
         b = b[idx]
         lone = np.where((b > 0).sum(axis=1) == 1, b.argmax(axis=1), b.argmin(axis=1))
         order = (lone[:, None] + np.arange(3)) % 3
         w = np.take_along_axis(b, order, axis=1)
         ratio = np.clip(w[:, :1] / (w[:, :1] - w[:, 1:]), 0.0, 1.0)
+        kind[active[idx]] = lone + 2
+    return kind, ratio
+
+
+def _partition(x, kind, ratio):
+    """Visit edge cuts then four-way cuts, preserving row order within each."""
+    idx = np.flatnonzero(kind >= 2)
+    if len(idx):
+        order = (kind[idx, None] - 2 + np.arange(3)) % 3
         q = x[idx[:, None], order]
         ends = q[:, :1] + ratio[:, :, None] * (q[:, 1:] - q[:, :1])
         net = np.concatenate([q, ends], axis=1)
         yield idx, net[:, [[0, 3, 4], [3, 1, 2], [3, 2, 4]]]
-    idx = np.flatnonzero(~split)
+    idx = np.flatnonzero(kind == 1)
     if len(idx):
         yield idx, (PARAMETERS @ x[idx])[:, CHILD]
 
 
-def directed(source, target, limit, controls):
+def _frame(a, f, b, g):
+    used = (a[np.unique(f)], b[np.unique(g)])
+    origin = np.minimum(*(p.min(axis=0) for p in used))
+    span = float((np.maximum(*(p.max(axis=0) for p in used)) - origin).max())
+    if not np.isfinite(span) or span <= 0:
+        raise ValueError("invalid surface distance scale")
+    return origin, span
+
+
+def directed(source, target, limit, controls, *, trace=None):
     """Upper bound every point of source, in the native units of both walls."""
     cfg = settings(controls)
     limit = number(limit, "max_deviation", positive=False)
@@ -111,15 +138,10 @@ def directed(source, target, limit, controls):
         raise ValueError("negative deviation")
     if len(source.f) > cfg["max_patches"]:
         raise ValueError("surface distance patch budget exhausted: too many source faces")
-    a, b = source.p, target.p
-    used = (a[np.unique(source.f)], b[np.unique(target.f)])
-    origin = np.minimum(*(p.min(axis=0) for p in used))
-    span = float((np.maximum(*(p.max(axis=0) for p in used)) - origin).max())
-    if not np.isfinite(span) or span <= 0:
-        raise ValueError("invalid surface distance scale")
+    origin, span = _frame(source.p, source.f, target.p, target.f)
     # Use the same local frame for the tree as for the upper bound. Adding
     # a large world offset to intermediate samples can move them off a plane.
-    a = (a - origin) / span
+    a = (source.p - origin) / span
     target = target.local(origin, span)
     b = target.p[target.f]
     count = deepest = 0
@@ -157,6 +179,8 @@ def directed(source, target, limit, controls):
                 f"{where} deviation: source face {owners[r]} measured {value:g} > {limit:g}"
             )
         if witness is None or value > witness["distance"]:
+            if trace is not None:
+                trace.witness(owners[r], candidates[r, c], samples[r, c], closest[j])
             witness = dict(
                 distance=value,
                 source_triangle=int(owners[r]),
@@ -167,13 +191,16 @@ def directed(source, target, limit, controls):
         greatest = max(greatest, value)
         goal = min(limit, greatest + cfg.get("max_uncertainty", float("inf"))) + slack
         # Normalize, and include an arithmetic margin on every accepted leaf.
-        bound, bary = _bound(x, candidates, b, goal / span - _EPS)
+        bound, bary, chosen = _bound(x, candidates, b, goal / span - _EPS)
         bound = np.minimum(prior, (bound + _EPS) * span)
         if not np.isfinite(bound).all():
             raise ValueError("invalid surface distance bound")
         done = bound <= goal
         upper = max(upper, float(bound[done].max(initial=0.0)))
         active = np.flatnonzero(~done)
+        kind, ratio = _plan(bary, depth, active)
+        if trace is not None:
+            trace.add(chosen, kind, ratio)
         if not len(active):
             return
         if depth >= cfg["max_depth"]:
@@ -181,8 +208,8 @@ def directed(source, target, limit, controls):
             raise ValueError(
                 f"unresolved surface distance: source face {owners[i]} upper {bound[i]:g} exceeds {goal:g}"
             )
-        for idx, children in _cut(x[active], bary[active], depth):
-            parent = np.repeat(active[idx], children.shape[1])
+        for idx, children in _partition(x, kind, ratio):
+            parent = np.repeat(idx, children.shape[1])
             sub = children.reshape(-1, 3, 3)
             for k in range(0, len(parent), _BATCH):
                 rows = parent[k : k + _BATCH]
