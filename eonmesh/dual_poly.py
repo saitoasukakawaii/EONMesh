@@ -12,7 +12,7 @@ from .domains import split
 from .polyhedral import _geometry, audit, rotate
 from .quality import _OUTWARD, analyze
 from .schema import keys, load_json
-from .topology import audit_domains
+from .topology import audit_domains, source_components
 from .transform import _input
 
 
@@ -147,7 +147,9 @@ def _assemble(x, parts, markers, owners, groups, max_cells):
     return poly, nodes, np.asarray(mapping)
 
 
-def generate(points, cells, regions, labels, options, *, nodal=None, cell_density=None):
+def generate(
+    points, cells, regions, labels, options, *, nodal=None, cell_density=None, fluid_components=1
+):
     keys(options, (), ("split_nonconvex", "max_cells", "optimization"))
     limit = options.get("max_cells", 250000)
     decompose = options.get("split_nonconvex", False)
@@ -158,7 +160,10 @@ def generate(points, cells, regions, labels, options, *, nodal=None, cell_densit
     if (
         len(t) > 100000
         or labels.shape != (len(a.faces),)
-        or not audit_domains(split(p, t, r, a, labels))["strict_pass"]
+        or not audit_domains(
+            split(p, t, r, a, labels),
+            geometry=dict(type="tet_mesh", fluid_components=fluid_components),
+        )["strict_pass"]
     ):
         raise ValueError("dual requires a strict source of at most 100000 tetrahedra")
     x, parts, marks = _pieces(p, t, a, labels)
@@ -299,7 +304,7 @@ def _compute(source, cfg, fields):
             if not z.files or set(z.files) - {"nodal", "cell_density"}:
                 raise ValueError("expected nodal and/or cell_density in dual field NPZ")
             data = dict(z)
-    result = generate(p, t, r, tags, cfg, **data)
+    result = generate(p, t, r, tags, cfg, fluid_components=source_components(src), **data)
     if digest != _hash(src / "manifest.json") or (field_id and field_id != _hash(fields)):
         raise ValueError("dual inputs changed")
     result[-1].update(source_manifest_sha256=digest, fields_sha256=field_id)

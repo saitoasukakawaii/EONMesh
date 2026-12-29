@@ -13,7 +13,7 @@ from .quality import analyze
 from .schema import FLUID, SOLID, WALL, keys, load_json, number
 from .surface_layers import assemble, prepare_layers
 from .surface_layers import settings as layer_settings
-from .topology import audit_domains
+from .topology import audit_domains, source_components
 
 BEFORE = "core_before.npz"
 REPORT = "insertion.json"
@@ -100,12 +100,13 @@ def _deform(fluid, front, skin, opts):
     )
 
 
-def insert(p, t, r, boundary, policy, options, scale, *, march=None):
+def insert(p, t, r, boundary, policy, options, scale, *, march=None, fluid_components=1):
     opts = settings(policy, options)
     a = analyze(p, t, r)
     labels = label_faces(a, boundary)
     domains = split(p, t, r, a, labels)
-    if not audit_domains(domains)["strict_pass"]:
+    geometry = dict(type="tet_mesh", fluid_components=fluid_components)
+    if not audit_domains(domains, geometry=geometry)["strict_pass"]:
         raise ValueError("insertion requires strict input topology")
     fluid = domains[0]
     m = len(fluid.cells)
@@ -242,6 +243,8 @@ def export(source, controls, destination):
             exterior_tags=labels[ext],
         )
         recipe = dict(version=1, units="m", geometry=dict(type="tet_mesh", path=BEFORE, **controls))
+        if source_components(source) == 2:
+            recipe["geometry"]["fluid_components"] = 2
         _write_json(root / "recipe.json", recipe)
         build(root / "recipe.json", destination)
     return load_json(Path(destination) / REPORT)

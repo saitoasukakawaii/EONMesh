@@ -218,6 +218,7 @@ def frames(source, path, cfg, *, history=None):
                 dict(policy, layers=n, thickness=float(height / scale)),
                 opts,
                 scale,
+                fluid_components=geom.get("fluid_components", 1),
             )
 
         moved = make(count)

@@ -18,6 +18,7 @@ from .workbench_tools import _run
 SAMPLES = {
     "旋转管段 · 界面加密": ("image-fsi", image_samples.tube),
     "旋转管段 · 平面简化与重填": ("image-free", image_samples.tube),
+    "独立双腔 · 连续隔膜": ("image-dual", image_samples.dual_lumen),
     "五标签夹层 · 两处破口": ("image-dissection", image_samples.dissection),
     "本地标签影像 · NPZ": (None, None),
 }
@@ -231,6 +232,25 @@ def draw():
         st.caption("物理坐标单位为 mm。影像有旋转时，三维剖切方向可能与切片方向不同。")
     st.dataframe(output["components"], hide_index=True, width="stretch")
     if "flow" in row:
+        if "channels" in row["flow"]:
+            st.write("独立流道验收")
+            st.dataframe(
+                [
+                    {
+                        "流道": i,
+                        "四面体": channel["cells"],
+                        "体积 (mm³)": channel["volume_m3"] * 1e9,
+                        "入口 (mm²)": channel["patches"]["1"]["area_m2"] * 1e6,
+                        "出口 (mm²)": channel["patches"]["2"]["area_m2"] * 1e6,
+                        "流固界面 (mm²)": channel["patches"]["3"]["area_m2"] * 1e6,
+                        "最小 Mean Ratio": channel["min_mean_ratio"],
+                    }
+                    for i, channel in enumerate(row["flow"]["channels"], 1)
+                ],
+                hide_index=True,
+                width="stretch",
+            )
+            st.caption("按入口重心坐标排序。两条流道沿用相同的物理标签。")
         st.success("分材料网格和 EONSim 求解器包均已通过回读核验。")
     with st.expander("影像建网报告"):
         st.json(row, expanded=2)

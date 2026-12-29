@@ -17,6 +17,7 @@ from .profile_sweep import _HEX
 from .pyramid_quality import pyramid5_metrics
 from .quality import _OUTWARD, _metrics, analyze
 from .schema import keys, load_json, number
+from .topology import source_components
 
 _CUBE = np.array(
     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]
@@ -275,7 +276,7 @@ def export(source, options, out, *, all_tet=False):
     data, info = _compute(source, options, all_tet)
     if all_tet:
         with staging(out) as stage:
-            info.update(write_tet(stage, *data))
+            info.update(write_tet(stage, *data, fluid_components=source_components(source)))
             _write_json(stage / "fill.json", info)
         return info
     return mesh_archive.publish(out, "fill.json", data, {}, info)
@@ -288,7 +289,7 @@ def verify(source, out, *, all_tet=False):
     data, info = _compute(source, cfg, all_tet)
     if all_tet:
         p, t, r, _, labels = data
-        verify_tet(dest, (p, t, r, labels))
+        verify_tet(dest, (p, t, r, labels), fluid_components=source_components(source))
         info.update(
             input_sha256=_hash(dest / "mesh.npz"),
             output_manifest_sha256=_hash(dest / "mesh" / "manifest.json"),

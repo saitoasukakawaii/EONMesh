@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .collision import check_intersections
+from .connectivity import TRI_EDGES, components, incidence
 from .domains import label_faces
 from .layer_thickness import enabled, wall_targets
 from .layer_thickness import settings as thickness_settings
@@ -33,13 +34,29 @@ def settings(config):
     return thickness, f, smoothing
 
 
+def _port_patches(faces, tags):
+    """Disconnected rims can share a physical tag but have different planes."""
+    for tag in np.unique(tags[tags != WALL]):
+        cap = faces[tags == tag]
+        _, order, paired, _, counts = incidence(cap, TRI_EDGES)
+        if counts.max() > 2:
+            raise ValueError("nonmanifold port edge")
+        face = order // 3
+        part = components(len(cap), face[:-1][paired], face[1:][paired])
+        if not part.any():
+            yield tag, cap
+        else:
+            ids = np.argsort(part, kind="stable")
+            for ix in np.split(ids, np.cumsum(np.bincount(part))[:-1]):
+                yield tag, cap[ix]
+
+
 def port_geometry(points, faces, tags, nodes):
     """Shared original planar-port and rim constraints for generation and replay."""
     from .surface import normals
 
     planes, edge_tags = [], defaultdict(list)
-    for tag in np.unique(tags[tags != WALL]):
-        cap = faces[tags == tag]
+    for tag, cap in _port_patches(faces, tags):
         rim = np.intersect1d(cap, nodes)
         normal = normals(points, cap).sum(axis=0)
         if not len(rim) or not np.linalg.norm(normal):

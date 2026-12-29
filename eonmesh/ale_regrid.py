@@ -20,6 +20,7 @@ from .edge_contraction import _boundary
 from .quality import analyze
 from .schema import keys, load_json, number
 from .surface import fill_core, validate_core
+from .topology import source_components
 from .transform import _input
 
 
@@ -309,6 +310,9 @@ def _load(source, motion):
             )
         values = dict(data)
     report = dict(source_manifest_sha256=source_id, motion_sha256=motion_id)
+    count = source_components(mesh)
+    if count == 2:
+        report["fluid_components"] = count
     if previous:
         prior = load_json(source / "motion.json")
         state_id = _hash(source / "state.npz")
@@ -354,7 +358,17 @@ def export(source, motion, controls, out):
             record.update(file=path.name, sha256=_hash(path))
             report["frames"].append(record)
         a = analyze(state.points, state.cells, state.regions)
-        report.update(write_tet(root, state.points, state.cells, state.regions, a, state.tags))
+        report.update(
+            write_tet(
+                root,
+                state.points,
+                state.cells,
+                state.regions,
+                a,
+                state.tags,
+                fluid_components=report.get("fluid_components", 1),
+            )
+        )
         fields = {
             k: v
             for k, v in (("nodal", state.nodal), ("cell_density", state.cell_density))
@@ -392,7 +406,11 @@ def verify(source, motion, out):
             raise ValueError("adaptive motion replay differs")
         event.update(file=path.name, sha256=_hash(path))
         record["frames"].append(event)
-    verify_tet(root, (state.points, state.cells, state.regions, state.tags))
+    verify_tet(
+        root,
+        (state.points, state.cells, state.regions, state.tags),
+        fluid_components=record.get("fluid_components", 1),
+    )
     with np.load(root / "state.npz", allow_pickle=False) as z:
         if (
             not np.array_equal(state.boundary, z["boundary_nodes"])

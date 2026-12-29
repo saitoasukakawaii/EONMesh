@@ -13,7 +13,8 @@ from .conservative_transfer import nested_geometry, restrict
 from .domains import interface_pairs, split
 from .interior_coarsen import _strict_interior, coarsen
 from .quality import analyze
-from .topology import audit_domains
+from .topology import audit_domains, source_components
+from .derived import tet_recipe, check_recipe
 from .transform import _input
 
 
@@ -49,7 +50,7 @@ def _tagged_boundary(analysis, regions, tags, ids):
                                        analysis.neighbors, tags)}
 
 
-def _replay(data, cfg, operations):
+def _replay(data, cfg, operations, *, fluid_components=1):
     """Reconstruct selected disjoint stars, never rerun candidate selection."""
     x, t, r, before, tags, _ = data
     if (len(t) > 500000 or not isinstance(operations, list)
@@ -129,7 +130,7 @@ def _replay(data, cfg, operations):
                        for k in ("min", "p05", "mean"))):
             raise ValueError("coarsening failed regional volume or quality guard")
     domains = split(p, c, regions, after, newtags)
-    if not audit_domains(domains)["strict_pass"]:
+    if not audit_domains(domains, geometry=tet_recipe(fluid_components=fluid_components)["geometry"])["strict_pass"]:
         raise ValueError("coarsened mesh fails strict topology")
     if len(domains) == 2:
         interface_pairs(*domains)
@@ -159,7 +160,8 @@ def export(source, destination, config):
     cfg = settings(config, len(data[0]))
     selected = coarsen(*data[:3], **cfg)
     operations = selected.report["operations"]
-    result = _replay(data, cfg, operations)
+    count = source_components(source)
+    result = _replay(data, cfg, operations, fluid_components=count)
     p, c, r, a, tags, ids, parent, _, _ = result
     for actual, expected in zip((selected.points, selected.cells, selected.regions,
                                  selected.point_ids, selected.cell_map),
@@ -174,7 +176,7 @@ def export(source, destination, config):
                             cells=c, regions=r, exterior_faces=a.faces[ext],
                             exterior_tags=tags[ext])
         np.savez_compressed(stage/"lineage.npz", point_ids=ids, cell_map=parent)
-        recipe = dict(version=1, units="m", geometry=dict(type="tet_mesh", path="mesh.npz"))
+        recipe = tet_recipe(fluid_components=count)
         _write_json(stage/"recipe.json", recipe)
         build(stage/"recipe.json", stage/"mesh")
         report = dict(format=1, method="interior-4-to-1", settings=cfg,
@@ -208,7 +210,9 @@ def _verify(source, directory):
     cfg = settings(rec["settings"], len(data[0]))
     if cfg != rec["settings"]:
         raise ValueError("coarsening settings are not canonical")
-    result = _replay(data, cfg, rec["operations"])
+    count = source_components(source)
+    check_recipe(directory, fluid_components=count)
+    result = _replay(data, cfg, rec["operations"], fluid_components=count)
     p, c, r, a, tags, ids, parent, _, _ = result
     with np.load(directory/"lineage.npz", allow_pickle=False) as f:
         if (set(f.files) != {"point_ids", "cell_map"}

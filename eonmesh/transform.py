@@ -8,7 +8,8 @@ from .config import load_json
 from .partition import _load
 from .quality import analyze
 from .domains import label_faces,split,interface_pairs
-from .topology import audit_domains
+from .topology import audit_domains, source_components
+from .derived import tet_recipe, check_recipe
 
 
 def _input(source):
@@ -59,7 +60,7 @@ def _expected_boundary(old,history):
     return expected
 
 
-def _verify_geometry(old,p,t,r,method,floor,history=()):
+def _verify_geometry(old,p,t,r,method,floor,history=(),*,fluid_components=1):
     x,c,reg,a,tags,_=old
     if (len(p)<len(x) or not np.array_equal(p[:len(x)],x) or
             method=="flips" and len(p)!=len(x)):
@@ -82,7 +83,7 @@ def _verify_geometry(old,p,t,r,method,floor,history=()):
         if now["mean_ratio"]["min"]+1e-12<min(floor,v["mean_ratio"]["min"]):
             raise ValueError("transform dropped below permitted quality floor")
     domains=split(p,t,r,q,newtags)
-    if not audit_domains(domains)["strict_pass"]:
+    if not audit_domains(domains,geometry=tet_recipe(fluid_components=fluid_components)["geometry"])["strict_pass"]:
         raise ValueError("transformed topology failed")
     if len(domains)==2:interface_pairs(*domains)
     return q,newtags
@@ -205,7 +206,8 @@ def transform(source,destination,method,config,marked=None,*,evaluator=None):
         marked=(marked-1).tolist()
         p,t,r,history=refine(p,t,r,np.asarray(marked),cfg,evaluator=evaluator)
     else:raise ValueError("unknown transform method")
-    q,newtags=_verify_geometry(old,p,t,r,method,cfg["min_quality"],history)
+    count=source_components(source)
+    q,newtags=_verify_geometry(old,p,t,r,method,cfg["min_quality"],history,fluid_components=count)
     _replay(old,p,t,r,method,history,cfg,marked)
     dest.parent.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(dir=dest.parent,prefix=".eonmesh-transform-") as tmp:
@@ -213,7 +215,7 @@ def transform(source,destination,method,config,marked=None,*,evaluator=None):
         ext=q.neighbors<0
         np.savez_compressed(stage/"mesh.npz",format=np.array(1),points=p,cells=t,regions=r,
                             exterior_faces=q.faces[ext],exterior_tags=newtags[ext])
-        recipe={"version":1,"units":"m","geometry":{"type":"tet_mesh","path":"mesh.npz"}}
+        recipe=tet_recipe(fluid_components=count)
         _write_json(stage/"recipe.json",recipe)
         quality=build(stage/"recipe.json",stage/"mesh")
         receipt={"format":1,"method":method,"settings":cfg,"source_manifest_sha256":identity,
@@ -241,9 +243,11 @@ def verify(source,directory):
     elif method=="refine":from .refine import settings
     else:raise ValueError("unknown transform method")
     cfg=settings(rec["settings"])
+    count=source_components(source)
+    check_recipe(directory,fluid_components=count)
     check(directory/"mesh")
     p,t,r,q,tags,anatomy=_load(directory/"mesh")
-    rebuilt,newtags=_verify_geometry(old,p,t,r,method,cfg["min_quality"],rec["operations"])
+    rebuilt,newtags=_verify_geometry(old,p,t,r,method,cfg["min_quality"],rec["operations"],fluid_components=count)
     if not np.array_equal(tags,newtags):raise ValueError("derived boundary labels mismatch")
     if (rec["input_tetrahedra"]!=len(old[1]) or rec["output_tetrahedra"]!=len(t)
             or load_json(directory/"mesh"/"manifest.json")["source_sha256"]!=rec["npz_sha256"]):
