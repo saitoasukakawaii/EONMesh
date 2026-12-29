@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .channel_transfer import evidence, paired_bundles
 from .conservative_remap import _intersection_geometry, _tolerance, build_map
 from .quality import analyze
 
@@ -111,6 +112,13 @@ class ProjectionMap:
 
 def build_projection(old_points,old_cells,old_regions,points,cells,regions,*,
                      tolerance=2e-9,max_pairs=1000000):
+    result,_=_new_projection(old_points,old_cells,old_regions,points,cells,regions,
+                             tolerance=tolerance,max_pairs=max_pairs)
+    return result
+
+
+def _new_projection(old_points,old_cells,old_regions,points,cells,regions,*,
+                    tolerance,max_pairs):
     x,t,r,y,u,s=map(np.asarray,(old_points,old_cells,old_regions,points,cells,regions))
     overlap=build_map(x,t,r,y,u,s,tolerance=tolerance,max_pairs=max_pairs)
     blocks=np.empty((len(overlap.volumes),4,4))
@@ -126,7 +134,7 @@ def build_projection(old_points,old_cells,old_regions,points,cells,regions,*,
     result.validate(overlap.source_volumes,overlap.target_volumes,r,s)
     for v in (blocks,src,dst):
         v.setflags(write=False)
-    return result
+    return result,overlap
 
 
 def _inputs(old_points,old_cells,old_regions,points,cells,regions,values,
@@ -223,13 +231,15 @@ def _audit_solution(data,system,result,multipliers,tolerance):
 
 
 def project(old_points,old_cells,old_regions,points,cells,regions,values,*,
-            fixed_nodes=None,fixed_values=None,overlap=None,tolerance=2e-9,max_pairs=1000000):
+            fixed_nodes=None,fixed_values=None,overlap=None,tolerance=2e-9,max_pairs=1000000,
+            return_cell_map=False):
     """Return projected continuous nodal field, multipliers and diagnostics.
 
     Fixed node indices are zero-based in target point order; all components
     at those nodes are prescribed exactly. Regional integrals are equality
     constraints, not penalty terms. Singular/dependent constraints are
-    solved on their range and must still pass all independent checks.
+    solved on their range and must still pass all independent checks. A new
+    projection can also return its P0 intersection map for cell histories.
     """
     from scipy.sparse.linalg import splu
 
@@ -238,8 +248,10 @@ def project(old_points,old_cells,old_regions,points,cells,regions,values,*,
                  fixed_nodes,fixed_values)
     x,t,r,y,u,s,av,bv,labels,v,shape,ids,g=data
     if overlap is None:
-        overlap=build_projection(x,t,r,y,u,s,tolerance=tol,max_pairs=max_pairs)
+        overlap,cell_map=_new_projection(x,t,r,y,u,s,tolerance=tol,max_pairs=max_pairs)
     else:
+        if return_cell_map:
+            raise ValueError("a supplied P1 projection has no original P0 map")
         _verify_blocks(data,overlap)
     if overlap.tolerance!=tol:
         raise ValueError("P1 overlap tolerance differs from projection")
@@ -270,6 +282,8 @@ def project(old_points,old_cells,old_regions,points,cells,regions,values,*,
             lam=Q[:,active]@((Q[:,active].T@(D@z-h))/eigen[active,None])
         result[free]=z-W@lam
     info=_audit_solution(data,system,result,lam,tol)
+    if return_cell_map:
+        return result.reshape(shape),lam,info,cell_map
     return result.reshape(shape),lam,info
 
 
@@ -308,6 +322,8 @@ def _bundle_inputs(source,target,field,fixed):
     old,new=_load(source),_load(target)
     if old[5] is not None or new[5] is not None:
         raise ValueError("anatomical sublabels require an anatomy-aware P1 projection")
+    old,new,meta=paired_bundles(source,target,old,new)
+    identity.update(meta)
     values=np.load(field,allow_pickle=False)
     ids,g=_load_fixed(fixed)
     return identity,old,new,values,ids,g
@@ -318,7 +334,7 @@ def export(source,target,field,destination,*,fixed=None,tolerance=2e-9,max_pairs
     from pathlib import Path
     from tempfile import TemporaryDirectory
 
-    from .bundle import _hash,_write_json
+    from .bundle import _hash, _write_json
 
     source,target,field=map(lambda p:Path(p).resolve(strict=True),(source,target,field))
     fixed=Path(fixed).resolve(strict=True) if fixed is not None else None
@@ -339,7 +355,8 @@ def export(source,target,field,destination,*,fixed=None,tolerance=2e-9,max_pairs
         np.savez_compressed(stage/"cross_mass.npz",source_cell=overlap.source_cell,
             target_cell=overlap.target_cell,blocks=overlap.blocks,
             source_coverage=overlap.source_coverage,target_coverage=overlap.target_coverage,
-            multipliers=lam,material_labels=data[8])
+            multipliers=lam,**evidence(data[8],identity.get("fluid_components"),
+                                      "material_labels","component_labels"))
         np.save(stage/"field.npy",result,allow_pickle=False)
         report={"format":1,"method":"tetrahedral-overlap-constrained-P1",
                 **identity,"source_nodes":len(old[0]),"target_nodes":len(new[0]),
@@ -359,7 +376,7 @@ def verify(source,target,field,directory,*,fixed=None):
     """Audit stored geometry and KKT residual without re-solving or searching."""
     from pathlib import Path
 
-    from .bundle import _consistent,_hash
+    from .bundle import _consistent, _hash
     from .config import load_json
 
     source,target,field,directory=map(Path,(source,target,field,directory))
@@ -378,11 +395,13 @@ def verify(source,target,field,directory,*,fixed=None):
         raise ValueError("invalid P1 pair budget receipt")
     with np.load(directory/"cross_mass.npz",allow_pickle=False) as f:
         keys=("source_cell","target_cell","blocks","source_coverage","target_coverage")
-        if set(f.files)!=set(keys)|{"multipliers","material_labels"}:
+        expected=evidence(data[8],identity.get("fluid_components"),
+                          "material_labels","component_labels")
+        if len(f.files)!=len(set(f.files)) or set(f.files)!=set(keys)|{"multipliers"}|set(expected):
             raise ValueError("invalid P1 cross-mass evidence archive")
         overlap=ProjectionMap(*(f[k] for k in keys),_tolerance(report["coverage_tolerance"]),count)
         lam=f["multipliers"]
-        if not np.array_equal(f["material_labels"],data[8]):
+        if any(not np.array_equal(f[k],v) for k,v in expected.items()):
             raise ValueError("P1 material labels mismatch")
     _verify_blocks(data,overlap)
     system=_system(data,overlap)

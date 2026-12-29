@@ -73,6 +73,8 @@ python -m eonmesh regrid-tet-check out/moving out/move.npz out/moved
 
 `node_ids` 为输入包中属于边界或材料界面的零基全局节点号。`displacement_m` 形状为 (帧数, 指定节点数, 3)，相对本次输入坐标，其他边界点固定。整步失败则缩短步长，在有效构形尝试局部四面体翻转或分材料 TetGen 重划，再继续剩余运动。每次重划后用新单元体积作为下一段雅可比基准。逐段解析检查体积比极小值，只在子步端点检查形状与表面接触。默认 `remesher=auto` 先尝试局部重划。也可选 `local` 或 `tetgen`。超出 `max_halvings`、`max_remeshes`、`max_cells` 或 `max_pairs` 时拒绝发布。
 
+双腔网格会逐腔重划、锁定受控面并核对积分，见[独立双腔与续算](dual-lumen.md)。
+
 可选 `nodal` 代表连续节点材料量，随节点移动。可选 `cell_density` 表示单位当前体积的材料量，运动时按新旧体积比更新。均可用多列表示多个分量或历史层。重划时按同一当前构形求交，节点场做固定边界与分材料积分约束的 P1 投影，单元场按重叠体积保守转移。输出 `state.npz`、每帧 VTU、末帧求解网格 `mesh/` 和 `motion.json`。继续给定位移时可以上次输出目录为源，使用末帧新编号，自动读取保留的两种场。该流程未执行耦合物理方程或生成原生求解器检查点。已有原生检查点的非嵌套转移另见[求解器导入说明](nonnested-native-import.md)。
 
 ## 实际求解与方向收敛比较

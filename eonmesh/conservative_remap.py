@@ -340,6 +340,9 @@ def export(source, target, field, destination, *, tolerance=2e-9, max_pairs=1000
     old=_load(source);new=_load(target)
     if old[5] is not None or new[5] is not None:
         raise ValueError("anatomically labelled meshes require an anatomy-aware remap")
+    from .channel_transfer import evidence, paired_bundles
+
+    old,new,meta=paired_bundles(source,target,old,new)
     values=np.load(field,allow_pickle=False)
     overlap=build_map(*old[:3],*new[:3],tolerance=tolerance,max_pairs=max_pairs)
     result,diagnostics=overlap.apply(values)
@@ -349,14 +352,15 @@ def export(source, target, field, destination, *, tolerance=2e-9, max_pairs=1000
         np.savez_compressed(stage/"overlap.npz",source_cell=overlap.source,
             target_cell=overlap.target,overlap_m3=overlap.volumes,
             source_volume_m3=overlap.source_volumes,target_volume_m3=overlap.target_volumes,
-            source_region=overlap.source_regions,target_region=overlap.target_regions)
+            **evidence(old[2],meta,"source_region","source_component"),
+            **evidence(new[2],meta,"target_region","target_component"))
         np.save(stage/"field.npy",result,allow_pickle=False)
         # A second source verification prevents publication from stale inputs.
         from .bundle import check
         check(source);check(target)
         if tuple(_hash(p) for p in (*manifests,field))!=identity:
             raise ValueError("remap source, target or field changed during transfer")
-        report={"format":1,"method":"tetrahedral-overlap-P0",
+        report={"format":1,"method":"tetrahedral-overlap-P0",**meta,
                 "source_manifest_sha256":identity[0],"target_manifest_sha256":identity[1],
                 "source_field_sha256":identity[2],"source_cells":len(old[1]),
                 "target_cells":len(new[1]),"field_shape":list(result.shape),
@@ -375,7 +379,7 @@ def verify(source,target,field,directory):
     """Recheck saved intersections and P0 values without rerunning the search."""
     from pathlib import Path
 
-    from .bundle import _consistent,_hash
+    from .bundle import _consistent, _hash
     from .config import load_json
     from .partition import _load
 
@@ -393,15 +397,22 @@ def verify(source,target,field,directory):
     old,new=_load(source),_load(target)
     if old[5] is not None or new[5] is not None:
         raise ValueError("anatomically labelled meshes require an anatomy-aware remap")
+    from .channel_transfer import evidence, paired_bundles
+
+    old,new,meta=paired_bundles(source,target,old,new)
+    if any(report.get(k)!=v for k,v in meta.items()):
+        raise ValueError("invalid transfer channel declaration")
+    expected={**evidence(old[2],meta,"source_region","source_component"),
+              **evidence(new[2],meta,"target_region","target_component")}
     with np.load(directory/"overlap.npz",allow_pickle=False) as data:
-        keys=("source_cell","target_cell","overlap_m3","source_volume_m3",
-              "target_volume_m3","source_region","target_region")
-        if set(data.files)!=set(keys):
+        keys=("source_cell","target_cell","overlap_m3","source_volume_m3","target_volume_m3")
+        if len(data.files)!=len(set(data.files)) or set(data.files)!=set(keys)|set(expected):
             raise ValueError("invalid overlap archive")
-        arrays=[data[k] for k in keys]
-    if (not np.array_equal(arrays[3],old[3].volumes) or not np.array_equal(arrays[4],new[3].volumes)
-            or not np.array_equal(arrays[5],old[2]) or not np.array_equal(arrays[6],new[2])):
-        raise ValueError("saved cell identities or volumes differ from source geometry")
+        arrays=[data[k] for k in keys]+[old[2],new[2]]
+        if (not np.array_equal(arrays[3],old[3].volumes)
+                or not np.array_equal(arrays[4],new[3].volumes)
+                or any(not np.array_equal(data[k],v) for k,v in expected.items())):
+            raise ValueError("saved cell identities or volumes differ from source geometry")
     count,limit=report["candidate_pairs"],report["max_pairs"]
     if type(count) is not int or type(limit) is not int or not len(arrays[0])<=count<=limit<=100000000:
         raise ValueError("invalid remap candidate-pair receipt")

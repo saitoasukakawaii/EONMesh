@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from .bundle import _hash, _read
+from .channel_transfer import projection_channels, projection_parts
 from .config import load_json
 from .conservative_projection import _validate, settings
 from .conservative_remap import build_map, intersection_subtetrahedra
@@ -47,7 +48,7 @@ def _relative(error, scale):
 
 
 def audit(source_points, source_cells, target_points, target_cells,
-          source_values, candidate_values, config=None):
+          source_values, candidate_values, config=None, *, channels=None):
     """Audit all target test functions and componentwise signed integrals.
 
     Each component is normalized separately, then each residual row by
@@ -62,11 +63,17 @@ def audit(source_points, source_cells, target_points, target_cells,
     b = _field(candidate_values, len(q) if degree else len(u))
     if a.shape[1] != b.shape[1]:
         raise ValueError("projection component count differs")
-    amplitude = np.maximum(np.abs(a).max(axis=0), np.abs(b).max(axis=0))
-    divisor = np.where(amplitude > 0, amplitude, 1.0)
-    a, b = a / divisor, b / divisor
+    left, right, parts = projection_parts(t, u, channels, degree)
+    amplitudes = {}
+    for k, _, _, si, ti in parts:
+        local = np.maximum(np.abs(a[si]).max(axis=0), np.abs(b[ti]).max(axis=0))
+        divisor = np.where(local > 0, local, 1.0)
+        a[si] /= divisor
+        b[ti] /= divisor
+        amplitudes[k] = local
+    amplitude = np.max(list(amplitudes.values()), axis=0)
 
-    overlap = build_map(p, t, np.full(len(t), 10), q, u, np.full(len(u), 10),
+    overlap = build_map(p, t, left, q, u, right,
                         tolerance=cfg["coverage_tolerance"],
                         max_pairs=cfg["max_pair_checks"])
     if len(overlap.volumes) > cfg["max_intersections"]:
@@ -111,11 +118,21 @@ def audit(source_points, source_cells, target_points, target_cells,
     residual = _relative(lhs - rhs, row_measure[:, None]).max(axis=0)
     if np.any(residual > 1e-9):
         raise ValueError("projection weak residual exceeds componentwise tolerance")
-    before, after = sv @ sa, tv @ ta
-    integral_error = _relative(after - before, sv @ source_magnitude)
-    if np.any(integral_error > cfg["integral_tolerance"]):
-        raise ValueError("projection componentwise integral differs")
+    integral_error = np.zeros(a.shape[1])
+    detail = {}
+    for k, sm, tm, _, ti in parts:
+        before, after = sv[sm] @ sa[sm], tv[tm] @ ta[tm]
+        error = _relative(after - before, sv[sm] @ source_magnitude[sm])
+        if np.any(error > cfg["integral_tolerance"]):
+            raise ValueError("projection componentwise integral differs")
+        integral_error = np.maximum(integral_error, error)
+        if channels is not None:
+            local = _relative(lhs[ti] - rhs[ti], row_measure[ti, None]).max(axis=0)
+            detail[k] = dict(component_amplitude=amplitudes[k].tolist(),
+                             component_relative_integral_error=error.tolist(),
+                             component_max_normalized_weak_residual=local.tolist())
     return {
+        **({"channels": detail} if detail else {}),
         "format": 1,
         "degree": degree,
         "components": a.shape[1],
@@ -180,7 +197,8 @@ def verify_export(source, target, field, output, config=None, *,
     if name not in data:
         raise ValueError("projection output field missing")
     candidate = data[name] if degree else data[name][0]
-    evidence = audit(p, t, q, u, pf[name] if degree else cf[name], candidate, cfg)
+    groups = projection_channels(source, target, old, new, domain)
+    evidence = audit(p, t, q, u, pf[name] if degree else cf[name], candidate, cfg, channels=groups)
     if identities != tuple(_hash(path) for path in paths):
         raise ValueError("projection inputs changed during audit")
     evidence.update(dict(zip(keys, identities[:4])))

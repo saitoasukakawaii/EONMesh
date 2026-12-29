@@ -11,16 +11,18 @@ from pathlib import Path
 import meshio
 import numpy as np
 
+from . import channel_transfer as channels
 from .ale_motion import METHODS, _extension, segment_minimum
 from .bundle import _consistent, _hash, _write_json
 from .collision import check_intersections
 from .derived import staging, verify_tet, write_tet
 from .domains import label_faces, split
 from .edge_contraction import _boundary
+from .partition import _same_mesh
 from .quality import analyze
-from .schema import keys, load_json, number
+from .schema import FLUID, keys, load_json, number
 from .surface import fill_core, validate_core
-from .topology import source_components
+from .topology import audit_domains, source_components
 from .transform import _input
 
 
@@ -33,6 +35,10 @@ class State:
     boundary: np.ndarray
     nodal: np.ndarray | None
     cell_density: np.ndarray | None
+    component: np.ndarray | None = None
+
+    def trace(self):
+        return channels.trace_channels(self.cells, self.component, len(self.points), self.boundary)
 
 
 def settings(raw):
@@ -68,36 +74,53 @@ def settings(raw):
     return cfg
 
 
-def _refill(state, a, cfg):
-    """Remesh each material separately. Only the immutable trace IDs are shared."""
+def _patches(state, a):
+    """Iterate one closed PLC per fluid component, then the common solid."""
     p, t, r = state.points, state.cells, state.regions
+    for dom in split(p, t, r, a, state.tags):
+        faces = dom.global_ids[dom.faces]
+        if dom.region != FLUID or state.component is None:
+            yield dom.region, faces, dom.tags, a.volumes[r == dom.region]
+            continue
+        membership = channels.trace_channels(t, state.component, len(p), faces)
+        for k in (1, 2):
+            mask = (membership == k).all(axis=1)
+            yield FLUID, faces[mask], dom.tags[mask], a.volumes[state.component == k]
+
+
+def _refill(state, a, cfg):
+    """Remesh each connected volume separately, sharing only immutable traces."""
+    p = state.points
     ids = state.boundary
     trace = np.full(len(p), -1)
     trace[ids] = np.arange(len(ids))
     xyz = [p[ids]]
     cells = []
     regions = []
-    for dom in split(p, t, r, a, state.tags):
-        nodes, inv = np.unique(dom.faces, return_inverse=True)
+    for region, faces, tags, volume in _patches(state, a):
+        nodes, inv = np.unique(faces, return_inverse=True)
         face = inv.reshape(-1, 3)
-        q = dom.points[nodes]
-        volume = a.volumes[r == dom.region]
+        q = p[nodes]
         maxvol = cfg.get("max_volume_m3", float(volume.max()))
         if float(volume.sum()) / maxvol > cfg["max_cells"]:
             raise ValueError("remeshing volume exceeds cell budget")
         # Normalize coordinates to avoid unit-dependent absolute tolerances.
         scale = np.max(np.ptp(q, axis=0))
         unit = (q - q[0]) / scale
-        fill = fill_core(unit, face, dom.tags, {"max_volume": float(maxvol / scale**3)})
-        _, _, mapping = validate_core(unit, face, dom.tags, fill)
+        fill = fill_core(unit, face, tags, {"max_volume": float(maxvol / scale**3)})
+        _, _, mapping = validate_core(unit, face, tags, fill)
         x, c = fill[:2]
         index = np.full(len(x), -1)
-        index[mapping] = trace[dom.global_ids[nodes]]
+        index[mapping] = trace[nodes]
+        if np.any(index[mapping] < 0):
+            raise ValueError("unknown controlled remesh vertex")
         free = index < 0
         index[free] = sum(len(v) for v in xyz) + np.arange(free.sum())
         xyz.append(x[free] * scale + q[0])
         cells.append(index[c])
-        regions.append(np.full(len(c), dom.region))
+        regions.append(np.full(len(c), region))
+        if sum(len(block) for block in cells) > cfg["max_cells"]:
+            raise ValueError("adaptive motion exceeded cell budget")
     return np.vstack(xyz), np.vstack(cells), np.concatenate(regions), np.arange(len(ids))
 
 
@@ -151,28 +174,26 @@ def _remesh(state, a, cfg):
         if not np.isclose(a.volumes[r == k].sum(), b.volumes[m == k].sum(), rtol=1.0e-11, atol=0):
             raise ValueError("remesh changed material volume")
     report = dict(method=method, before=len(t), after=len(c), min_quality=float(b.mean_ratio.min()))
-    nodal, density = None, None
-    if state.nodal is not None:
-        from .p1_projection import project
-
-        nodal, _, report["p1"] = project(
-            p,
-            t,
-            r,
-            x,
-            c,
-            m,
-            state.nodal,
-            fixed_nodes=ids,
-            fixed_values=state.nodal[state.boundary],
-            max_pairs=cfg["max_pairs"],
-        )
-    if state.cell_density is not None:
-        from .conservative_remap import build_map
-
-        overlap = build_map(p, t, r, x, c, m, max_pairs=cfg["max_pairs"])
-        density, report["p0"] = overlap.apply(state.cell_density)
-    return State(x, c, m, tags, ids, nodal, density), b, report
+    component = None
+    source, target = r, m
+    if state.component is not None:
+        component = channels.identify(x, c, m, b, tags, 2, trace=(ids, state.trace()))
+        source, target = channels.masks(state.component), channels.masks(component)
+    nodal, density, transfer = channels.transfer(
+        (p, t, source, x, c, target),
+        state.nodal,
+        state.cell_density,
+        cfg["max_pairs"],
+        fixed_nodes=ids,
+        fixed_values=None if state.nodal is None else state.nodal[state.boundary],
+    )
+    report.update(transfer)
+    if component is not None:
+        before = channels.inventory(t, state.component, a.volumes, state.nodal, state.cell_density)
+        after = channels.inventory(c, component, b.volumes, nodal, density)
+        channels.check_inventory(before, after)
+        report["components"] = dict(before=before, after=after)
+    return State(x, c, m, tags, ids, nodal, density, component), b, report
 
 
 def _field(value, n):
@@ -191,7 +212,18 @@ def _field(value, n):
 
 
 def frames(
-    points, cells, regions, tags, node_ids, displacement_m, config, *, nodal=None, cell_density=None
+    points,
+    cells,
+    regions,
+    tags,
+    node_ids,
+    displacement_m,
+    config,
+    *,
+    nodal=None,
+    cell_density=None,
+    fluid_components=1,
+    channel_trace=None,
 ):
     cfg = settings(config)
     p, t, r, labels, ids, d = map(
@@ -216,6 +248,24 @@ def frames(
         or not np.isfinite(d).all()
     ):
         raise ValueError("invalid adaptive motion input")
+    domains = split(p, t, r, a, labels)
+    component = None
+    if type(fluid_components) is not int or fluid_components not in (1, 2):
+        raise ValueError("invalid fluid component declaration")
+    if fluid_components == 2:
+        geom = dict(type="tet_mesh", fluid_components=2)
+        if not audit_domains(domains, geometry=geom)["strict_pass"]:
+            raise ValueError("inconsistent dual-channel motion topology")
+        component = channels.identify(p, t, r, a, labels, 2, trace=channel_trace)
+    elif channel_trace is not None:
+        raise ValueError("unexpected channel trace in single-channel motion")
+    else:
+        from .connectivity import tet_components
+
+        if np.any(tet_components(domains[0].cells)):
+            raise ValueError(
+                "disconnected motion requires an explicit fluid_components declaration"
+            )
     state = State(
         p.astype(float),
         t.astype(np.int64),
@@ -224,10 +274,13 @@ def frames(
         original,
         _field(nodal, len(p)),
         _field(cell_density, len(t)),
+        component,
     )
-    split(p, t, r, a, labels)
     check_intersections(state.points, a.faces, context="initial motion surfaces")
     reference = a.volumes
+    mass = channels.mass_reference(
+        r if component is None else component, reference, state.cell_density
+    )
     remeshes = 0
     for frame, offset in enumerate(d, 1):
         goal = p[original].astype(float)
@@ -239,7 +292,14 @@ def frames(
             u = np.zeros_like(start)
             u[state.boundary] = goal - start[state.boundary]
             try:
-                _extension(start, state.cells, a.volumes, state.boundary, cfg["method"])(u)
+                _extension(
+                    start,
+                    state.cells,
+                    a.volumes,
+                    state.boundary,
+                    cfg["method"],
+                    regions=state.regions,
+                )(u)
             except np.linalg.LinAlgError as exc:
                 raise ValueError("singular motion extension") from exc
             if not np.isfinite(u).all():
@@ -275,7 +335,14 @@ def frames(
                 if not np.isfinite(density).all():
                     raise ValueError("nonfinite advected density")
             state = State(
-                x, state.cells, state.regions, state.tags, state.boundary, state.nodal, density
+                x,
+                state.cells,
+                state.regions,
+                state.tags,
+                state.boundary,
+                state.nodal,
+                density,
+                state.component,
             )
             remaining *= 1 - s
             a = b
@@ -293,7 +360,21 @@ def frames(
             segments.append(segment)
         if not np.array_equal(state.points[state.boundary], goal):
             raise ValueError("motion endpoint does not match prescribed boundary")
-        yield state, dict(step=frame, segments=segments, remeshes=remeshes)
+        event = dict(step=frame, segments=segments, remeshes=remeshes)
+        if state.component is not None:
+            event["components"] = channels.inventory(
+                state.cells, state.component, a.volumes, state.nodal, state.cell_density
+            )
+        if mass:
+            errors = channels.mass_errors(
+                mass,
+                state.regions if state.component is None else state.component,
+                a.volumes,
+                state.cell_density,
+            )
+            if state.component is not None:
+                event["relative_mass_error"] = errors
+        yield state, event
 
 
 def _load(source, motion):
@@ -301,10 +382,13 @@ def _load(source, motion):
     mesh = source / "mesh" if previous else source
     source_id = _hash(mesh / "manifest.json")
     motion_id = _hash(motion)
-    p, t, r, _, tags, _ = _input(mesh)
+    p, t, r, analysis, tags, _ = _input(mesh)
     with np.load(motion, allow_pickle=False) as data:
         names = {"node_ids", "displacement_m"}
-        if not names <= set(data.files) <= names | {"nodal", "cell_density"}:
+        if len(set(data.files)) != len(data.files) or not names <= set(data.files) <= names | {
+            "nodal",
+            "cell_density",
+        }:
             raise ValueError(
                 "motion NPZ requires node_ids, displacement_m and optional material fields"
             )
@@ -312,13 +396,30 @@ def _load(source, motion):
     report = dict(source_manifest_sha256=source_id, motion_sha256=motion_id)
     count = source_components(mesh)
     if count == 2:
-        report["fluid_components"] = count
+        report["fluid_components"] = values["fluid_components"] = count
     if previous:
         prior = load_json(source / "motion.json")
         state_id = _hash(source / "state.npz")
         if prior["state_sha256"] != state_id or prior["output_manifest_sha256"] != source_id:
             raise ValueError("inconsistent motion continuation state")
         with np.load(source / "state.npz", allow_pickle=False) as z:
+            mandatory = {"boundary_nodes", "original_boundary_nodes"}
+            if count == 2:
+                mandatory.add("boundary_channels")
+            if (
+                len(set(z.files)) != len(z.files)
+                or not mandatory <= set(z.files) <= mandatory | {"nodal", "cell_density"}
+                or prior.get("fluid_components", 1) != count
+                or not np.array_equal(np.sort(z["boundary_nodes"]), np.unique(analysis.faces))
+            ):
+                raise ValueError("invalid adaptive continuation trace")
+            component = None
+            if count == 2:
+                values["channel_trace"] = (z["boundary_nodes"], z["boundary_channels"])
+                component = channels.identify(
+                    p, t, r, analysis, tags, count, trace=values["channel_trace"]
+                )
+            channels.check_terminal(source, prior, (p, t, r), z, component)
             for key in ("nodal", "cell_density"):
                 if key in z:
                     if key in values:
@@ -326,6 +427,23 @@ def _load(source, motion):
                     values[key] = z[key]
         report["prior_state_sha256"] = state_id
     return (p, t, r, tags), values, report
+
+
+def _view(state):
+    return channels.frame_view(
+        state.points, state.cells, state.regions, state.nodal, state.cell_density, state.component
+    )
+
+
+def _saved(state, original):
+    fields = dict(boundary_nodes=state.boundary, original_boundary_nodes=original)
+    if state.nodal is not None:
+        fields["nodal"] = state.nodal
+    if state.cell_density is not None:
+        fields["cell_density"] = state.cell_density
+    if state.component is not None:
+        fields["boundary_channels"] = state.trace()
+    return fields
 
 
 def export(source, motion, controls, out):
@@ -337,23 +455,9 @@ def export(source, motion, controls, out):
     with staging(out) as root:
         for state, record in frames(p, t, r, tags, config=cfg, **values):
             path = root / f"frame_{record['step']:06d}.vtu"
-            nodal = {} if state.nodal is None else {"MaterialP1": state.nodal}
-            cell = {} if state.cell_density is None else {"DensityP0": [state.cell_density]}
-            meshio.write_points_cells(
-                path,
-                state.points,
-                [("tetra", state.cells)],
-                point_data=nodal,
-                cell_data={"RegionID": [state.regions], **cell},
-            )
-            saved = meshio.read(path)
-            if (
-                not np.array_equal(saved.points, state.points)
-                or not np.array_equal(saved.cells[0].data, state.cells)
-                or not np.array_equal(saved.cell_data["RegionID"][0], state.regions)
-                or any(not np.array_equal(saved.point_data[k], v) for k, v in nodal.items())
-                or any(not np.array_equal(saved.cell_data[k][0], v[0]) for k, v in cell.items())
-            ):
+            view = _view(state)
+            view.write(path)
+            if not _same_mesh(meshio.read(path), view):
                 raise ValueError("adaptive motion frame readback mismatch")
             record.update(file=path.name, sha256=_hash(path))
             report["frames"].append(record)
@@ -369,17 +473,8 @@ def export(source, motion, controls, out):
                 fluid_components=report.get("fluid_components", 1),
             )
         )
-        fields = {
-            k: v
-            for k, v in (("nodal", state.nodal), ("cell_density", state.cell_density))
-            if v is not None
-        }
-        np.savez_compressed(
-            root / "state.npz",
-            boundary_nodes=state.boundary,
-            original_boundary_nodes=np.unique(analyze(p, t, r).faces),
-            **fields,
-        )
+        fields = _saved(state, np.unique(analyze(p, t, r).faces))
+        np.savez_compressed(root / "state.npz", **fields)
         report["state_sha256"] = _hash(root / "state.npz")
         if _load(source, motion)[2] != initial:
             raise ValueError("mesh or motion input changed")
@@ -395,14 +490,7 @@ def verify(source, motion, out):
     record.update(settings=cfg, frames=[])
     for state, event in frames(*args, config=cfg, **values):
         path = root / f"frame_{event['step']:06d}.vtu"
-        actual = meshio.read(path)
-        if (
-            not np.array_equal(actual.points, state.points)
-            or not np.array_equal(actual.get_cells_type("tetra"), state.cells)
-            or not np.array_equal(actual.cell_data["RegionID"][0], state.regions)
-            or not np.array_equal(actual.point_data.get("MaterialP1"), state.nodal)
-            or not np.array_equal(actual.cell_data.get("DensityP0", [None])[0], state.cell_density)
-        ):
+        if not _same_mesh(meshio.read(path), _view(state)):
             raise ValueError("adaptive motion replay differs")
         event.update(file=path.name, sha256=_hash(path))
         record["frames"].append(event)
@@ -411,12 +499,18 @@ def verify(source, motion, out):
         (state.points, state.cells, state.regions, state.tags),
         fluid_components=record.get("fluid_components", 1),
     )
+    names = {"state.npz", "motion.json", "mesh", "recipe.json", "mesh.npz"}
+    names.update(event["file"] for event in record["frames"])
+    if {item.name for item in root.iterdir()} != names or any(
+        item.is_symlink() for item in root.iterdir()
+    ):
+        raise ValueError("unexpected adaptive motion files")
+    fields = _saved(state, np.unique(analyze(*args[:3]).faces))
     with np.load(root / "state.npz", allow_pickle=False) as z:
         if (
-            not np.array_equal(state.boundary, z["boundary_nodes"])
-            or not np.array_equal(z["original_boundary_nodes"], np.unique(analyze(*args[:3]).faces))
-            or not np.array_equal(z.get("nodal"), state.nodal)
-            or not np.array_equal(z.get("cell_density"), state.cell_density)
+            len(z.files) != len(fields)
+            or set(z.files) != set(fields)
+            or any(z[k].dtype != v.dtype or not np.array_equal(z[k], v) for k, v in fields.items())
         ):
             raise ValueError("invalid saved adaptive state")
     record.update(

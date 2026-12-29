@@ -5,6 +5,19 @@ import numpy as np
 TRI_EDGES = np.array([[0, 1], [1, 2], [2, 0]])
 
 
+def tet_components(cells, regions=None):
+    """Face-connected Tet4 components, with material interfaces as separators."""
+    from .quality import _tet_face_order
+
+    order, paired = _tet_face_order(cells)
+    owners = order // 4
+    i, j = owners[:-1][paired], owners[1:][paired]
+    if regions is not None:
+        same = regions[i] == regions[j]
+        i, j = i[same], j[same]
+    return components(len(cells), i, j)
+
+
 def incidence(elements, sides):
     """Sort unoriented entities while retaining element and orientation identity."""
     raw = elements[:, sides].reshape(-1, sides.shape[1])
