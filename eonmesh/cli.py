@@ -96,7 +96,12 @@ def main(argv=None):
                         default="diffusion")
     motion.add_argument("--min-jacobian", type=float, default=.01)
     motion.add_argument("--min-mean-ratio", type=float, default=0.)
+    motion.add_argument("--swept-contact", type=Path, help="JSON with separation check limits")
     motion.add_argument("-o", "--out", type=Path, required=True)
+    motion_check = commands.add_parser("move-tet-check", help="replay a fixed-topology Tet4 motion")
+    motion_check.add_argument("source", type=Path)
+    motion_check.add_argument("motion", type=Path)
+    motion_check.add_argument("directory", type=Path)
     inspect = commands.add_parser("inspect", help="list surface openings or CAD entity IDs")
     inspect.add_argument("path", type=Path)
     inspect.add_argument("--units", choices=SCALES, default="mm", help="input units for CAD")
@@ -380,13 +385,23 @@ def main(argv=None):
             result = compare(load_json(args.spec))
             print(json.dumps(result, indent=2, allow_nan=False))
             return int(args.strict and not result["passed"])
-        if args.command == "move-tet":
-            from .ale_motion import export
+        if args.command in ("move-tet", "move-tet-check"):
+            from . import ale_motion
+            from .schema import load_json
 
-            report = export(args.source, args.motion, args.out, method=args.method,
-                            min_jacobian=args.min_jacobian, min_mean_ratio=args.min_mean_ratio)
-            print(f"OK {args.out} | {len(report['frames'])} frames | "
-                  f"min swept Jacobian {report['worst_swept_jacobian']:.6g}")
+            if args.command == "move-tet":
+                folder = args.out
+                limits = load_json(args.swept_contact) if args.swept_contact else {}
+                report = ale_motion.export(
+                    args.source, args.motion, folder, method=args.method, swept_contact=limits,
+                    min_jacobian=args.min_jacobian, min_mean_ratio=args.min_mean_ratio,
+                )
+            else:
+                folder = args.directory
+                report = ale_motion.verify(args.source, args.motion, folder)
+            print(f"OK {folder} | {len(report['frames'])} frames | "
+                  f"min swept Jacobian {report['worst_swept_jacobian']:.6g} | "
+                  "surface separation checked")
             return 0
         if args.command == "wall-atlas":
             from .wall_atlas import export_atlas

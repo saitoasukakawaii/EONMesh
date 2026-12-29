@@ -18,6 +18,7 @@ from .mesh_archive import publish, replay
 from .partition import _load
 from .quality import _metrics
 from .schema import FLUID, WALL, keys, load_json, number
+from .swept_contact import settings as contact_limits
 from .topology import channel_key, patch_measure, source_components
 
 RECEIPT = "balance.json"
@@ -29,6 +30,7 @@ def settings(options):
         (),
         (
             "weights",
+            "swept_contact",
             "min_swept_jacobian",
             "min_mean_ratio",
             "max_relative_imbalance",
@@ -37,7 +39,10 @@ def settings(options):
         ),
     )
     cfg = dict(weights="area_over_distance", min_swept_jacobian=0.0, min_mean_ratio=0.0)
+    cfg["swept_contact"] = contact_limits(options.get("swept_contact", {}))
     for key, value in options.items():
+        if key == "swept_contact":
+            continue
         if key == "weights":
             if value not in ("area_over_distance", "uniform"):
                 raise ValueError("unknown face norm")
@@ -150,6 +155,7 @@ def _compute(source, history, options):
         domain.points,
         domain.cells,
         weights=cfg["weights"],
+        swept_contact=cfg["swept_contact"],
         fluid_components=source_components(source),
     )
     boundary = _boundary(domain, graph)
@@ -168,6 +174,7 @@ def _compute(source, history, options):
         source_manifest_sha256=digest,
         channels=[v[-1] for v in groups],
         time_s=[],
+        swept_contact=[],
     )
     prev = tau = None
     mu = cfg.get("viscosity_pa_s")
@@ -187,9 +194,14 @@ def _compute(source, history, options):
         if prev is not None:
             start, old, u0 = prev
             dt = time - start
-            before, after, raw, swept, jac, when = graph.step_geometry(
-                old, xyz, u, dt, initial_velocity=u0
-            )
+            contact = dict(start_s=start, end_s=time)
+            try:
+                before, after, raw, swept, jac, when = graph.step_geometry(
+                    old, xyz, u, dt, initial_velocity=u0, contact_report=contact
+                )
+            except ValueError as exc:
+                raise ValueError(f"ALE interval [{start:g}, {time:g}] s: {exc}") from exc
+            report["swept_contact"].append(contact)
             if jac.min() < cfg["min_swept_jacobian"]:
                 raise ValueError(f"swept Jacobian below floor on [{start:g}, {time:g}] s")
             np.minimum(min_j, jac, out=min_j)
@@ -311,4 +323,8 @@ def export(source, history, options, out):
 def verify(source, history, out):
     options = load_json(Path(out) / RECEIPT).get("settings")
     with np.errstate(over="raise", invalid="raise", divide="raise"):
-        return replay(out, RECEIPT, *_compute(source, history, options))
+        meshes, arrays, report = _compute(source, history, options)
+        if "swept_contact" not in options:
+            report["settings"].pop("swept_contact")
+            report.pop("swept_contact")
+        return replay(out, RECEIPT, meshes, arrays, report)

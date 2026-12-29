@@ -18,6 +18,9 @@ from .layers import fractions
 from .partition import _load
 from .quality import analyze
 from .schema import SCALES, keys, load_json, number
+from .swept_contact import check_swept
+from .swept_contact import settings as contact_limits
+from .swept_volume import remesh_jump, segment_balance
 
 
 def settings(raw):
@@ -25,6 +28,7 @@ def settings(raw):
         raw,
         ("target_first_m",),
         (
+            "swept_contact",
             "max_layers",
             "min_layers",
             "min_jacobian",
@@ -46,6 +50,7 @@ def settings(raw):
         min_mean_ratio=0.0,
     )
     opt.update(raw)
+    opt["swept_contact"] = contact_limits(raw.get("swept_contact", {}))
     for name in ("target_first_m", "min_jacobian", "split_above", "merge_below", "min_mean_ratio"):
         opt[name] = number(opt[name], name, positive=name != "min_mean_ratio")
     if (
@@ -131,13 +136,8 @@ def _input(source, path, history):
     p, t, r, boundary = tet_mesh.generate(pre, 1.0, source / core)
     with np.load(path, allow_pickle=False) as data:
         names = set(data.files)
-        if "thickness_m" not in names or names - {
-            "thickness_m",
-            "node_ids",
-            "displacement_m",
-            "nodal",
-            "cell_density",
-        }:
+        allowed = {"thickness_m", "node_ids", "displacement_m", "nodal", "cell_density"}
+        if len(names) != len(data.files) or not {"thickness_m"} <= names <= allowed:
             raise ValueError("invalid dynamic motion fields")
         h = data["thickness_m"]
         if (
@@ -206,6 +206,9 @@ def frames(source, path, cfg, *, history=None, continuation=None):
         current = p + u
         if segment_minimum(old_core, current, t, a.volumes)[0].min() < cfg["min_jacobian"]:
             raise ValueError("pre-insertion core motion failed swept Jacobian")
+        core_contact = check_swept(
+            old_core, current, a.faces, f"dynamic core step {step}", **cfg["swept_contact"]
+        )
         old_core = current
 
         def make(n):
@@ -227,7 +230,13 @@ def frames(source, path, cfg, *, history=None, continuation=None):
         jac = float(segment_minimum(prev, x, c, base.volumes)[0].min())
         if jac < cfg["min_jacobian"]:
             raise ValueError("moving layer stack failed swept Jacobian")
+        stack_contact = check_swept(
+            prev, x, base.faces, f"moving layers step {step}", **cfg["swept_contact"]
+        )
         middle = analyze(x, c, s, min_mean_ratio=cfg["min_mean_ratio"])
+        balance = segment_balance(
+            prev, x, c, base.volumes, middle, groups, label_faces(middle, moved[3])
+        )
         if density is not None:
             density = density * (base.volumes / middle.volumes).reshape(
                 (-1,) + (1,) * (density.ndim - 1)
@@ -245,6 +254,7 @@ def frames(source, path, cfg, *, history=None, continuation=None):
         base = analyze(y, cells, regions, min_mean_ratio=cfg["min_mean_ratio"])
         labels = label_faces(base, ext)
         if new != count:
+            old_groups = groups
             pair = None
             if trace is not None:
                 fresh = channels.identify(y, cells, regions, base, labels, 2, trace=trace)
@@ -253,9 +263,12 @@ def frames(source, path, cfg, *, history=None, continuation=None):
                 pair = (channels.masks(groups), channels.masks(fresh))
                 before = channels.inventory(c, groups, middle.volumes, nodal, density)
                 groups = fresh
+            else:
+                groups = regions
             nodal, density, event = _transfer(
                 moved, state, len(t), fixed, nodal, density, cfg["max_pairs"], groups=pair
             )
+            event["volume_jump_m3"] = remesh_jump(middle.volumes, old_groups, base.volumes, groups)
             if trace is not None:
                 after = channels.inventory(cells, groups, base.volumes, nodal, density)
                 channels.check_inventory(before, after)
@@ -282,6 +295,8 @@ def frames(source, path, cfg, *, history=None, continuation=None):
             before=count,
             after=new,
             min_swept_jacobian=jac,
+            swept_contact=dict(pre_insertion=core_contact, stack=stack_contact),
+            volume_balance=balance,
             min_mean_ratio=float(base.mean_ratio.min()),
             thickness_m=float(height),
             first_height_ratio=ratio,
@@ -306,7 +321,7 @@ def frames(source, path, cfg, *, history=None, continuation=None):
         yield row, mesh, fields, solution, current
 
 
-def _run(source, path, cfg, dest, *, write):
+def _run(source, path, cfg, dest, *, write, legacy=False):
     from .bundle import build
     from .bundle_io import _consistent, _hash, _read, _write_json
     from .partition import _same_mesh
@@ -400,6 +415,12 @@ def _run(source, path, cfg, dest, *, write):
         mesh_sha256=_hash(destmesh / "manifest.json"),
         changes=sum(int(f["before"] != f["after"]) for f in details["frames"]),
     )
+    if legacy:
+        details["settings"].pop("swept_contact")
+        for row in details["frames"]:
+            row.pop("swept_contact")
+            row.pop("volume_balance")
+            row["transfer"].pop("volume_jump_m3", None)
     if write:
         _write_json(dest / "cycle.json", details)
     if (
@@ -421,4 +442,11 @@ def export(source, motion, options, destination):
 def verify(source, motion, destination):
     dest = Path(destination)
     cfg = load_json(dest / "cycle.json")["settings"]
-    return _run(Path(source), Path(motion), settings(cfg), dest, write=False)
+    return _run(
+        Path(source),
+        Path(motion),
+        settings(cfg),
+        dest,
+        write=False,
+        legacy="swept_contact" not in cfg,
+    )

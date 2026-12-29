@@ -11,6 +11,8 @@ from scipy import sparse
 from scipy.sparse.linalg import splu
 
 from .ale_motion import segment_minimum
+from .swept_contact import check_swept
+from .swept_contact import settings as contact_limits
 
 
 def dot(a, b):
@@ -32,7 +34,10 @@ def volumes(p, cells):
 class FaceBalance:
     """Oriented faces, outward from cell i and inward to j, j=-1 on boundary."""
 
-    def __init__(self, points, cells, *, weights="area_over_distance", fluid_components=1):
+    def __init__(
+        self, points, cells, *, weights="area_over_distance", fluid_components=1, swept_contact=None
+    ):
+        self.contact_limits = contact_limits({} if swept_contact is None else swept_contact)
         if type(fluid_components) is not int or fluid_components not in (1, 2):
             raise ValueError("expected one or two fluid components")
         p = np.asarray(points, float)
@@ -107,7 +112,7 @@ class FaceBalance:
     def geometry(self, old, new, velocity, dt):
         return self.step_geometry(old, new, velocity, dt)[:4]
 
-    def step_geometry(self, old, new, velocity, dt, *, initial_velocity=None):
+    def step_geometry(self, old, new, velocity, dt, *, initial_velocity=None, contact_report=None):
         """Evaluate a linear nodal trajectory, retaining the worst interior Jacobian.
 
         With both endpoint velocities Simpson integration is exact for P1
@@ -125,6 +130,7 @@ class FaceBalance:
         jacobian, when = segment_minimum(x, y, self.t, self.reference_volumes)
         if jacobian.min() <= 0:
             raise ValueError("inverted swept tetrahedron between frames")
+        contact = check_swept(x, y, self.face[self.boundary], "ALE boundary", **self.contact_limits)
         old_area = area(x[self.face])
         mid_area = area(((x + y) / 2)[self.face])
         new_area = area(y[self.face])
@@ -147,6 +153,8 @@ class FaceBalance:
         np.maximum.at(scale, self.j[self.inner], abs(swept[self.inner]))
         if np.any(error > 5.0e-12 * scale):
             raise ValueError("swept-volume geometry check failed")
+        if contact_report is not None:
+            contact_report.update(contact)
         return before, after, relative, swept, jacobian, when
 
     def net(self, q):

@@ -46,6 +46,16 @@ class AleHistoryTests(unittest.TestCase):
         self.assertEqual(record, ale_balance.verify(self.source, self.path, self.out))
         return record["channels"]
 
+    def test_channels_cross_between_otherwise_valid_samples(self):
+        d = np.zeros_like(self.v)
+        d[1:, :, 1] = np.where(self.upper, -0.0025, 0.0025)
+        with self.assertRaisesRegex(ValueError, r"ALE interval .*contact or unresolved"):
+            self.generate(displacement_m=d)
+        self.assertFalse(self.out.exists())
+        with self.assertRaisesRegex(ValueError, "pair budget"):
+            self.generate(dict(swept_contact=dict(max_pairs=1)))
+        self.assertFalse(self.out.exists())
+
     def test_two_speeds_nonuniform_times_and_pressure_drops(self):
         rows = self.generate(dict(viscosity_pa_s=0.01, max_relative_imbalance=1e-12))
         self.assertEqual(len(rows), 2)

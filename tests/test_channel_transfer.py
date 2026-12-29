@@ -98,6 +98,15 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(row["remeshes"], 1)
         remesh = row["segments"][0]["remesh"]
         self.assertEqual(remesh["method"], "tetgen")
+        self.assertLess(max(map(abs, remesh["volume_jump_m3"].values())), 1e-21)
+        for segment in row["segments"]:
+            self.assertGreater(segment["swept_contact"]["triangles"], 0)
+            self.assertLess(segment["volume_balance"]["max_scaled_cell_error"], 1e-12)
+            groups = segment["volume_balance"]["groups"]
+            self.assertEqual(set(groups), {"0", "1", "2"})
+            for lumen in ("1", "2"):
+                self.assertLess(groups[lumen]["scaled_error"], 1e-12)
+                self.assertEqual(set(groups[lumen]["patches_m3"]), {"1", "2", "3"})
         self.assertNotEqual(remesh["after"], remesh["before"])
         for order in ("p0", "p1"):
             errors = remesh[order]["regional_integral_relative_error"]

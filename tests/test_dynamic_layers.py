@@ -68,6 +68,9 @@ class DynamicTests(unittest.TestCase):
             report = layer_cycle.export(source, motion, opt, dest)
             self.assertEqual([v["after"] for v in report["frames"]], [4, 4, 3])
             self.assertEqual(report["changes"], 2)
+            for row in report["frames"]:
+                c = row["swept_contact"]
+                self.assertGreater(c["stack"]["triangles"], c["pre_insertion"]["triangles"])
             self.assertEqual(layer_cycle.verify(source, motion, dest), report)
             np.testing.assert_allclose(_load(dest / "mesh")[0], x, atol=1e-15)
             path = root / "one.npz"
@@ -80,3 +83,27 @@ class DynamicTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "swept Jacobian"):
                 layer_cycle.export(source, motion, dict(opt, min_jacobian=0.95), root / "reject")
             self.assertFalse((root / "reject").exists())
+
+    @unittest.skipUnless(find_spec("scipy") and find_spec("igl"), "requires libigl and SciPy")
+    def test_material_density_after_count_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, source, dest = root / "tet", root / "inserted", root / "result"
+            build(EXAMPLES / "regrid-tube.json", base)
+            layer_insertion.export(base, load_json(EXAMPLES / "insert-layers.json"), source)
+            _, _, r, a, _, _ = _load(source)
+            rho = np.column_stack((np.where(r == 10, 2, 3), np.arange(len(r)) + 0.4))
+            motion = root / "motion.npz"
+            np.savez(motion, thickness_m=[0.00015, 0.00014, 0.0001], cell_density=rho)
+            cfg = load_json(EXAMPLES / "dynamic-layers.json")
+            report = layer_cycle.export(source, motion, cfg, dest)
+            self.assertEqual([row["after"] for row in report["frames"]], [4, 4, 3])
+            self.assertEqual(layer_cycle.verify(source, motion, dest), report)
+            for row in report["frames"]:
+                self.assertLess(row["relative_mass_error"], 1e-12)
+            _, _, new_r, b, _, _ = _load(dest / "mesh")
+            with np.load(dest / "state.npz") as state:
+                for tag in (10, 20):
+                    before = a.volumes[r == tag] @ rho[r == tag]
+                    after = b.volumes[new_r == tag] @ state["cell_density"][new_r == tag]
+                    np.testing.assert_allclose(after, before, rtol=1e-12, atol=0)
