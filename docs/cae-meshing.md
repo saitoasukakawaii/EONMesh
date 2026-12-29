@@ -79,9 +79,10 @@ python -m eonmesh build examples/smooth-fsi.json -o out/smooth
 
 ```sh
 python -m eonmesh quadratic-tet out/smooth -o out/quadratic
+python -m eonmesh quadratic-tet-check out/smooth out/quadratic
 ```
 
-每条边共享一个中间节点。可选 `--prescription targets.npz`，含零基全局端点对 `edges[N,2]` 和目标坐标 `targets_m[N,3]`。在整个单元上检查三次行列式的 Bernstein 下界，必要时细分参考域。设置 `--max-relaxation-m` 后允许失败单元的内部中间节点分步向直边中点回退，默认 0。外表面和材料界面中间节点始终保持用户指定的位置。输出 `quadratic.vtu` 和 `quadratic.json`。这一操作只改变几何插值，未提高求解变量的阶次，也未验证非邻接曲面的全局碰撞。
+每条边共享一个中间节点。可选 `--prescription targets.npz`，含零基全局端点对 `edges[N,2]` 和目标坐标 `targets_m[N,3]`。在整个单元上检查三次行列式的 Bernstein 下界，必要时细分参考域。设置 `--max-relaxation-m` 后允许失败单元的内部中间节点分步向直边中点回退，默认 0。外表面和材料界面中间节点始终保持用户指定的位置。最终几何还须通过[连续曲面相交检查](curved-contact.md)。输出 `quadratic.vtu` 和 `quadratic.json`。复核时须提供同一份目标文件。该操作保持求解变量阶次不变。
 
 ## Hex8 的生成与核心优化
 
