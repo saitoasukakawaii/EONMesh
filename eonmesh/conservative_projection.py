@@ -13,7 +13,7 @@ import numpy as np
 from .bundle import _hash, _read, _write_json
 from .channel_transfer import projection_channels, projection_parts
 from .config import keys, number
-from .conservative_remap import build_map, intersection_subtetrahedra
+from .conservative_remap import _subtetrahedra, build_map
 from .partition import _load
 from .prolong import _arrays, _domain, _integral
 from .quality import analyze
@@ -72,30 +72,33 @@ def project(source_points,source_cells,target_points,target_cells,values,config=
     # Reuse MOPT-33's existing deterministic BVH, overlap coverage,
     # material barrier and P0 transfer; do not duplicate geometry search.
     left,right,parts=projection_parts(t,u,channels,degree)
-    overlap=build_map(p,t,left,q,u,right,
-                      tolerance=cfg["coverage_tolerance"],max_pairs=cfg["max_pair_checks"])
-    if len(overlap.volumes)>cfg["max_intersections"]:
-        raise ValueError("reference projection intersection budget exceeded")
-    coverage=overlap.validate()
-    sc=coverage["source_max_relative_coverage_error"];tc=coverage["target_max_relative_coverage_error"]
-    count=len(overlap.volumes);subcells=0
-    if degree==0:
-        out,_=overlap.apply(val);linear_error=0.
-    else:
+    subcells=0
+    accumulate=None
+    if degree:
         rhs=np.zeros((len(q),val.shape[1]))
-        for i,j,measure in zip(overlap.source,overlap.target,overlap.volumes):
-            pieces,vol,origin,length=intersection_subtetrahedra(p[t[i]],q[u[j]])
-            if not len(vol) or not np.isclose(vol.sum(),measure,rtol=2e-10,atol=0):
-                raise ValueError("common refinement piece volume differs from overlap map")
+
+        def accumulate(i,j,geometry):
+            nonlocal subcells
+            pieces,vol=_subtetrahedra(geometry)
             subcells+=len(vol)
-            sb=_basis((p[t[i]]-origin)/length)
-            tb=_basis((q[u[j]]-origin)/length)
+            sb=_basis(geometry[0])
+            tb=_basis(geometry[1])
             X=pieces.reshape(-1,3)
             phi=_bary(X,tb).reshape(-1,4,4)
             src=(_bary(X,sb)@val[t[i]]).reshape(-1,4,val.shape[1])
             contribution=(np.einsum("ni,nj->nij",phi.sum(axis=1),src.sum(axis=1))
                           +np.einsum("nki,nkj->nij",phi,src))
             rhs[u[j]]+=np.einsum("n,nij->ij",vol/20,contribution)
+
+    overlap=build_map(p,t,left,q,u,right,
+                      tolerance=cfg["coverage_tolerance"],max_pairs=cfg["max_pair_checks"],
+                      _on_overlap=accumulate,_max_intersections=cfg["max_intersections"])
+    coverage=overlap.validate()
+    sc=coverage["source_max_relative_coverage_error"];tc=coverage["target_max_relative_coverage_error"]
+    count=len(overlap.volumes)
+    if degree==0:
+        out,_=overlap.apply(val);linear_error=0.
+    else:
         row=np.repeat(u,4,axis=1).ravel();col=np.tile(u,(1,4)).ravel()
         local=(np.ones((4,4))+np.eye(4))/20
         data=(tv[:,None,None]*local).ravel()

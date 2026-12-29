@@ -14,7 +14,7 @@ from .bundle import _hash, _read
 from .channel_transfer import projection_channels, projection_parts
 from .config import load_json
 from .conservative_projection import _validate, settings
-from .conservative_remap import build_map, intersection_subtetrahedra
+from .conservative_remap import _subtetrahedra, build_map
 from .partition import _load
 from .prolong import _arrays, _domain
 
@@ -73,13 +73,31 @@ def audit(source_points, source_cells, target_points, target_cells,
         amplitudes[k] = local
     amplitude = np.max(list(amplitudes.values()), axis=0)
 
+    rhs = np.zeros_like(b)
+    accumulate = None
+    if degree:
+        # Four equally weighted degree-two exact quadrature points on
+        # each overlap subtetrahedron; the production path uses moments.
+        alpha = (5.0 + 3.0 * np.sqrt(5.0)) / 20.0
+        beta = (5.0 - np.sqrt(5.0)) / 20.0
+        bary = np.full((4, 4), beta)
+        np.fill_diagonal(bary, alpha)
+
+        def accumulate(i, j, geometry):
+            pieces, volumes = _subtetrahedra(geometry)
+            samples = np.einsum("ab,pbk->pak", bary, pieces).reshape(-1, 3)
+            sp = _coordinates(geometry[0], samples)
+            tp = _coordinates(geometry[1], samples)
+            values = (sp @ a[t[i]]).reshape(-1, 4, a.shape[1])
+            phi = tp.reshape(-1, 4, 4)
+            rhs[u[j]] += np.einsum("p,pki,pkc->ic", volumes / 4, phi, values)
+
     overlap = build_map(p, t, left, q, u, right,
                         tolerance=cfg["coverage_tolerance"],
-                        max_pairs=cfg["max_pair_checks"])
-    if len(overlap.volumes) > cfg["max_intersections"]:
-        raise ValueError("reference projection intersection budget exceeded")
+                        max_pairs=cfg["max_pair_checks"],
+                        _on_overlap=accumulate,
+                        _max_intersections=cfg["max_intersections"])
     coverage = overlap.validate()
-    rhs = np.zeros_like(b)
     if degree == 0:
         # Cellwise weak equation: V_j b_j = sum_i V_ij a_i.
         np.add.at(rhs, overlap.target, overlap.volumes[:, None] * a[overlap.source])
@@ -88,22 +106,6 @@ def audit(source_points, source_cells, target_points, target_cells,
         sa, ta = a, b
         source_magnitude = np.abs(a)
     else:
-        # Four equally weighted degree-two exact quadrature points on
-        # each overlap subtetrahedron; the production path uses moments.
-        alpha = (5.0 + 3.0 * np.sqrt(5.0)) / 20.0
-        beta = (5.0 - np.sqrt(5.0)) / 20.0
-        bary = np.full((4, 4), beta)
-        np.fill_diagonal(bary, alpha)
-        for i, j, measure in zip(overlap.source, overlap.target, overlap.volumes):
-            pieces, volumes, origin, length = intersection_subtetrahedra(p[t[i]], q[u[j]])
-            if not len(volumes) or not np.isclose(volumes.sum(), measure, rtol=2e-10, atol=0):
-                raise ValueError("audit intersection subdivision differs")
-            samples = np.einsum("ab,pbk->pak", bary, pieces).reshape(-1, 3)
-            sp = _coordinates((p[t[i]] - origin) / length, samples)
-            tp = _coordinates((q[u[j]] - origin) / length, samples)
-            values = (sp @ a[t[i]]).reshape(-1, 4, a.shape[1])
-            phi = tp.reshape(-1, 4, 4)
-            rhs[u[j]] += np.einsum("p,pki,pkc->ic", volumes / 4, phi, values)
         # Apply the exact target mass action elementwise, no sparse solve.
         lhs = np.zeros_like(b)
         row_measure = np.zeros(len(q))
