@@ -1,8 +1,5 @@
 """Isolated FreeCAD Python worker. Inputs are numeric control nets and port centers."""
 
-import json
-from pathlib import Path
-
 import FreeCAD as App
 import numpy as np
 import Part
@@ -124,6 +121,10 @@ def lumen_from_wall(wall, inner, nports):
 
 
 def main():
+    # FreeCAD 26.3 can clear earlier imports from __main__ during startup.
+    import json
+    from pathlib import Path
+
     centers = np.load("centers.npy", allow_pickle=False)
     out = Path("export")
     inner, i = walls(3, centers)

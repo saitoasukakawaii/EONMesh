@@ -11,8 +11,11 @@
 ~~~powershell
 $env:EONMESH_MMGS = "D:\tools\mmg\bin\mmgs.exe"
 $env:EONMESH_FREECAD_PYTHON = "C:\Program Files\FreeCAD 1.0\bin\python.exe"
+& $env:EONMESH_FREECAD_PYTHON -I -B -c "import FreeCAD as App; import Part, numpy; print(App.Version()[:3], Part.makeBox(2,3,4).Volume)"
 python -m eonmesh gui
 ~~~
+
+第三行按导出进程的隔离模式检查解释器，应打印 FreeCAD 版本和接近 24 的体积。`-I` 会忽略 `PYTHONPATH` 和用户级安装目录，请使用自身就能导入这些模块的解释器。FreeCAD 26.3 初始化时可能清除脚本此前导入的名字，导出脚本会先加载 FreeCAD，再加载读写文件所需的模块。
 
 工作台左侧打开「STL 逆向建模」。上传后先核对端口表，按入口在前、出口在后的顺序填写编号。可分别设定内外壁分片尺度、局部加密球、双向误差上限和体网格参数。生成结束后下载结果包。
 
