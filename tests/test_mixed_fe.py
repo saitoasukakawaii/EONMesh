@@ -15,6 +15,37 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 class BasisTests(unittest.TestCase):
+    def test_pyramid_height_integral_matches_independent_tensor_rule(self):
+        # A warped, thin five-node transition from a refined branch.
+        p = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [0.1413407, -0.1840366, 0.1897651],
+                [0.2700999, 0.0017994, 0.5158683],
+                [0.037027, 0.1864626, 0.190384],
+                [0.1065045, -0.0003292, 0.2274959],
+            ]
+        )
+        x = np.stack((p, basis.REFERENCE["pyramid"]))
+        for k in (3, 6, 11, 16):
+            exact = basis.integrate_pyramid(x, k)
+            tensor = basis.integrate("pyramid", x, k)
+            for a, b in zip(exact, tensor, strict=True):
+                np.testing.assert_allclose(a, b, rtol=3e-11, atol=3e-12)
+        ids = np.arange(5)[None]
+        cfg = load_json(EXAMPLES / "mixed-fe-ridge.json")
+        with self.assertRaisesRegex(ValueError, "pyramid 0"):
+            mixed_fe._integrate(p, ids, "pyramid", dict(cfg, max_order=10))
+        mass, K, fields, _ = mixed_fe._integrate(p, ids, "pyramid", cfg)
+        self.assertEqual(fields["QuadratureOrder"].item(), 11)
+        self.assertLess(fields["RelativeStiffnessChange"].item(), cfg["tolerance"])
+        self.assertAlmostEqual(mass.sum(), fields["Volume_m3"].item())
+        high = basis.integrate("pyramid", p[None], 20)[1]
+        self.assertLess(np.linalg.norm(K - high) / np.linalg.norm(high), cfg["tolerance"])
+        for arg in (dict(max_order=21), dict(pyramid_rule="gauss"), dict(pyramid_rule=True)):
+            with self.assertRaises(ValueError):
+                mixed_fe.settings(arg)
+
     def test_geometry_trace_derivatives_and_rank(self):
         affine = np.array([[1.2, 0.25, -0.12], [0.04, 0.9, 0.12], [0.18, 0.002, 1.03]])
         for name, ref in basis.REFERENCE.items():

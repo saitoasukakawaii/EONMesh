@@ -1,0 +1,7 @@
+{
+  "tolerance": 0.00001,
+  "max_order": 16,
+  "pyramid_rule": "axial_exact",
+  "require_convergence": true,
+  "solve": true
+}

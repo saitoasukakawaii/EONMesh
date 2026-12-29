@@ -20,7 +20,7 @@ python -m eonmesh check out/resolution
 
 [曲面包裹、动态分层、非匹配界面、曲边四面体和 FSI 网格研究](docs/cae-workflows.md)
 
-[局部细分、悬挂节点约束、四边形截面与混合扫掠](docs/subdivision-sweep.md)
+[局部细分、折角界面细化与载荷传递、悬挂节点约束及混合扫掠](docs/subdivision-sweep.md)
 
 [多面体对偶、八叉树、运动边界裁切、笛卡尔核心与贴体四面体](docs/polyhedral.md)
 

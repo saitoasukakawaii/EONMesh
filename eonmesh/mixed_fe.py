@@ -15,12 +15,13 @@ from .schema import keys, load_json, number
 
 def settings(raw):
     cfg = dict(tolerance=1e-5, max_order=6, solve=True, require_convergence=False)
-    keys(raw, (), cfg)
+    keys(raw, (), (*cfg, "pyramid_rule"))
     cfg.update(raw)
     if (
         number(cfg["tolerance"], "tolerance") > 1
         or type(cfg["max_order"]) is not int
-        or not 4 <= cfg["max_order"] <= 10
+        or not 4 <= cfg["max_order"] <= 20
+        or cfg.get("pyramid_rule", "tensor") not in ("tensor", "axial_exact")
         or any(type(cfg[k]) is not bool for k in ("solve", "require_convergence"))
     ):
         raise ValueError("invalid mixed quadrature controls")
@@ -28,6 +29,11 @@ def settings(raw):
 
 
 def _integrate(p, c, name, cfg):
+    axial = name == "pyramid" and cfg.get("pyramid_rule") == "axial_exact"
+
+    def evaluate(x, k):
+        return basis.integrate_pyramid(x, k) if axial else basis.integrate(name, x, k)
+
     m, n = c.shape
     M = np.empty((m, n, n))
     K = np.empty_like(M)
@@ -35,26 +41,29 @@ def _integrate(p, c, name, cfg):
     jac = np.empty(m)
     order = np.full(m, 2 if name == "tetra" else 3, dtype=int)
     change = np.zeros(m)
-    batch = 4096 if name == "tetra" else max(8, 35000 // cfg["max_order"] ** 3)
+    power = 2 if axial else 3
+    batch = 4096 if name == "tetra" else max(1, 35000 // min(10, cfg["max_order"]) ** power)
     for a in range(0, m, batch):
         block = slice(a, min(a + batch, m))
         ids = c[block]
         jac[block], volume[block] = basis.geometry(name, p, ids)
         x = p[ids] - p[ids[:, :1]]
-        M[block], K[block] = basis.integrate(name, x, order[a])
+        M[block], K[block] = evaluate(x, order[a])
         if name == "tetra":
             continue
         active = np.arange(len(ids))
         for k in range(4, cfg["max_order"] + 1):
-            mass, stiffness = basis.integrate(name, x[active], k)
-            idx = a + active
-            scale = np.linalg.norm(stiffness, axis=(1, 2))
-            err = np.linalg.norm(stiffness - K[idx], axis=(1, 2)) / scale
-            change[idx] = err
-            order[idx] = k
-            M[idx] = mass
-            K[idx] = stiffness
-            active = active[err > cfg["tolerance"]]
+            chunk = max(1, 35000 // k**power)
+            for first in range(0, len(active), chunk):
+                selected = active[first : first + chunk]
+                mass, stiffness = evaluate(x[selected], k)
+                idx = a + selected
+                scale = np.linalg.norm(stiffness, axis=(1, 2))
+                change[idx] = np.linalg.norm(stiffness - K[idx], axis=(1, 2)) / scale
+                order[idx] = k
+                M[idx] = mass
+                K[idx] = stiffness
+            active = active[change[a + active] > cfg["tolerance"]]
             if not len(active):
                 break
     diff = np.max(abs(M.sum(axis=(1, 2)) / volume - 1))
@@ -67,7 +76,11 @@ def _integrate(p, c, name, cfg):
     ):
         raise ValueError("inconsistent integrated mass, geometry or stiffness")
     if cfg["require_convergence"] and change.max() > cfg["tolerance"]:
-        raise ValueError("mixed stiffness quadrature did not reach requested tolerance")
+        raise ValueError(
+            f"mixed stiffness quadrature did not reach requested tolerance for "
+            f"{name} {change.argmax()} in block (change {change.max():.6g}, "
+            f"order {cfg['max_order']})"
+        )
     return (
         M,
         K,

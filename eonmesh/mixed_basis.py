@@ -174,15 +174,48 @@ def geometry(name, p, c):
     raise ValueError("unsupported volume element")
 
 
-def integrate(name, x, order):
-    n, grad, w = quadrature(name, order)
+@lru_cache(maxsize=20)
+def _pyramid_base_rule(order):
+    a, b = np.polynomial.legendre.leggauss(order)
+    i, j = np.indices((order, order)).reshape(2, -1)
+    xyz = np.column_stack(((a[i] + 1) / 2, (a[j] + 1) / 2, np.zeros(len(i))))
+    n, grad = basis("pyramid", xyz)
+    return n, grad, b[i] * b[j] / 4
+
+
+def integrate_pyramid(x, order):
+    """Integrate the collapsed height analytically, with Gauss points on the base.
+
+    At fixed (r,s) the two tangential derivatives of both X and N carry
+    the same factor (1-t), so the physical gradient is independent of t.
+    The reduced determinant is the one at t=0. The integrals of its
+    (1-t)^2 factor against 1, (1-t)^2, t(1-t), t^2 are 1/3, 1/5, 1/20, 1/30.
+    """
+    n, grad, w = _pyramid_base_rule(order)
+    dx, measure = _physical(x, grad, w)
+    mass = np.empty((len(x), 5, 5))
+    base = n[:, :4]
+    mass[:, :4, :4] = (base.T @ (base[None] * measure[:, :, None])) / 5
+    mass[:, :4, 4] = (measure @ base) / 20
+    mass[:, 4, :4] = mass[:, :4, 4]
+    mass[:, 4, 4] = measure.sum(axis=1) / 30
+    stiffness = np.einsum("bqik,bqjk->bij", dx, dx * measure[:, :, None, None], optimize=True) / 3
+    return mass, stiffness
+
+
+def _physical(x, grad, w):
     # J is [reference derivative, physical coordinate]; grad_x N = grad_q N J^-T.
     j = grad.transpose(0, 2, 1)[None] @ x[:, None]
     det = np.linalg.det(j)
     if not np.isfinite(det).all() or (det <= 0).any():
         raise ValueError("nonpositive quadrature determinant")
     dx = grad[None] @ np.linalg.inv(j).transpose(0, 1, 3, 2)
-    measure = det * w
+    return dx, det * w
+
+
+def integrate(name, x, order):
+    n, grad, w = quadrature(name, order)
+    dx, measure = _physical(x, grad, w)
     mass = n.T @ (n[None] * measure[:, :, None])
     stiffness = np.einsum("bqik,bqjk->bij", dx, dx * measure[:, :, None, None], optimize=True)
     return mass, stiffness

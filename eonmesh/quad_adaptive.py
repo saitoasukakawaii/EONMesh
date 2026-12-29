@@ -57,14 +57,21 @@ def settings(options):
     keys(
         refill,
         (),
-        ("max_volume_m3", "min_core_quality", "min_layer_quality", "max_cells", "tip_angles_deg"),
+        (
+            "max_volume_m3",
+            "min_core_quality",
+            "min_layer_quality",
+            "min_mixed_tet_ratio",
+            "max_cells",
+            "tip_angles_deg",
+        ),
     )
     controls = dict(min_core_quality=0.0, min_layer_quality=0.0, max_cells=2_000_000)
     controls.update(refill)
     if "max_volume_m3" in controls:
         number(controls["max_volume_m3"], "max_volume_m3")
-    for key in ("min_core_quality", "min_layer_quality"):
-        if not 0 <= number(controls[key], key, positive=False) < 1:
+    for key in ("min_core_quality", "min_layer_quality", "min_mixed_tet_ratio"):
+        if not 0 <= number(controls.get(key, 0.0), key, positive=False) < 1:
             raise ValueError("invalid refill quality floor " + key)
     if "tip_angles_deg" in controls:
         angles = controls["tip_angles_deg"]
@@ -525,6 +532,8 @@ def _trial(old, channels, cfg, digest, angle):
         xyz, rows, a, tags, True, old[3].volumes, original, spacing, footprint, cuts=cuts
     )
     stats.update(_tet_quality(views))
+    if stats["min_mixed_tet_ratio"] < cfg["refill"].get("min_mixed_tet_ratio", 0.0):
+        raise ValueError("actual mixed Tet4 quality below min_mixed_tet_ratio")
     stats["min_companion_ratio"] = float(a.mean_ratio.min())
     arrays.update(
         wall_triangles=layer.rings[0][layer.columns],
