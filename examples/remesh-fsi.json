@@ -5,6 +5,10 @@
     "type": "surface",
     "path": "lumen.obj",
     "ports": [{"id": 1, "tag": 1}, {"id": 2, "tag": 2}],
+    "surface_fidelity": {
+      "max_deviation": 0.001, "tag_limits": {"3": 0.01},
+      "distance_bound": {"max_uncertainty": 0.0001}
+    },
     "surface_size": {
       "remesh": {"max_deviation": 0.02, "passes": 2, "min_operations": 1,
                  "distance_bound": {"max_uncertainty": 0.0001}},

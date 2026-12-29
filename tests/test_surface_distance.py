@@ -54,7 +54,8 @@ class SurfaceDistanceTests(unittest.TestCase):
 
         for depth in (0, 3):
             seen = []
-            for rows, sub in surface_distance._cut(x, b, depth):
+            cuts = surface_distance._plan(b, depth, np.arange(len(x)))
+            for rows, sub in surface_distance._partition(x, *cuts):
                 seen.extend(rows)
                 area = areas(sub)
                 np.testing.assert_allclose(area.sum(axis=1), areas(x[rows]), rtol=1e-12, atol=1e-14)

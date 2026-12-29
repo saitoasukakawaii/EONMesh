@@ -159,6 +159,13 @@ def main(argv=None):
     generate.add_argument("-o", "--out", type=Path, required=True, help="new output directory")
     verify = commands.add_parser("check", help="recheck a generated bundle")
     verify.add_argument("out", type=Path)
+    geometry_check = commands.add_parser(
+        "surface-fidelity-check", help="replay only final Tri3 surface bounds against fluid.msh"
+    )
+    geometry_check.add_argument("out", type=Path)
+    for choice in (verify, geometry_check):
+        choice.add_argument("--reference-surface", type=Path,
+                            help="compare archived surface_fidelity input with the original file")
     topology = commands.add_parser("topology", help="audit Tet4 domain and patch connectivity")
     topology.add_argument("out", type=Path)
     topology.add_argument("--strict", action="store_true", help="fail on disconnected domains or invalid boundary edges")
@@ -318,6 +325,14 @@ def main(argv=None):
     advanced_cli.register(commands)
     args = parser.parse_args(argv)
     try:
+        if args.command == "surface-fidelity-check":
+            from . import surface_fidelity
+
+            geometry = surface_fidelity.check(args.out, args.reference_surface)
+            print(f"OK {args.out} | fluid boundary distances only | "
+                  f"{len(geometry['patches'])} patches | "
+                  f"{geometry['measured_m']:.9g} to {geometry['upper_bound_m']:.9g} m")
+            return 0
         if args.command in ("adapt-hex", "rebuild-ogrid"):
             from .hex_advanced import run_cli
 
@@ -677,7 +692,8 @@ def main(argv=None):
                 print("eonmesh: strict topology audit failed", file=sys.stderr)
                 return 1
             return 0
-        report = build(args.recipe, args.out) if args.command == "build" else check(args.out)
+        report = (build(args.recipe, args.out) if args.command == "build"
+                  else check(args.out, reference_surface=args.reference_surface))
         extra = f"{report['wedges']} Wedge6 | " if "wedges" in report else ""
         print(
             f"OK {args.out} ({report['mode'].upper()}) | {report['points']} nodes | "

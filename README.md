@@ -20,6 +20,8 @@ python -m eonmesh check out/resolution
 
 [曲面包裹、动态分层、非匹配界面、曲边四面体和 FSI 网格研究](docs/cae-workflows.md)
 
+[从原始曲面到求解器边界的逐标签距离与面积复核](docs/surface-fidelity.md)
+
 [Tet10 外表面与材料界面的连续相交检查及复核](docs/curved-contact.md)
 
 [管壁误差上界、自适应升阶、三维剖切和逐面离线报告](docs/tube-error.md)

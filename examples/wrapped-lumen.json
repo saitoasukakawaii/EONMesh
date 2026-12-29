@@ -5,6 +5,11 @@
     "type": "surface",
     "path": "lumen-leak.obj",
     "ports": [{"id": 1, "tag": 1}, {"id": 3, "tag": 2}],
+    "surface_fidelity": {
+      "max_deviation": 0.065, "tag_limits": {"3": 0.07},
+      "max_area_change": 0.02, "tag_area_limits": {"1": 0.001, "2": 0.001},
+      "distance_bound": {"max_uncertainty": 0.0001}
+    },
     "wrapper": {
       "seed": [2.5, 0, 0],
       "spacing": 0.25, "max_gap": 0.45, "max_deviation": 0.35,

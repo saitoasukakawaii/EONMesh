@@ -300,7 +300,7 @@ def generate(config, scale, path, *, report=None):
         raise ValueError("surface_size must be a JSON object")
     constrained_size = "wrapper" in config or bool({"centerline", "proximity", "flip_passes", "remesh"} & config.get("surface_size", {}).keys())
     common = ("kernel", "wrapper", "core_improve", "ports", "face_data", "face_map", "wall", "backend", "boundary_layer",
-              "surface_size", "port_sizing")
+              "surface_size", "port_sizing", "surface_fidelity")
     if backend == "tetgen":
         keys(config, ("type", "path", "max_volume"), (*common, "min_ratio", "front_points"))
     elif backend == "pdel3d":
@@ -314,6 +314,10 @@ def generate(config, scale, path, *, report=None):
     else:
         raise ValueError("surface backend must be tetgen, pdel3d or netgen")
 
+    if "surface_fidelity" in config:
+        from .surface_fidelity import settings as fidelity_settings
+
+        fidelity_settings(config["surface_fidelity"], scale)
     if "boundary_layer" in config:
         from .surface_layers import settings
 
