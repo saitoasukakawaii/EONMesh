@@ -154,6 +154,23 @@ def _quad(args):
     return 0
 
 
+def _gap_audit(args):
+    from . import gap_resolution
+
+    if args.command == "gap-audit":
+        cfg = load_json(args.settings)
+        if isinstance(cfg, dict) and cfg.get("method") == "gap":
+            from .gap_refinement import settings as refinement_settings
+
+            cfg = refinement_settings(cfg)["measurement"]
+        report = gap_resolution.export(args.source, cfg, args.out)
+    else:
+        report = gap_resolution.verify(args.source, args.out)
+    fields = ("passed", "failed_chords", "marked_cells", "min_spans", "max_span_fraction")
+    print(json.dumps({k: report[k] for k in fields}, allow_nan=False))
+    return int(args.strict and not report["passed"])
+
+
 def _subdivide(args):
     from . import subdivide_bundle
 
@@ -349,6 +366,7 @@ def register(commands):
         fields=None,
         option=None,
         flag=None,
+        strict=False,
     ):
         """Generator/replay pairs use the same input order and archive their settings."""
         for check in (False, True):
@@ -371,6 +389,8 @@ def register(commands):
                 if flag:
                     cmd.add_argument("--" + flag, action="store_true")
                 cmd.add_argument("-o", "--out", type=Path, required=True)
+            if strict:
+                cmd.add_argument("--strict", action="store_true")
             cmd.set_defaults(advanced=handler)
 
     pair(
@@ -497,6 +517,13 @@ def register(commands):
         _study_wall,
         "compare FSI wall fields on common triangles and mark incident cells",
         settings="optional",
+    )
+    pair(
+        "gap-audit",
+        _gap_audit,
+        "measure actual wall-to-wall Tet4 intervals along fixed lines",
+        settings="positional",
+        strict=True,
     )
     pair(
         "inlet-profile",

@@ -30,8 +30,11 @@ ACTIONS = {
     "fit-tet": ("背景网格 · 贴体四面体填充", "fill.json"),
     "improve-tet": ("四面体 · 锁定界面优化", "improvement.json"),
     "subdivide-tet": ("四面体 · 共形细分", "refinement.json"),
+    "gap-audit": ("四面体 · 跨缝测量与定向细化", "gaps.json"),
 }
 FIELDS = {
+    "GapError": "跨缝 · 标记区间占比",
+    "Channel": "跨缝 · 流体腔编号",
     "SurfaceNodes": "壁面单元类型",
     "CornerQuality": "四边形角点质量",
     "WarpDeg": "四边形翘曲角 (°)",
@@ -110,6 +113,24 @@ def defaults(data, cmd):
         return load_json(EXAMPLES / "recombine.json")
     if cmd == "dual-poly":
         return {"split_nonconvex": False}
+    if cmd == "gap-audit":
+        if data["recipe"]["geometry"].get("path") == "narrow-channel.obj":
+            return load_json(EXAMPLES / "narrow-refine.json")
+        mesh = data["mesh"]
+        cells = mesh.cells[0].data
+        fluid = cells[mesh.cell_data["RegionID"][0] == 10]
+        xyz = mesh.points[np.unique(fluid)]
+        center = (xyz.max(axis=0) + xyz.min(axis=0)) / 2
+        size = np.ptp(xyz, axis=0)
+        direction = np.eye(3)[np.argmin(size)] * size.min()
+        return dict(
+            method="gap",
+            measurement=dict(
+                min_spans=3,
+                max_span_fraction=0.5,
+                segments_m=[[(center - direction).tolist(), (center + direction).tolist()]],
+            ),
+        )
     if cmd == "subdivide-tet":
         return {"method": "all_edges", "levels": 1, "regions": [10, 20]}
     if cmd == "improve-tet":
@@ -185,9 +206,9 @@ def _run(*args):
         raise ValueError((job.stderr or job.stdout or f"进程退出 {job.returncode}")[-1400:])
 
 
-def _stage(root, cmd, source, setting):
-    target = root / cmd
-    args = ["--settings", setting]
+def _stage(root, cmd, source, setting, *, folder=None):
+    target = root / (folder or cmd)
+    args = [setting] if cmd == "gap-audit" else ["--settings", setting]
     if cmd == "dual-poly":
         cfg = load_json(setting)
         keys(cfg, ("split_nonconvex",), ("optimization", "max_cells"))
@@ -199,7 +220,9 @@ def _stage(root, cmd, source, setting):
 
 
 def process(data, cmd, raw, chain=False, *, wall_refinement=None):
-    if cmd not in options(data) or (chain and cmd not in ("advance-tet", "quad-layers")):
+    if cmd not in options(data) or (
+        chain and cmd not in ("advance-tet", "quad-layers", "gap-audit")
+    ):
         raise ValueError("操作与当前网格不兼容")
     with TemporaryDirectory(prefix="eonmesh-tools-") as tmp:
         src, root = Path(tmp) / "source", Path(tmp) / "result"
@@ -232,7 +255,14 @@ def process(data, cmd, raw, chain=False, *, wall_refinement=None):
             reports["subdivide-tet"] = _stage(root, "subdivide-tet", src, pre)
             src = root / "subdivide-tet" / "mesh"
         reports[cmd] = _stage(root, cmd, src, setting)
-        if chain:
+        if chain and cmd == "gap-audit":
+            if not isinstance(cfg, dict) or cfg.get("method") != "gap":
+                raise ValueError("按测线细化需要 method=gap 的完整设置")
+            reports["subdivide-tet"] = _stage(root, "subdivide-tet", src, setting)
+            reports["gap-after"] = _stage(
+                root, cmd, root / "subdivide-tet" / "mesh", setting, folder="gap-after"
+            )
+        elif chain:
             steps = []
             mixed = root / cmd / "mixed" / "volume.vtu"
             if cmd == "advance-tet":
@@ -264,10 +294,16 @@ def process(data, cmd, raw, chain=False, *, wall_refinement=None):
                     "mixed/volume.vtu",
                     "mesh/volume.vtu",
                     "wall.vtu",
+                    "cells.vtu",
                 )
                 if (dest / k).is_file()
             )
             view = meshio.read(dest / file)
+            if cmd == "gap-audit":
+                result["gap_lines"] = meshio.read(dest / "spans.vtu")
+                if chain:
+                    result["gap_before"] = meshio.read(root / "gap-audit" / "cells.vtu")
+                    result["gap_before_lines"] = meshio.read(root / "gap-audit" / "spans.vtu")
             if cmd == "quad-layers":
                 result["footprints"] = meshio.read(root / cmd / "mixed" / "footprints.vtu")
                 if "adaptive_front" in reports[cmd]:
@@ -294,7 +330,45 @@ def process(data, cmd, raw, chain=False, *, wall_refinement=None):
         return result
 
 
+def _show_gaps(plot, lines):
+    """Overlay the measured intervals without joining disjoint chords."""
+    import plotly.graph_objects as go
+
+    plot.update_traces(opacity=0.38, selector={"type": "mesh3d"})
+    line = lines.cells[0].data
+    for marked, color, name in ((0, "#087a66", "未标记"), (1, "#ea5c16", "超限标记")):
+        ids = np.flatnonzero(lines.cell_data["Marked"][0] == marked)
+        if not len(ids):
+            continue
+        xyz = np.full((len(ids), 3, 3), np.nan)
+        xyz[:, :2] = lines.points[line[ids]] * 1000
+        x, y, z = xyz.reshape(-1, 3).T
+        labels = [
+            f"测线 {lines.cell_data['Probe'][0][i]} · 腔 {lines.cell_data['Channel'][0][i]} · "
+            f"区间 {i} · {lines.cell_data['SpanFraction'][0][i]:.2%}"
+            for i in ids
+        ]
+        plot.add_trace(
+            go.Scatter3d(
+                x=x,
+                y=y,
+                z=z,
+                mode="lines",
+                name=name,
+                line=dict(width=7, color=color),
+                text=np.repeat(labels, 3),
+                hovertemplate="%{text}<extra></extra>",
+                connectgaps=False,
+            )
+        )
+
+
 def _preview(st, result, key):
+    mode = None
+    if "gap_before" in result:
+        mode = st.radio("测线结果", ["细化后", "细化前"], horizontal=True, key="gap-view-" + key)
+        if mode == "细化前":
+            result = dict(result, mesh=result["gap_before"], gap_lines=result["gap_before_lines"])
     panels = []
     if "mesh" in result:
         mesh = result["mesh"]
@@ -311,6 +385,20 @@ def _preview(st, result, key):
         ]
         available = ("RegionID", "Volume_m3", "Convex")
     reports = result["reports"]
+    if "gap-audit" in reports:
+        after = mode == "细化后"
+        g = reports["gap-after" if after else "gap-audit"]
+        panels.extend(
+            [
+                ("未达标壁间段", g["failed_chords"]),
+                ("最长区间占比", f"{g['max_span_fraction']:.2%}"),
+            ]
+        )
+        if g["failed_chords"]:
+            st.warning(f"有 {g['marked_cells']} 个四面体涉及超限区间。橙色线段表示选中的区间。")
+        else:
+            st.caption("指定测线均达标。绿色线段只覆盖已测位置。")
+        st.caption("下载结果包中的 index.html 可查看各测线长度与单元编号。")
     if "wall" in reports.get("subdivide-tet", {}):
         wall = reports["subdivide-tet"]["wall"]
         st.caption(
@@ -459,6 +547,8 @@ def _preview(st, result, key):
         )
         shown, field = dict(result, mesh=data), "MeanRatio"
     plot = figure(shown, field, "XYZ".index(axis), cut / 100, edges)
+    if "gap_lines" in result:
+        _show_gaps(plot, result["gap_lines"])
     if plot.data:
         st.plotly_chart(
             plot,
@@ -472,7 +562,7 @@ def _preview(st, result, key):
         st.info("所选范围没有单元，请调高保留比例。")
     with st.expander("查看处理与检验报告"):
         for name, row in reports.items():
-            st.write(ACTIONS[name][0])
+            st.write("跨缝细化后复查" if name == "gap-after" else ACTIONS[name][0])
             st.json(row, expanded=1)
 
 
@@ -532,6 +622,9 @@ def draw(data, identity, sample):
         identity += b"-crease-only"
     wall_refinement = None
     chain = False
+    if cmd == "gap-audit":
+        st.caption("测线端点以米计。请核对示例或包围盒生成的默认测线，使其穿过两侧管壁且避开端口。")
+        chain = st.checkbox("锁定边界，细化未达标区间并复测", key="gap-chain")
     if cmd == "quad-layers":
         st.caption("从当前四面体网格生成。流固界面保留三角形和首层三棱柱，至少需要四层。")
         subdivide = st.checkbox("将可用三角面细分为三个四边形", value=False, key="subdivide-front")

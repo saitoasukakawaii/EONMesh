@@ -33,6 +33,8 @@ python -m eonmesh hanging-tet-check out/base --fields out/tet-errors.npz out/han
 
 悬挂节点命令须提供 `--fields` 和 `error`。支持 `refine_above`、`regions`、`min_mean_ratio` 和 `max_cells`。从约束文件读取 `masters`、`slaves`、`weights`、`free` 与粗细面对应。算子文件存储 CSR 格式的展开矩阵 P 和单位扩散系数下的约束刚度矩阵 K，后者已经按 Pᵀ K_full P 消元。校验参考线性场的离散扩散通量与物理外表面积分。仅适用于明确支持这些约束的离散流程。
 
+对于已知狭窄通道，可用 [`method=gap` 的测线细化](gap-resolution.md)在锁定流固界面和端口的前提下选择内部边，并逐轮复测。
+
 ## 沿折角同步细化流固界面
 
 凹棱两端的长边和很薄的首层相交时，填缝的四面体可能很扁。若允许更新流固两侧的接口，可在铺层之前使用 `subdivide-tet` 的 `wall_crease` 模式。输入是纯 Tet4 网格。只在原始分片平面上插入中点，保留全部原节点坐标。对于必须保留原三角形连接的耦合任务，请直接使用[分区推进](quad-layers.md#凹棱分区与核心重填)。
