@@ -115,6 +115,13 @@ def _adaptive_order(args):
     print(
         f"OK {args.out} | {row['tet4']} Tet4 | {row['tet10']} Tet10 | {row['transition_constraints']} linear constraints"
     )
+    if "surface_bound" in row:
+        b = row["surface_bound"]
+        print(
+            f"Wall radial error | witness {b['max_witness_m'] * 1e6:.8g} um "
+            f"(face {b['witness_face']}) | upper bound {b['max_upper_bound_m'] * 1e6:.8g} um "
+            f"(face {b['upper_bound_face']}) | {len(b['promotion_history'])} promotion rounds"
+        )
     return 0
 
 

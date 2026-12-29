@@ -13,7 +13,6 @@ from eonmesh.bundle import build
 from eonmesh.bundle_io import _hash, _write_json
 from eonmesh.curved_contact import (
     CurvedContactError,
-    _children,
     _controls,
     check_surface,
     settings,
@@ -21,6 +20,7 @@ from eonmesh.curved_contact import (
 from eonmesh.partition import _load
 from eonmesh.tet10_quality import EDGE_ORDER
 from eonmesh.tet10_subdivision import audit_recursive
+from eonmesh.tri6 import children
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 EDGES = np.array([[0, 1], [1, 2], [2, 0]])
@@ -56,7 +56,7 @@ class TraceTests(unittest.TestCase):
     def test_blossom_matches_polynomial(self):
         p, m = bulge(0.043)
         c, _ = _controls(p, PAIR, m)
-        kids = _children(c)
+        kids = children(c)
         # Undo this fixture's common power-of-two scaling.
         kids /= c[0, 1, 0]
         q = np.random.default_rng(259).dirichlet([1.0, 1.0, 1.0], 50)
