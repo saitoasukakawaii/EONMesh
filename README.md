@@ -24,6 +24,8 @@ python -m eonmesh check out/resolution
 
 [管壁误差上界、自适应升阶、三维剖切和逐面离线报告](docs/tube-error.md)
 
+[连续 Tet4/Tet10 有限元、材料通量与两种场插值的泊松检验](docs/tet10-fe.md)
+
 [局部细分、折角界面细化与载荷传递、悬挂节点约束及混合扫掠](docs/subdivision-sweep.md)
 
 [多面体对偶、八叉树、运动边界裁切、笛卡尔核心与贴体四面体](docs/polyhedral.md)

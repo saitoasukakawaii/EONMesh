@@ -6,6 +6,7 @@ import json
 import stat
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -42,6 +43,13 @@ ORDER_FIELDS = {
     "体网格 · 几何阶次": "GeometryOrder",
     "体网格 · 缩放行列式下界": "ScaledDetLowerBound",
     "体网格 · 材料分区": "RegionID",
+}
+FE_TRIALS = {"tet10-fe-matching": "按几何阶次插值", "tet10-fe-linear": "全域一阶插值"}
+FE_FIELDS = {
+    "体网格 · 试验解均方根误差": "PoissonValueRMS",
+    "体网格 · 缩放梯度均方根误差": "ScaledGradientRMS",
+    "体网格 · 积分阶数": "QuadratureOrder",
+    "体网格 · 刚度积分相对变化": "RelativeStiffnessChange",
 }
 FIELDS = {
     "GapError": "跨缝 · 标记区间占比",
@@ -245,7 +253,7 @@ def _stage(root, cmd, source, setting, *, folder=None):
 
 def process(data, cmd, raw, chain=False, *, wall_refinement=None):
     if cmd not in options(data) or (
-        chain and cmd not in ("advance-tet", "quad-layers", "gap-audit")
+        chain and cmd not in ("advance-tet", "quad-layers", "gap-audit", "adaptive-tet10")
     ):
         raise ValueError("操作与当前网格不兼容")
     with TemporaryDirectory(prefix="eonmesh-tools-") as tmp:
@@ -279,7 +287,14 @@ def process(data, cmd, raw, chain=False, *, wall_refinement=None):
             reports["subdivide-tet"] = _stage(root, "subdivide-tet", src, pre)
             src = root / "subdivide-tet" / "mesh"
         reports[cmd] = _stage(root, cmd, src, setting)
-        if chain and cmd == "gap-audit":
+        if chain and cmd == "adaptive-tet10":
+            for trial in FE_TRIALS:
+                path = root / (trial + ".json")
+                path.write_text(json.dumps({"field_order": trial.split("-")[-1]}), encoding="utf8")
+                _run("tet10-fe", src, root / cmd, "--settings", path, "-o", root / trial)
+                _run("tet10-fe-check", src, root / cmd, root / trial)
+                reports[trial] = load_json(root / trial / "elements.json")
+        elif chain and cmd == "gap-audit":
             if not isinstance(cfg, dict) or cfg.get("method") != "gap":
                 raise ValueError("按测线细化需要 method=gap 的完整设置")
             reports["subdivide-tet"] = _stage(root, "subdivide-tet", src, setting)
@@ -304,7 +319,7 @@ def process(data, cmd, raw, chain=False, *, wall_refinement=None):
                 path = root / (name + ".json")
                 path.write_text(json.dumps(controls, indent=2, allow_nan=False), encoding="utf-8")
                 reports[name] = _stage(root, name, source, path)
-        dest = root / next(reversed(reports))
+        dest = root / (cmd if cmd == "adaptive-tet10" else next(reversed(reports)))
         result = dict(reports=reports, line=None)
         if (dest / "polyhedra.npz").is_file():
             with np.load(dest / "polyhedra.npz", allow_pickle=False) as z:
@@ -328,6 +343,10 @@ def process(data, cmd, raw, chain=False, *, wall_refinement=None):
 
                 result["order_boundary"] = meshio.read(dest / "boundaries.vtu")
                 write_verified(src, result["order_boundary"], reports[cmd], root / "wall-report")
+                if chain:
+                    result["fe_mesh"] = {
+                        name: meshio.read(root / name / "patch.vtu") for name in FE_TRIALS
+                    }
             if cmd == "gap-audit":
                 result["gap_lines"] = meshio.read(dest / "spans.vtu")
                 if chain:
@@ -536,7 +555,27 @@ def _preview(st, result, key):
         col.metric(title, value)
     view = {v: k for k, v in FIELDS.items() if k in available}
     if "order_boundary" in result:
-        view = ORDER_FIELDS
+        view = ORDER_FIELDS.copy()
+    if "fe_mesh" in result:
+        summary = []
+        for name, label in FE_TRIALS.items():
+            study = reports[name]
+            solved = study["solve"]
+            summary.append(
+                {
+                    "试验场": label,
+                    "独立自由度": study["independent_dofs"],
+                    "数值均方根误差": f"{solved['poisson_value_rms']:.6g}",
+                    "缩放梯度均方根误差": f"{solved['poisson_scaled_gradient_rms']:.6g}",
+                    "仿射场相对误差": f"{solved['relative_affine_error']:.3g}",
+                    "通量相对误差": f"{study['relative_geometry_flux_error']:.3g}",
+                }
+            )
+        st.table(summary)
+        st.caption(
+            "同一曲边几何上的泊松试验解。全域一阶场在曲边单元中通常无法精确表示物理仿射函数。"
+        )
+        view.update(FE_FIELDS)
     if "tet_quality" in result:
         view["混合网格 · 四面体平均比"] = "TetQuality"
     if "footprints" in result:
@@ -567,6 +606,10 @@ def _preview(st, result, key):
     cut = cols[2].slider("结果保留比例 (%)", 5, 100, 50, 5, key="processed-fraction")
     edges = cols[3].toggle("结果网格线", value=True)
     shown = dict(result, mesh=result["footprints"]) if field in SPACING else result
+    if "fe_mesh" in result and field in FE_FIELDS.values():
+        labels = {v: k for k, v in FE_TRIALS.items()}
+        label = st.radio("试验场插值", list(labels), horizontal=True, key="fe-view-" + key)
+        shown = dict(result, mesh=result["fe_mesh"][labels[label]])
     if "order_boundary" in result and field in WALL_FIELDS:
         tags = np.concatenate(result["order_boundary"].cell_data["BoundaryID"])
         if EXTERIOR in tags:
@@ -624,7 +667,10 @@ def _preview(st, result, key):
         st.info("所选范围没有单元，请调高保留比例。")
     with st.expander("查看处理与检验报告"):
         for name, row in reports.items():
-            st.write("跨缝细化后复查" if name == "gap-after" else ACTIONS[name][0])
+            if name in FE_TRIALS:
+                st.write("曲边有限元 · " + FE_TRIALS[name])
+            else:
+                st.write("跨缝细化后复查" if name == "gap-after" else ACTIONS[name][0])
             st.json(row, expanded=1)
 
 
@@ -688,6 +734,15 @@ def draw(data, identity, sample):
         identity += b"-crease-only"
     wall_refinement = None
     chain = False
+    if cmd == "adaptive-tet10":
+        if find_spec("scipy") is None:
+            st.caption("安装 SciPy 后可比较两种插值的有限元检验结果。")
+        else:
+            chain = st.checkbox("比较同阶与全域一阶试验场", key="order-fe")
+            if chain:
+                st.caption(
+                    "在同一网格上装配两套质量与刚度矩阵，求解仿射场和二次泊松试验。该步骤不启动 FSI 求解。"
+                )
     if cmd == "gap-audit":
         st.caption("测线端点以米计。请核对示例或包围盒生成的默认测线，使其穿过两侧管壁且避开端口。")
         chain = st.checkbox("锁定边界，细化未达标区间并复测", key="gap-chain")
