@@ -53,6 +53,8 @@ SPACING = {
     "MaxRelativeGrowthError": "壁面 · 最大增长率相对误差",
     "MinNormalThickness_mm": "壁面 · 最小法向总厚度 (mm)",
     "SpacingPass": "壁面 · 间距验收",
+    "MinLayerCount": "壁面 · 最少推进层数",
+    "MaxLayerCount": "壁面 · 最多推进层数",
 }
 
 
@@ -249,6 +251,8 @@ def process(data, cmd, raw, chain=False):
             view = meshio.read(dest / file)
             if cmd == "quad-layers":
                 result["footprints"] = meshio.read(root / cmd / "mixed" / "footprints.vtu")
+                if "adaptive_front" in reports[cmd]:
+                    result["tet_quality"] = meshio.read(root / cmd / "mixed" / "tet_quality.vtu")
                 if chain:
                     volume = meshio.read(root / cmd / "mixed" / "volume.vtu")
                     if not np.array_equal(view.points, volume.points) or any(
@@ -344,6 +348,20 @@ def _preview(st, result, key):
                 f"六面体 {counts.get('hexahedron', 0):,} · 三棱柱 {counts.get('wedge', 0):,} · "
                 f"金字塔 {counts.get('pyramid', 0):,} · 四面体 {counts['tetra']:,}"
             )
+            if "adaptive_front" in layer:
+                front = layer["adaptive_front"]
+                tip = front.get("selected_tip_angle_deg")
+                st.caption(
+                    f"完整层数覆盖率 {front['full_layer_coverage']:.2%} · "
+                    f"混合网格四面体最低平均比 {layer['min_mixed_tet_ratio']:.5g} · "
+                    f"参考四面体最低平均比 {layer['min_companion_ratio']:.5g}"
+                    + (f" · 选定端点角 {tip:g}°" if tip is not None else "")
+                )
+                if split:
+                    st.caption(
+                        f"过渡带 {split['collar_stacks']:,} 列 · "
+                        f"原样保留 {split['residual_stacks']:,} 列"
+                    )
     if "mixed-fe" in reports:
         rep = reports["mixed-fe"]
         panels.extend(
@@ -359,10 +377,18 @@ def _preview(st, result, key):
     for col, (title, value) in zip(st.columns(len(panels)), panels, strict=True):
         col.metric(title, value)
     view = {v: k for k, v in FIELDS.items() if k in available}
+    if "tet_quality" in result:
+        view["混合网格 · 四面体平均比"] = "TetQuality"
     if "footprints" in result:
         spacing = reports["quad-layers"]["spacing"]
         limited = set(spacing["limits"]) - {"min_coverage"}
-        view.update({v: k for k, v in SPACING.items() if k != "SpacingPass" or limited})
+        view.update(
+            {
+                v: k
+                for k, v in SPACING.items()
+                if k in result["footprints"].cell_data and (k != "SpacingPass" or limited)
+            }
+        )
         st.caption(
             f"首层法向高度 {spacing['min_first_normal_m'] * 1e3:.4g} 至 "
             f"{spacing['max_first_normal_m'] * 1e3:.4g} mm · "
@@ -381,6 +407,32 @@ def _preview(st, result, key):
     cut = cols[2].slider("结果保留比例 (%)", 5, 100, 50, 5, key="processed-fraction")
     edges = cols[3].toggle("结果网格线", value=True)
     shown = dict(result, mesh=result["footprints"]) if field in SPACING else result
+    if field == "TetQuality":
+        source = result["tet_quality"]
+        cutoff = st.number_input(
+            "仅显示平均比不高于此值的四面体",
+            min_value=0.0,
+            max_value=1.0,
+            value=1.0,
+            format="%.5f",
+            step=0.005,
+            key="tet-cutoff-" + key,
+        )
+        keep = source.cell_data["MeanRatio"][0] <= cutoff
+        worst = reports["quad-layers"]["worst_mixed_tet"]
+        position = "、".join(f"{x * 1000:.5g}" for x in worst["centroid_m"])
+        st.caption(
+            f"筛选出 {keep.sum():,} 个四面体。全网格最低平均比位于单元 {worst['cell']}，"
+            f"层号 {worst['layer']}，重心坐标为 ({position}) mm。"
+        )
+        if not keep.any():
+            return
+        data = meshio.Mesh(
+            source.points,
+            [("tetra", source.cells[0].data[keep])],
+            cell_data={"MeanRatio": [source.cell_data["MeanRatio"][0][keep]]},
+        )
+        shown, field = dict(result, mesh=data), "MeanRatio"
     plot = figure(shown, field, "XYZ".index(axis), cut / 100, edges)
     if plot.data:
         st.plotly_chart(
@@ -450,12 +502,25 @@ def draw(data, identity, sample):
     chain = False
     if cmd == "quad-layers":
         st.caption("从当前四面体网格生成。流固界面保留三角形和首层三棱柱，至少需要四层。")
-        if st.checkbox("将每个三角面细分为三个四边形", value=False, key="subdivide-front"):
+        subdivide = st.checkbox("将可用三角面细分为三个四边形", value=False, key="subdivide-front")
+        if subdivide:
             st.caption("分叉和折角处可沿原边细分，单元数会增加。保留流固界面时仅细分内部层面。")
             thickness = cmd_options["boundary_layer"]["thickness"]
             cmd_options = load_json(EXAMPLES / "quad-branch.json")
             cmd_options["boundary_layer"]["thickness"] = thickness
             identity += b"-subdivide-front"
+        if st.checkbox("沿凹棱分区推进并重新填充流体核心", key="refill-front"):
+            st.caption(
+                "保留原壁面和固体网格。用 TetGen 逐腔重建流体核心，原流体内部节点和解场不随之迁移。"
+                "层厚以米计，核心单元体积上限以立方米计。"
+            )
+            thickness = cmd_options["boundary_layer"]["thickness"]
+            name = "quad-ridge-subdivide.json" if subdivide else "quad-ridge.json"
+            cmd_options = load_json(EXAMPLES / name)
+            if sample != "branch-fsi":
+                cmd_options["boundary_layer"]["thickness"] = thickness
+                cmd_options["refill"].pop("max_volume_m3")
+            identity += b"-refill-front"
         chain = st.checkbox("继续检验混合有限元", value=True)
     if cmd == "advance-tet" and st.checkbox("继续重组并检验混合有限元", value=True):
         chain = True

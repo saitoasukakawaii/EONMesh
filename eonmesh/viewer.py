@@ -299,8 +299,10 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     names["ElementNodes"] = {4: "四面体", 5: "金字塔", 6: "三棱柱", 8: "六面体"}
     names["Component"] = {0: "固体", 1: "流体区 1", 2: "流体区 2"}
     names["SpacingPass"] = {0: "超限", 1: "达标"}
+    if field in ("MinLayerCount", "MaxLayerCount"):
+        names[field] = {i: "推进层数" for i in np.unique(values)}
     if field == "Layer":
-        names[field] = {i: f"近壁第 {i} 层" if i else "原有网格" for i in np.unique(values)}
+        names[field] = {i: f"近壁第 {i} 层" if i else "核心或固体" for i in np.unique(values)}
     if field in ("InterfacePatch", "LayerPatchID"):
         names[field] = {i: "局部选区" if i else "选区以外" for i in np.unique(values)}
     if field == "LayerID":

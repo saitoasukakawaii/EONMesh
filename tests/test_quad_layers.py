@@ -342,6 +342,21 @@ class QuadLayerTests(unittest.TestCase):
             next(box for box in app.selectbox if box.label == "结果着色").select(field).run()
             self.assertFalse(list(app.error) + list(app.exception))
             self.assertEqual(len(app.get("plotly_chart")), 2)
+        if find_spec("tetgen"):
+            app.checkbox(key="refill-front").check().run()
+            app.button(key="process-mesh").click().run()
+            self.assertFalse(list(app.error) + list(app.exception))
+            self.assertTrue(any("完整层数覆盖率" in text.value for text in app.caption))
+            for name in ("壁面 · 最少推进层数", "壁面 · 最多推进层数", "混合网格 · 四面体平均比"):
+                field = next(box for box in app.selectbox if box.label == "结果着色")
+                field.select(name).run()
+                self.assertFalse(list(app.error) + list(app.exception))
+                self.assertEqual(len(app.get("plotly_chart")), 2)
+            next(box for box in app.number_input if "仅显示平均比" in box.label).set_value(
+                0.0
+            ).run()
+            self.assertFalse(list(app.error) + list(app.exception))
+            self.assertTrue(any("筛选出 0 个四面体" in text.value for text in app.caption))
 
     def test_quality_reverts_to_wedges_or_rejects_atomically(self):
         bundle.build(EXAMPLES / "regrid-tube.json", self.src)

@@ -90,7 +90,7 @@ def _balance(xyz, wedge, tet, pyr):
     return start, best > start
 
 
-def generate(points, stack, cfg, base_count):
+def generate(points, stack, cfg, base_count, *, split_sectors=False):
     layers, n, _ = stack.shape
     locked = cfg["preserve_wall"]
     # The first and (if needed) last transition each produce 3 pyramids
@@ -99,9 +99,14 @@ def generate(points, stack, cfg, base_count):
     expected = base_count + n * (13 * (1 + int(locked)) + 3 * (end - 1) + int(locked))
     if expected > cfg["max_cells"]:
         raise ValueError("subdivided layer cell budget exceeded")
-    nodes, table = _grid(stack)
+    # Distinct sectors share a wall node but part company at the first
+    # inner front. No midpoint is added to that locked outermost wedge.
+    base = stack[:-1] if split_sectors else stack
+    if split_sectors and (not locked or not np.array_equal(stack[-2, :, 3:], stack[-1, :, :3])):
+        raise ValueError("split sectors need a conforming locked wall layer")
+    nodes, table = _grid(base)
     wall = stack[-1, :, 3:]
-    raw = np.sort(wall[:, TRI_EDGES].reshape(-1, 2), axis=1)
+    raw = np.sort(base[-1, :, 3:][:, TRI_EDGES].reshape(-1, 2), axis=1)
     edges, back = np.unique(raw, axis=0, return_inverse=True)
     indices = np.searchsorted(nodes, edges)
     inverse = back.reshape(n, 3)
@@ -218,7 +223,9 @@ def refine_traces(points, remaining, arrays, locked):
     _, order, _, starts, counts = incidence(wall, TRI_EDGES)
     if (counts > 2).any():
         raise ValueError("nonmanifold triangular front")
-    rim = order[starts[counts == 1]]
+    # An adaptive subregion may also have interior edges incident on a
+    # transition row. Only the original port rims are physical boundary.
+    rim = arrays.get("exterior_sides", order[starts[counts == 1]])
     for k in range(len(stack) - int(locked)):
         tiles = _side(stack[k], mids[k - 1] if k else None, mids[k] if k < len(mids) else None)
         for i, j in zip(rim // 3, rim % 3, strict=True):

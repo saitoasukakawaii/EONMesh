@@ -25,6 +25,10 @@ NAME = "layers.json"
 
 
 def settings(options, fsi):
+    if isinstance(options, dict) and "refill" in options:
+        from .quad_adaptive import settings as adaptive_settings
+
+        return adaptive_settings(options)
     keys(
         options,
         ("boundary_layer",),
@@ -219,6 +223,29 @@ def _volume(points, core, rows, old, arrays, channels, a, tags, cfg):
         points, arrays["source_wedges"], cfg["boundary_layer"], labels, wall_ids
     )
     minus = np.full(n, -1)
+    data = [("tetra", core, np.zeros(n, dtype=int), minus, minus, domain, r)]
+    data.extend(
+        (family, c, layer, column, src, labels[src], np.full(len(c), FLUID))
+        for family, c, layer, column, src in rows
+    )
+    cuts = arrays if cfg["front_style"] == "subdivide" else None
+    views, stats = _views(
+        points,
+        data,
+        a,
+        tags,
+        cfg["preserve_wall"],
+        source.volumes,
+        domain,
+        spacing,
+        footprint,
+        cuts=cuts,
+    )
+    return views, wall_ids, stats
+
+
+def _views(points, rows, a, tags, locked, source_volumes, domain, spacing, footprint, *, cuts=None):
+    """Check common mixed incidence, physical traces and volumes before serialization."""
     blocks = []
     incidence = []
     fields = {
@@ -235,17 +262,13 @@ def _volume(points, core, rows, old, arrays, channels, a, tags, cfg):
     }
     counts = {}
     minimum = {}
-    rows = [("tetra", core, np.zeros(n, dtype=int), minus, minus), *rows]
     for family in ("tetra", "wedge", "pyramid", "hexahedron"):
         parts = [row[1:] for row in rows if row[0] == family]
         if not parts:
             continue
-        c, layer, column, src = (np.concatenate(x) for x in zip(*parts, strict=True))
-        groups = labels[src]
-        region = np.full(len(c), FLUID)
-        if family == "tetra":
-            region[:n] = r
-            groups[:n] = domain
+        c, layer, column, src, groups, region = (
+            np.concatenate(x) for x in zip(*parts, strict=True)
+        )
         bound, volume = geometry(family, points, c)
         blocks.append((family, c))
         incidence.append((c, FACES[family]))
@@ -256,15 +279,12 @@ def _volume(points, core, rows, old, arrays, channels, a, tags, cfg):
     if len(np.unique(points, axis=0)) != len(points):
         raise ValueError("duplicate mixed layer coordinates")
     faces = _incidence(incidence)
-    cuts = arrays if cfg["front_style"] == "subdivide" else None
-    skin = _tags(
-        points, faces, np.concatenate(fields["RegionID"]), a, tags, cfg["preserve_wall"], cuts
-    )
+    skin = _tags(points, faces, np.concatenate(fields["RegionID"]), a, tags, locked, cuts)
     rooms = _audit_domains(
         faces,
         np.concatenate(fields["Volume_m3"]),
         np.concatenate(fields["Component"]),
-        source.volumes,
+        source_volumes,
         domain,
     )
     stats = dict(
@@ -280,7 +300,7 @@ def _volume(points, core, rows, old, arrays, channels, a, tags, cfg):
         "boundaries.vtu": skin,
         "footprints.vtu": footprint,
     }
-    return views, wall_ids, stats
+    return views, stats
 
 
 def _compute(source, options):
@@ -290,6 +310,13 @@ def _compute(source, options):
     p, t, r, a, tags, _ = old
     channels = source_components(source)
     cfg = settings(options, SOLID in r)
+    if "refill" in cfg:
+        from .quad_adaptive import compute
+
+        result = compute(old, channels, cfg, digest)
+        if _hash(source / "manifest.json") != digest:
+            raise ValueError("layer source changed")
+        return result
     count = cfg["boundary_layer"]["layers"]
     if len(t) + count * int(np.count_nonzero(tags == WALL)) // 2 > cfg["max_cells"]:
         raise ValueError("minimum mixed layer count exceeds max_cells")
