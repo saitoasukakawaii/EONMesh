@@ -34,6 +34,23 @@ def _regrid(args):
     return 0
 
 
+def _balance(args):
+    from . import ale_balance
+
+    if args.command == "ale-balance":
+        settings = load_json(args.settings) if args.settings else {}
+        report = ale_balance.export(args.source, args.history, settings, args.out)
+    else:
+        report = ale_balance.verify(args.source, args.history, args.out)
+    print(
+        json.dumps(
+            [{k: v for k, v in c.items() if k != "intervals"} for c in report["channels"]],
+            allow_nan=False,
+        )
+    )
+    return 0
+
+
 def _prisms(args):
     from .adapt_prisms import export
 
@@ -407,6 +424,13 @@ def register(commands):
         settings=None,
     )
     pair(
+        "ale-balance",
+        _balance,
+        "audit moving Tet4 channels and produce per-cell refinement indicators",
+        inputs=("source", "history"),
+        settings="optional",
+    )
+    pair(
         "regrid-tet",
         _regrid,
         "substep and remesh prescribed ALE motion",
@@ -418,6 +442,12 @@ def register(commands):
         _improve,
         "cycle Tet4 collapse, flip, smoothing and insertion",
         settings="optional",
+    )
+    pair(
+        "mesh-study-trends",
+        _trends,
+        "analyze unequal-spacing convergence and write a local interactive report",
+        settings=None,
     )
 
     cmd = commands.add_parser(
@@ -444,6 +474,7 @@ def register(commands):
     )
     cmd.add_argument("settings", type=Path)
     cmd.add_argument("--solver", type=Path, required=True)
+    cmd.add_argument("--extend-from", type=Path, help="reuse an audited study and add finer levels")
     cmd.add_argument("--timeout", type=float, default=300.0)
     cmd.add_argument("-o", "--out", type=Path, required=True)
     cmd.add_argument("--strict", action="store_true")
@@ -456,11 +487,22 @@ def register(commands):
     cmd.set_defaults(advanced=_study)
 
 
+def _trends(args):
+    from . import study_trends
+
+    run = study_trends.export if args.command == "mesh-study-trends" else study_trends.verify
+    report = run(args.source, args.out)
+    print(json.dumps({k: v["observed_passed"] for k, v in report["families"].items()}))
+    return 0
+
+
 def _study(args):
     from . import fsi_study
 
     if args.command == "mesh-study-run":
-        report = fsi_study.run(args.settings, args.out, args.solver, timeout=args.timeout)
+        report = fsi_study.run(
+            args.settings, args.out, args.solver, timeout=args.timeout, extend_from=args.extend_from
+        )
     else:
         report = fsi_study.verify(args.out)
     print(json.dumps({k: v["passed"] for k, v in report["families"].items()}))

@@ -31,6 +31,44 @@ class AleTransportTests(unittest.TestCase):
     def test_uniform_recovery(self):
         self.check_recovery("uniform")
 
+    def test_equal_and_opposite_port_errors_remain_local(self):
+        p = np.vstack([X, 2 * X + 4])
+        t = np.vstack([T, T + len(X)])[[0, 2, 1, 3]]
+        a = FaceBalance(p, t, fluid_components=2)
+        np.testing.assert_array_equal(a.component, [0, 1, 0, 1])
+        q = np.zeros(len(a.face))
+        q[a.inner] = [2.0, -3.0]
+        for i, signed in enumerate([0.05, -0.05]):
+            q[np.flatnonzero((a.i == i) & (a.j < 0))[0]] = signed
+        v = a.reference_volumes
+        corrected, raw, drift = a.recover_components(v, v, q)
+        np.testing.assert_array_equal(q[a.boundary], corrected[a.boundary])
+        np.testing.assert_allclose(raw, a.net(q))
+        np.testing.assert_allclose(drift, [0.05, -0.05], atol=1e-15)
+        np.testing.assert_allclose(a.net(corrected), [0.025, -0.025, 0.025, -0.025])
+        with self.assertRaisesRegex(ValueError, "recover_components"):
+            a.recover(v, v, q)
+
+    def test_motion_inverted_only_between_valid_endpoints(self):
+        a = FaceBalance(X, T)
+        y = X * [-1.5, -0.8, 1]
+        with self.assertRaisesRegex(ValueError, "swept"):
+            a.geometry(X, y, X * 0, 1)
+
+    def test_independent_single_tet_channels_and_shared_node_rejection(self):
+        p = np.vstack([X, X + 4])
+        t = np.vstack([T[0], T[0] + len(X)])
+        a = FaceBalance(p, t, fluid_components=2)
+        before, after, q, _ = a.geometry(p, p, p * 0, 1)
+        q[0] = 0.1
+        np.testing.assert_array_equal(a.recover_components(before, after, q)[0], q)
+        t[1, 0] = 0
+        with self.assertRaisesRegex(ValueError, "share nodes"):
+            FaceBalance(p, t, fluid_components=2)
+        for count in (True, 1.0, 0, 3):
+            with self.assertRaisesRegex(ValueError, "components"):
+                FaceBalance(X, T, fluid_components=count)
+
     def check_recovery(self, choice):
         a = FaceBalance(X, T, weights=choice)
         v = np.array([1 / 6, 1 / 6])

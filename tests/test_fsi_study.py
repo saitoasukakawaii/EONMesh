@@ -4,9 +4,12 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
+from eonmesh import fsi_study
+from eonmesh.bundle_io import _hash, _write_json
 from eonmesh.domains import label_faces, split
 from eonmesh.fsi_study import _fluid, _plan, run, verify
 from eonmesh.quality import analyze
@@ -83,3 +86,44 @@ class StudyTests(unittest.TestCase):
             path.write_bytes(path.read_bytes() + b" ")
             with self.assertRaisesRegex(ValueError, "changed"):
                 verify(out)
+
+    @unittest.skipUnless(os.environ.get("EONMESH_STUDY_SOLVER"), "requires real EONSim solver")
+    def test_extend_replays_prior_fields_and_only_solves_new_levels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = load_json(EXAMPLE)
+            spec["families"] = {"core": [2, 3, 4]}
+            solver = os.environ["EONMESH_STUDY_SOLVER"]
+            source = root / "source"
+            settings = root / "settings.json"
+            _write_json(settings, spec)
+            run(settings, source, solver)
+            original = _hash(source / "runs.json")
+            spec["families"]["core"].append(5)
+            _write_json(settings, spec)
+            dest = root / "extended"
+            with patch.object(fsi_study, "_solve", wraps=fsi_study._solve) as solve:
+                result = run(settings, dest, solver, extend_from=source)
+                self.assertEqual(solve.call_count, 1)
+            self.assertEqual(result, verify(dest))
+            self.assertEqual(_hash(source / "runs.json"), original)
+            receipt = load_json(dest / "runs.json")
+            self.assertEqual(len(receipt["extension"]["reused"]), 3)
+            self.assertEqual(receipt["extension"]["runs_sha256"], original)
+            spec["case"]["fsi"]["viscosity"] *= 1.1
+            _write_json(settings, spec)
+            with self.assertRaisesRegex(ValueError, "extension changed"):
+                run(settings, root / "bad", solver, extend_from=source)
+            self.assertFalse((root / "bad").exists())
+            # Updating the digest of an exported cycle cannot forge measured data.
+            current = load_json(source / "runs.json")
+            key = next(iter(current["runs"]))
+            cycle = source / key / "cycle.json"
+            samples = load_json(cycle)
+            samples[0]["pressure_drop_Pa"] += 1
+            _write_json(cycle, samples)
+            current["runs"][key]["sha256"]["cycle.json"] = _hash(cycle)
+            _write_json(source / "runs.json", current)
+            with self.assertRaisesRegex(ValueError, "cycle or wall"):
+                verify(source)
+            self.assertEqual(result, verify(dest))

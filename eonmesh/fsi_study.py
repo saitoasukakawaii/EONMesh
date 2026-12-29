@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import subprocess
 import time
 from copy import deepcopy
@@ -15,6 +16,7 @@ import numpy as np
 
 from .ale_motion import segment_minimum
 from .bundle import _consistent, _hash, _write_json, build
+from .bundle_io import _read
 from .derived import staging
 from .domains import interface_pairs, split
 from .fsi_estimate import _field, _gradient
@@ -53,17 +55,21 @@ def _fluid(domain, xyz, u, pressure, mu, owners):
             raise ValueError("unknown fluid outlet")
         part = domain.tags == tag
         values[f"outlet_{tag}_m3_s"] = float(np.sum(area[part] * u[faces[part]].mean(axis=1)))
-    n = normal[wall]
+    return values, wall_shear(domain, xyz, u, mu, owners, normal[wall])
+
+
+def wall_shear(domain, xyz, u, mu, owners, n):
+    """P1 Newtonian shear resolved in each moving wall triangle's local frame."""
+    faces = domain.faces[domain.tags == WALL]
     grad = _gradient(xyz, domain.cells[owners], u)
     traction = mu * np.einsum("ijk,ik->ij", grad + grad.transpose(0, 2, 1), n)
-    e = xyz[faces[wall, 1]] - xyz[faces[wall, 0]]
+    e = xyz[faces[:, 1]] - xyz[faces[:, 0]]
     e /= np.linalg.norm(e, axis=1)[:, None]
     # Comparing vectors in a co-moving orthonormal frame avoids counting
     # rigid rotation of a material wall face as shear reversal.
-    shear = np.column_stack(
+    return np.column_stack(
         (np.sum(traction * e, axis=1), np.sum(traction * np.cross(n, e), axis=1), np.zeros(len(n)))
     )
-    return values, shear
 
 
 def _frame_stats(p, c, volume, previous):
@@ -153,15 +159,36 @@ def observe(directory, case, period, *, save=True):
         OSI=float(np.average(data["OSI"][valid], weights=weights[valid])),
         wall_displacement_m=max(s["max_wall_displacement_m"] for s in series),
     )
+    nodes, cells = np.unique(wall, return_inverse=True)
+    triangles = cells.reshape(-1, 3)
     if save:
-        nodes, cells = np.unique(wall, return_inverse=True)
         meshio.write_points_cells(
             root / "wall_cycle.vtu",
             fluid.points[nodes],
-            [("triangle", cells.reshape(-1, 3))],
+            [("triangle", triangles)],
             cell_data={k: [v.astype(float)] for k, v in data.items()},
         )
         _write_json(root / "cycle.json", series)
+    mesh = _read(root / "wall_cycle.vtu")
+    rows = load_json(root / "cycle.json")
+    if (
+        not isinstance(rows, list)
+        or len(rows) != len(series)
+        or not all(_consistent(actual, expected) for actual, expected in zip(rows, series))
+        or not np.array_equal(mesh.points, fluid.points[nodes])
+        or len(mesh.cells) != 1
+        or mesh.cells[0].type != "triangle"
+        or not np.array_equal(mesh.cells[0].data, triangles)
+        or mesh.point_data
+        or mesh.cell_data.keys() != data.keys()
+        or any(
+            len(mesh.cell_data[k]) != 1
+            or mesh.cell_data[k][0].dtype.kind != "f"
+            or not np.array_equal(mesh.cell_data[k][0], v.astype(float), equal_nan=True)
+            for k, v in data.items()
+        )
+    ):
+        raise ValueError("cycle or wall measurements differ from solver snapshots")
     return dict(
         qoi=qoi,
         cycle_min_quality=min(s["quality"] for s in series),
@@ -376,7 +403,40 @@ def _files(root):
     return {k: _hash(root / k) for k in names}
 
 
-def run(path, out, solver, *, timeout=300.0):
+def _extension(root, spec, plan, identity):
+    """Only append finer levels or new families under the same experimental controls."""
+    previous = load_json(root / "prior-settings.json")
+    receipt = load_json(root / "prior-runs.json")
+    old_plan = _plan(previous)
+    if (
+        dict(previous, families=spec["families"]) != spec
+        or receipt["solver_sha256"] != identity
+        or receipt["plan"] != old_plan
+        or any(plan.get(k, [])[: len(rows)] != rows for k, rows in old_plan.items())
+    ):
+        raise ValueError("extension changed controls, geometry, solver or an existing study level")
+    used = {item["run"] for rows in old_plan.values() for item in rows}
+    if used != receipt["runs"].keys():
+        raise ValueError("inconsistent prior study")
+    return receipt["runs"], dict(
+        settings_sha256=_hash(root / "prior-settings.json"),
+        runs_sha256=_hash(root / "prior-runs.json"),
+        reused=sorted(used),
+    )
+
+
+def _reuse(folder, dest, run):
+    """Copy only the audited solver files after rebuilding the same mesh locally."""
+    for name, digest in run["sha256"].items():
+        if name not in ("recipe.json", "mesh/manifest.json"):
+            if Path(name).name != name or name in (".", "..") or (folder / name).is_symlink():
+                raise ValueError("unexpected study file")
+            shutil.copyfile(folder / name, dest / name)
+        if _hash(dest / name) != digest:
+            raise ValueError("reconstructed mesh or solver output differs from prior study")
+
+
+def run(path, out, solver, *, timeout=300.0, extend_from=None):
     spec = load_json(path)
     if spec["mesh"]["geometry"]["type"] == "surface":
         g = spec["mesh"]["geometry"]
@@ -386,7 +446,19 @@ def run(path, out, solver, *, timeout=300.0):
     exe = Path(solver).resolve(strict=True)
     identity = _hash(exe)
     runs = {}
+    prior = {}
+    receipt = dict(solver_sha256=identity, runs=runs, plan=plan)
     with staging(out) as stage:
+        if extend_from is not None:
+            previous = Path(extend_from)
+            before = [_hash(previous / name) for name in ("settings.json", "runs.json")]
+            verify(previous)
+            for name, digest in zip(("settings.json", "runs.json"), before):
+                dest = stage / ("prior-" + name)
+                shutil.copyfile(previous / name, dest)
+                if _hash(dest) != digest:
+                    raise ValueError("prior study changed during verification")
+            prior, receipt["extension"] = _extension(stage, spec, plan, identity)
         _write_json(stage / "settings.json", spec)
         for rows in plan.values():
             for item in rows:
@@ -397,18 +469,24 @@ def run(path, out, solver, *, timeout=300.0):
                 root.mkdir()
                 _write_json(root / "recipe.json", item["recipe"])
                 info = build(root / "recipe.json", root / "mesh")
-                elapsed = _solve(exe, root, spec, timeout)
-                obs = observe(root, spec["case"], spec["period_s"])
+                if key in prior:
+                    _reuse(previous / key, root, prior[key])
+                    elapsed = prior[key]["solve_seconds"]
+                else:
+                    elapsed = _solve(exe, root, spec, timeout)
+                obs = observe(root, spec["case"], spec["period_s"], save=key not in prior)
                 runs[key] = dict(
                     solve_seconds=elapsed,
                     cells=info["tetrahedra"],
                     measurements=obs,
                     sha256=_files(root),
                 )
+                if key in prior and not _consistent(runs[key], prior[key]):
+                    raise ValueError("prior observations changed during extension")
         measured, result = _collect(stage, spec, plan, runs)
         if _hash(exe) != identity:
             raise ValueError("solver changed during study")
-        _write_json(stage / "runs.json", dict(solver_sha256=identity, runs=runs, plan=plan))
+        _write_json(stage / "runs.json", receipt)
         _write_json(stage / "observations.json", measured)
         _write_json(stage / "comparison.json", result)
     return result
@@ -419,10 +497,17 @@ def verify(directory):
     spec = load_json(root / "settings.json")
     plan = _plan(spec)
     receipt = load_json(root / "runs.json")
+    keys(receipt, ("solver_sha256", "runs", "plan"), ("extension",))
     runs = receipt["runs"]
     expected = {item["run"]: item["recipe"] for rows in plan.values() for item in rows}
     if plan != receipt["plan"] or runs.keys() != expected.keys():
         raise ValueError("study plan differs")
+    if "extension" in receipt or any(root.glob("prior-*.json")):
+        prior, evidence = _extension(root, spec, plan, receipt["solver_sha256"])
+        if receipt.get("extension") != evidence or any(
+            not _consistent(runs[k], old) for k, old in prior.items()
+        ):
+            raise ValueError("extended study differs from its prior evidence")
     for name, recipe in expected.items():
         folder = root / name
         run = runs[name]

@@ -1,0 +1,6 @@
+{
+  "method": "longest",
+  "refine_above": 0.03,
+  "min_mean_ratio": 0.08,
+  "max_cells": 20000
+}

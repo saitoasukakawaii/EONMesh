@@ -77,6 +77,8 @@ python -m eonmesh regrid-tet-check out/moving out/move.npz out/moved
 
 ## 实际求解与方向收敛比较
 
+研究完成后可用 [`--extend-from` 追加更细的层级并生成收敛趋势图](study-trends.md)。对单个算例可另做[逐腔几何守恒与网格误差复查](ale-balance.md)。
+
 ```sh
 python -m eonmesh mesh-study-run examples/fsi-study.json --solver /path/to/eonsim -o out/study
 python -m eonmesh mesh-study-check out/study

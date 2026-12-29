@@ -1,0 +1,8 @@
+{
+  "weights": "area_over_distance",
+  "min_swept_jacobian": 0.5,
+  "min_mean_ratio": 0.15,
+  "max_relative_imbalance": 1e-9,
+  "max_wall_leakage_m3_s": 1e-15,
+  "viscosity_pa_s": 0.004
+}
