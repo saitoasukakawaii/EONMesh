@@ -148,12 +148,15 @@ def _shell(mesh, axis, fraction, field, *, with_edges=False):
     for i, block in enumerate(mesh.cells):
         selected = coords[block.data].mean(axis=1) <= limit
         data = block.data[selected]
-        for face in FACES[block.type]:
+        surface = block.type in ("triangle", "quad")
+        local = [list(range(block.data.shape[1]))] if surface else FACES[block.type]
+        for face in local:
             group = data[:, face]
             if len(face) == 4:
-                # Choose the diagonal from the smallest vertex to its opposite.
-                col = (group.argmin(axis=1)[:, None] + np.arange(4)) % 4
-                group = np.take_along_axis(group, col, axis=1)
+                if not surface:
+                    # Match the same diagonal on both sides of a volume face.
+                    col = (group.argmin(axis=1)[:, None] + np.arange(4)) % 4
+                    group = np.take_along_axis(group, col, axis=1)
                 triangles.append(group[:, [0, 2, 3]])
                 values.append(mesh.cell_data[field][i][selected])
                 quad.append(np.ones(len(group), dtype=np.int8))
@@ -284,11 +287,20 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     points = points * 1000
     fig = go.Figure()
     continuous = field in ("MeanRatio", "MetricMeanRatio", "MinJacobian_m3", "Volume_m3",
-                           "JacobianBound_m3", "QuadratureOrder", "RelativeStiffnessChange")
+                           "JacobianBound_m3", "QuadratureOrder", "RelativeStiffnessChange",
+                           "CornerQuality", "WarpDeg", "MinFirstHeightFraction",
+                           "MaxFirstHeightFraction", "MaxColumnAngle_deg",
+                           "MaxRelativeGrowthError", "MinNormalThickness_mm")
     names = {"AnatomyID": ANATOMY, "BoundaryID": PATCH, "RegionID": {10: "流体", 20: "固体"}}
     if "material_names" in data:
         names["RegionID"] = data["material_names"]
     names["Convex"] = {0: "凹单元", 1: "凸单元"}
+    names["SurfaceNodes"] = {3: "保留三角形", 4: "配对四边形"}
+    names["ElementNodes"] = {4: "四面体", 5: "金字塔", 6: "三棱柱", 8: "六面体"}
+    names["Component"] = {0: "固体", 1: "流体区 1", 2: "流体区 2"}
+    names["SpacingPass"] = {0: "超限", 1: "达标"}
+    if field == "Layer":
+        names[field] = {i: f"近壁第 {i} 层" if i else "原有网格" for i in np.unique(values)}
     if field in ("InterfacePatch", "LayerPatchID"):
         names[field] = {i: "局部选区" if i else "选区以外" for i in np.unique(values)}
     if field == "LayerID":

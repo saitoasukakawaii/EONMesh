@@ -1,0 +1,18 @@
+{
+  "front_style": "subdivide",
+  "boundary_layer": {
+    "thickness": 0.00008,
+    "layers": 5,
+    "growth": 1.15,
+    "smoothing_iterations": 2,
+    "wall_spacing": {
+      "min_first_fraction": 0.75,
+      "max_angle_deg": 45,
+      "max_growth_error": 0.01,
+      "min_coverage": 0.95
+    }
+  },
+  "insertion": {"method": "diffusion", "min_jacobian": 0.25},
+  "max_cells": 200000,
+  "tet_companion": true
+}

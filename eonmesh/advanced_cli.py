@@ -118,6 +118,33 @@ def _adaptive_order(args):
     return 0
 
 
+def _quad(args):
+    if args.command.startswith("quad-layers"):
+        from . import quad_layers as action
+    else:
+        from . import quad_surface as action
+
+    if args.command.endswith("-check"):
+        result = action.verify(args.source, args.out)
+    else:
+        cfg = load_json(args.settings) if args.settings else {}
+        result = action.export(args.source, cfg, args.out)
+    if "subdivision" in result:
+        row = result["subdivision"]
+        print(
+            f"OK {args.out} | {row['quads_per_front']} quads per front"
+            f" | {row['hexahedral_layers']} interior layers"
+            f" | min transition ratio {row['min_transition_ratio']:.6g}"
+        )
+        return 0
+    row = result.get("pairing", result)
+    print(
+        f"OK {args.out} | {row['quad4']} quad pairs | {row['tri3']} unpaired triangles"
+        f" | {row['paired_area_fraction']:.2%} wall area paired"
+    )
+    return 0
+
+
 def _subdivide(args):
     from . import subdivide_bundle
 
@@ -350,6 +377,13 @@ def register(commands):
         settings="optional",
     )
     pair("advance-tet", _march, "advance anisotropic tetrahedra from the tagged fluid wall")
+    pair(
+        "quad-surface",
+        _quad,
+        "pair tagged wall triangles with protected edges",
+        settings="optional",
+    )
+    pair("quad-layers", _quad, "grow quad-dominant layers with conforming pyramid transitions")
     pair(
         "recombine",
         _recombine,

@@ -1,0 +1,12 @@
+{
+  "boundary_layer": {
+    "thickness": 0.00008,
+    "layers": 5,
+    "growth": 1.15,
+    "smoothing_iterations": 2
+  },
+  "insertion": {"method": "diffusion", "min_jacobian": 0.25},
+  "pairing": {"min_quality": 0.42, "max_warp_deg": 12, "min_coverage": 0.75},
+  "max_cells": 200000,
+  "tet_companion": true
+}

@@ -1,0 +1,6 @@
+{
+  "min_quality": 0.42,
+  "max_warp_deg": 12,
+  "protected_edges": [],
+  "matching": "augment"
+}

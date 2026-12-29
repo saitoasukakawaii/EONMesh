@@ -22,6 +22,8 @@ ACTIONS = {
     "mixed-fe": ("混合有限元 · 积分与线性场检验", "elements.json"),
     "recombine": ("近壁层 · 四面体重组成棱柱和金字塔", "recombine.json"),
     "advance-tet": ("近壁层 · 各向异性四面体推进", "march.json"),
+    "quad-surface": ("壁面 · 三角形配对与特征边保护", "surface.json"),
+    "quad-layers": ("近壁层 · 四边形铺层与金字塔过渡", "mixed/layers.json"),
     "cut-volume": ("多面体 · 八叉树或背景网格裁切", "cut.json"),
     "dual-poly": ("多面体 · 分域重心对偶", "dual.json"),
     "cartesian-core": ("笛卡尔核心 · 六面体与金字塔过渡", "fill.json"),
@@ -30,6 +32,12 @@ ACTIONS = {
     "subdivide-tet": ("四面体 · 共形细分", "refinement.json"),
 }
 FIELDS = {
+    "SurfaceNodes": "壁面单元类型",
+    "CornerQuality": "四边形角点质量",
+    "WarpDeg": "四边形翘曲角 (°)",
+    "ElementNodes": "体单元类型",
+    "Layer": "距壁面层号",
+    "Component": "流体连通区与固体",
     "RegionID": "材料分区",
     "Convex": "凸性",
     "MeanRatio": "形状质量",
@@ -37,6 +45,14 @@ FIELDS = {
     "JacobianBound_m3": "雅可比下界 (m³)",
     "QuadratureOrder": "积分阶数",
     "RelativeStiffnessChange": "刚度相对变化",
+}
+SPACING = {
+    "MinFirstHeightFraction": "壁面 · 最小首层高度比",
+    "MaxFirstHeightFraction": "壁面 · 最大首层高度比",
+    "MaxColumnAngle_deg": "壁面 · 最大法向夹角 (°)",
+    "MaxRelativeGrowthError": "壁面 · 最大增长率相对误差",
+    "MinNormalThickness_mm": "壁面 · 最小法向总厚度 (mm)",
+    "SpacingPass": "壁面 · 间距验收",
 }
 
 
@@ -82,6 +98,8 @@ def defaults(data, cmd):
         )
     if cmd == "mixed-fe":
         return load_json(EXAMPLES / "mixed-fe.json")
+    if cmd == "quad-surface":
+        return load_json(EXAMPLES / "quad-surface.json")
     if cmd == "recombine":
         cfg = data["recipe"]
         layer = cfg["geometry"].get("boundary_layer", {})
@@ -101,8 +119,10 @@ def defaults(data, cmd):
         }
     xyz = data["mesh"].points
     lo, span = xyz.min(axis=0), np.ptp(xyz, axis=0)
-    if cmd == "advance-tet":
-        cfg = load_json(EXAMPLES / "insert-layers.json")
+    if cmd in ("advance-tet", "quad-layers"):
+        cfg = load_json(
+            EXAMPLES / ("quad-layers.json" if cmd == "quad-layers" else "insert-layers.json")
+        )
         cfg["boundary_layer"]["thickness"] = float(span.min() / 60)
         return cfg
     if cmd == "cut-volume":
@@ -177,7 +197,7 @@ def _stage(root, cmd, source, setting):
 
 
 def process(data, cmd, raw, chain=False):
-    if cmd not in options(data) or (chain and cmd != "advance-tet"):
+    if cmd not in options(data) or (chain and cmd not in ("advance-tet", "quad-layers")):
         raise ValueError("操作与当前网格不兼容")
     with TemporaryDirectory(prefix="eonmesh-tools-") as tmp:
         src, root = Path(tmp) / "source", Path(tmp) / "result"
@@ -197,10 +217,15 @@ def process(data, cmd, raw, chain=False):
             src = src / ("layered.vtu" if (src / "layered.vtu").is_file() else "volume.vtu")
         reports = {cmd: _stage(root, cmd, src, setting)}
         if chain:
-            for name, source, controls in (
-                ("recombine", root / cmd / "mesh", recovery(cfg["boundary_layer"], 1.0)),
-                ("mixed-fe", root / "recombine" / "volume.vtu", defaults(data, "mixed-fe")),
-            ):
+            steps = []
+            mixed = root / cmd / "mixed" / "volume.vtu"
+            if cmd == "advance-tet":
+                steps.append(
+                    ("recombine", root / cmd / "mesh", recovery(cfg["boundary_layer"], 1.0))
+                )
+                mixed = root / "recombine" / "volume.vtu"
+            steps.append(("mixed-fe", mixed, defaults(data, "mixed-fe")))
+            for name, source, controls in steps:
                 path = root / (name + ".json")
                 path.write_text(json.dumps(controls, indent=2, allow_nan=False), encoding="utf-8")
                 reports[name] = _stage(root, name, source, path)
@@ -212,10 +237,31 @@ def process(data, cmd, raw, chain=False):
         else:
             file = next(
                 k
-                for k in ("patch.vtu", "volume.vtu", "mixed/volume.vtu", "mesh/volume.vtu")
+                for k in (
+                    "patch.vtu",
+                    "volume.vtu",
+                    "mixed/volume.vtu",
+                    "mesh/volume.vtu",
+                    "wall.vtu",
+                )
                 if (dest / k).is_file()
             )
-            result["mesh"] = meshio.read(dest / file)
+            view = meshio.read(dest / file)
+            if cmd == "quad-layers":
+                result["footprints"] = meshio.read(root / cmd / "mixed" / "footprints.vtu")
+                if chain:
+                    volume = meshio.read(root / cmd / "mixed" / "volume.vtu")
+                    if not np.array_equal(view.points, volume.points) or any(
+                        a.type != b.type or not np.array_equal(a.data, b.data)
+                        for a, b in zip(view.cells, volume.cells, strict=True)
+                    ):
+                        raise ValueError("检验结果与分层网格的节点或单元顺序不一致")
+                    for field in ("Layer", "Component"):
+                        view.cell_data[field] = volume.cell_data[field]
+                view.cell_data["ElementNodes"] = [
+                    np.full(len(b.data), b.data.shape[1]) for b in view.cells
+                ]
+            result["mesh"] = view
         archive = io.BytesIO()
         with ZipFile(archive, "w", compression=ZIP_DEFLATED) as z:
             for f in sorted(root.rglob("*")):
@@ -274,6 +320,30 @@ def _preview(st, result, key):
     if "recombine" in reports:
         rep = reports["recombine"]
         panels.append(("完整棱柱层覆盖率", f"{rep['full_face_coverage']:.2%}"))
+    if "quad-surface" in reports or "quad-layers" in reports:
+        split = reports.get("quad-layers", {}).get("subdivision")
+        if split:
+            panels.extend(
+                [
+                    ("每层四边形", f"{split['quads_per_front']:,}"),
+                    ("最低过渡单元平均比", f"{split['min_transition_ratio']:.4f}"),
+                ]
+            )
+        else:
+            paired = reports.get("quad-surface") or reports["quad-layers"]["pairing"]
+            panels.extend(
+                [
+                    ("四边形配对", f"{paired['quad4']:,}"),
+                    ("配对壁面占比", f"{paired['paired_area_fraction']:.2%}"),
+                ]
+            )
+        if "quad-layers" in reports:
+            layer = reports["quad-layers"]
+            counts = layer["cells"]
+            st.caption(
+                f"六面体 {counts.get('hexahedron', 0):,} · 三棱柱 {counts.get('wedge', 0):,} · "
+                f"金字塔 {counts.get('pyramid', 0):,} · 四面体 {counts['tetra']:,}"
+            )
     if "mixed-fe" in reports:
         rep = reports["mixed-fe"]
         panels.extend(
@@ -289,12 +359,29 @@ def _preview(st, result, key):
     for col, (title, value) in zip(st.columns(len(panels)), panels, strict=True):
         col.metric(title, value)
     view = {v: k for k, v in FIELDS.items() if k in available}
+    if "footprints" in result:
+        spacing = reports["quad-layers"]["spacing"]
+        limited = set(spacing["limits"]) - {"min_coverage"}
+        view.update({v: k for k, v in SPACING.items() if k != "SpacingPass" or limited})
+        st.caption(
+            f"首层法向高度 {spacing['min_first_normal_m'] * 1e3:.4g} 至 "
+            f"{spacing['max_first_normal_m'] * 1e3:.4g} mm · "
+            f"最大法向夹角 {spacing['max_angle_deg']:.2f}°"
+        )
+        if limited:
+            failed = spacing["wall_faces"] - spacing["passing_faces"]
+            msg = f"间距超限 {failed} 面，达标面积占 {spacing['area_coverage']:.2%}。"
+            if failed:
+                st.warning(msg + "可切换到「壁面 · 间距验收」查看位置。")
+            else:
+                st.caption(msg)
     cols = st.columns([1.6, 0.85, 1.8, 1])
     field = view[cols[0].selectbox("结果着色", list(view), key="processed-field-" + key)]
     axis = cols[1].selectbox("结果剖切轴", ["Z", "Y", "X"], key="processed-axis")
     cut = cols[2].slider("结果保留比例 (%)", 5, 100, 50, 5, key="processed-fraction")
     edges = cols[3].toggle("结果网格线", value=True)
-    plot = figure(result, field, "XYZ".index(axis), cut / 100, edges)
+    shown = dict(result, mesh=result["footprints"]) if field in SPACING else result
+    plot = figure(shown, field, "XYZ".index(axis), cut / 100, edges)
     if plot.data:
         st.plotly_chart(
             plot,
@@ -358,8 +445,20 @@ def draw(data, identity, sample):
         st.caption(
             "依据四面体连接、首层高度和法向夹角搜索完整棱柱。阶梯减层和尖角过渡可降低完整覆盖率。"
         )
-    chain = cmd == "advance-tet" and st.checkbox("继续重组并检验混合有限元", value=True)
-    if chain:
+    if cmd == "quad-surface":
+        st.caption("仅导出配对壁面和原三角形对应关系。保护边按原网格零基全局节点号填写。")
+    chain = False
+    if cmd == "quad-layers":
+        st.caption("从当前四面体网格生成。流固界面保留三角形和首层三棱柱，至少需要四层。")
+        if st.checkbox("将每个三角面细分为三个四边形", value=False, key="subdivide-front"):
+            st.caption("分叉和折角处可沿原边细分，单元数会增加。保留流固界面时仅细分内部层面。")
+            thickness = cmd_options["boundary_layer"]["thickness"]
+            cmd_options = load_json(EXAMPLES / "quad-branch.json")
+            cmd_options["boundary_layer"]["thickness"] = thickness
+            identity += b"-subdivide-front"
+        chain = st.checkbox("继续检验混合有限元", value=True)
+    if cmd == "advance-tet" and st.checkbox("继续重组并检验混合有限元", value=True):
+        chain = True
         st.caption("重组首层高度按当前厚度、层数和增长率计算。结果包包含推进、重组、检验三个阶段。")
     token = hashlib.sha256(
         identity + hashlib.sha256(data["zip"]).digest() + cmd.encode()

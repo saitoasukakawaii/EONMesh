@@ -30,6 +30,8 @@ python -m eonmesh check out/resolution
 
 [工作台网格处理、各向异性四面体推进与棱柱重组](docs/tet-march.md)
 
+[四边形壁面、分叉混合层、金字塔过渡与逐腔间距验收](docs/quad-layers.md)
+
 [多标签影像、分区体积约束、共形细化与简化](docs/image-tet.md)
 
 [双腔流固网格的生成与派生](docs/dual-lumen.md) · [逐腔 ALE 守恒、壁面剪切与误差驱动细化](docs/ale-balance.md)
