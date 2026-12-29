@@ -36,7 +36,7 @@ python -m eonmesh check out/resolution
 
 [动网格连续接触检查与几何守恒](docs/swept-motion.md) · [双腔流固网格的生成与派生](docs/dual-lumen.md) · [逐腔 ALE 守恒、壁面剪切与误差驱动细化](docs/ale-balance.md)
 
-[方向收敛图、追加加密级别与实算结果复核](docs/study-trends.md)
+[方向收敛图、追加加密级别与实算结果复核](docs/study-trends.md) · [跨网格壁面对照、三维分布和局部加密标记](docs/study-wall.md)
 
 [STEP 与 BREP 自动分区、台阶截面和多材料共形扫掠](docs/cad-sweep.md)
 
