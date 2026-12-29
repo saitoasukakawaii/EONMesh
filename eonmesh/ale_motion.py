@@ -1,14 +1,16 @@
 """Prescribed Tet4 mesh motion on a fixed, conforming reference complex."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import meshio
 import numpy as np
 
-from .bundle_io import _hash, _read, _write_json
+from .bundle_io import _consistent, _hash, _read, _write_json
 from .quality import analyze
-from .schema import number
+from .schema import keys, load_json, number
+from .swept_contact import check_swept
+from .swept_contact import settings as contact_limits
+from .swept_volume import segment_balance
 from .tet_angles import _PAIRS
 
 METHODS = ("spring", "diffusion", "elasticity", "rbf")
@@ -165,6 +167,9 @@ def frames(
     method="diffusion",
     min_jacobian=0.01,
     min_mean_ratio=0.0,
+    swept_contact=None,
+    boundary_tags=None,
+    fluid_components=1,
 ):
     """Yield accepted frames from absolute displacements, starting at rest."""
     p, t, r, ids, offsets = map(np.asarray, (points, cells, regions, node_ids, displacement_m))
@@ -172,6 +177,7 @@ def frames(
     p = p.astype(float, copy=False)
     t = t.astype(np.intp, copy=False)
     boundary = np.unique(a.faces)
+    limits = contact_limits({} if swept_contact is None else swept_contact)
     floor = number(min_jacobian, "min_jacobian")
     quality = number(min_mean_ratio, "min_mean_ratio", positive=False)
     if (
@@ -190,7 +196,24 @@ def frames(
         or not np.isfinite(offsets).all()
     ):
         raise ValueError("invalid motion method, thresholds or boundary displacements")
-    previous = p
+    if boundary_tags is not None:
+        boundary_tags = np.asarray(boundary_tags)
+        if (
+            boundary_tags.shape != (len(a.faces),)
+            or boundary_tags.dtype.kind not in "iu"
+            or np.any(boundary_tags < 1)
+        ):
+            raise ValueError("invalid boundary tags for motion")
+    groups = r
+    if type(fluid_components) is not int or fluid_components not in (1, 2):
+        raise ValueError("invalid motion channel count")
+    if fluid_components == 2:
+        from .channel_transfer import identify
+
+        if boundary_tags is None:
+            raise ValueError("dual-channel motion requires boundary tags")
+        groups = identify(p, t, r, a, boundary_tags, 2)
+    previous, volumes = p, a.volumes
     try:
         extend = _extension(p, t, a.volumes, boundary, method, regions=r)
         for step, offset in enumerate(offsets, 1):
@@ -209,6 +232,12 @@ def frames(
             ratio = b.volumes / a.volumes
             row = dict(
                 step=step,
+                swept_contact=check_swept(
+                    previous, current, a.faces, f"motion step {step}", **limits
+                ),
+                volume_balance=segment_balance(
+                    previous, current, t, volumes, b, groups, boundary_tags
+                ),
                 min_mean_ratio=float(b.mean_ratio.min()),
                 min_jacobian=float(ratio.min()),
                 min_swept_jacobian=float(swept[worst]),
@@ -217,53 +246,107 @@ def frames(
                 max_displacement_m=float(np.linalg.norm(u, axis=1).max()),
             )
             yield current, u, b.mean_ratio, ratio, swept, row
-            previous = current
+            previous, volumes = current, b.volumes
     except np.linalg.LinAlgError as exc:
         raise ValueError("singular mesh motion extension") from exc
 
 
-def export(source, motion, out, **options):
-    from .partition import _load
+def _settings(options, *, legacy=False):
+    defaults = dict(method="diffusion", min_jacobian=0.01, min_mean_ratio=0.0)
+    keys(options, (), defaults if legacy else (*defaults, "swept_contact"))
+    if legacy:
+        return options
+    defaults.update(options)
+    defaults["swept_contact"] = contact_limits(options.get("swept_contact", {}))
+    return defaults
 
-    source, motion, out = map(Path, (source, motion, out))
-    if out.exists():
-        raise ValueError("choose a new motion directory")
-    p, t, r, _, _, _ = _load(source)
+
+def _run(source, motion, root, options, *, write, legacy=False):
+    from .partition import _load, _same_mesh
+    from .topology import source_components
+
+    source, motion, root = map(Path, (source, motion, root))
+    source_id = _hash(source / "manifest.json")
+    motion_id = _hash(motion)
+    p, t, r, _, tags, _ = _load(source)
+    count = source_components(source)
     mesh = _read(source / "volume.vtu")
     with np.load(motion, allow_pickle=False) as data:
-        if set(data.files) != {"node_ids", "displacement_m"}:
+        if len(data.files) != 2 or set(data.files) != {"node_ids", "displacement_m"}:
             raise ValueError("motion NPZ requires node_ids and displacement_m")
         ids, offsets = data["node_ids"], data["displacement_m"]
-    out.parent.mkdir(parents=True, exist_ok=True)
     rows = []
-    with TemporaryDirectory(dir=out.parent) as tmp:
-        root = Path(tmp) / "motion"
-        root.mkdir()
-        for x, u, q, ratio, swept, row in frames(p, t, r, ids, offsets, **options):
-            path = root / f"frame_{row['step']:06d}.vtu"
-            fields = {k: v for k, v in mesh.cell_data.items() if k.endswith("ID")}
-            fields.update(MeanRatio=[q], DeformationJacobian=[ratio], MinSweptJacobian=[swept])
-            meshio.write_points_cells(
-                path, x, [("tetra", t)], cell_data=fields, point_data={"Displacement_m": u}
-            )
-            saved = _read(path)
-            if (
-                not np.array_equal(x, saved.points)
-                or not np.array_equal(t, saved.cells[0].data)
-                or not np.array_equal(u, saved.point_data["Displacement_m"])
-                or any(not np.array_equal(v[0], saved.cell_data[k][0]) for k, v in fields.items())
-            ):
-                raise ValueError("motion VTU readback mismatch")
-            rows.append({**row, "file": path.name, "sha256": _hash(path)})
-        report = dict(
-            format=1,
-            source_manifest_sha256=_hash(source / "manifest.json"),
-            motion_sha256=_hash(motion),
-            settings=options,
-            frames=rows,
-            worst_swept_jacobian=min(row["min_swept_jacobian"] for row in rows),
-            worst_frame_mean_ratio=min(row["min_mean_ratio"] for row in rows),
+    for x, u, q, ratio, swept, row in frames(
+        p, t, r, ids, offsets, boundary_tags=tags, fluid_components=count, **options
+    ):
+        path = root / f"frame_{row['step']:06d}.vtu"
+        fields = {k: v for k, v in mesh.cell_data.items() if k.endswith("ID")}
+        fields.update(MeanRatio=[q], DeformationJacobian=[ratio], MinSweptJacobian=[swept])
+        expected = meshio.Mesh(
+            x, [("tetra", t)], cell_data=fields, point_data={"Displacement_m": u}
         )
+        if write:
+            expected.write(path)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("missing or linked motion frame")
+        saved = _read(path)
+        if (
+            not _same_mesh(saved, expected)
+            or saved.points.dtype != x.dtype
+            or saved.cells[0].data.dtype.kind not in "iu"
+            or saved.point_data["Displacement_m"].dtype != u.dtype
+            or any(saved.cell_data[k][0].dtype != v[0].dtype for k, v in fields.items())
+        ):
+            raise ValueError("motion VTU readback mismatch")
+        if legacy:
+            # Still run the new checks when replaying a v1 archive.
+            row.pop("swept_contact")
+            row.pop("volume_balance")
+        rows.append({**row, "file": path.name, "sha256": _hash(path)})
+    if source_id != _hash(source / "manifest.json") or motion_id != _hash(motion):
+        raise ValueError("inputs changed during mesh motion")
+    report = dict(
+        format=1 if legacy else 2,
+        source_manifest_sha256=source_id,
+        motion_sha256=motion_id,
+        settings=options,
+        frames=rows,
+        worst_swept_jacobian=min(row["min_swept_jacobian"] for row in rows),
+        worst_frame_mean_ratio=min(row["min_mean_ratio"] for row in rows),
+    )
+    if count == 2 and not legacy:
+        report["fluid_components"] = count
+    if write:
         _write_json(root / "motion.json", report)
-        root.rename(out)
+    if (
+        any(item.is_symlink() or not item.is_file() for item in root.iterdir())
+        or {item.name for item in root.iterdir()} != {"motion.json", *(r["file"] for r in rows)}
+        or not _consistent(load_json(root / "motion.json"), report)
+    ):
+        raise ValueError("motion archive mismatch")
     return report
+
+
+def export(source, motion, out, **options):
+    from .derived import staging
+
+    if Path(out).exists():
+        raise ValueError("choose a new motion directory")
+    with staging(out) as root:
+        return _run(source, motion, root, _settings(options), write=True)
+
+
+def verify(source, motion, out):
+    path = Path(out) / "motion.json"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("missing or linked motion report")
+    saved = load_json(path)
+    if (
+        not isinstance(saved, dict)
+        or type(saved.get("format")) is not int
+        or saved["format"] not in (1, 2)
+    ):
+        raise ValueError("unsupported motion report")
+    legacy = saved["format"] == 1
+    options = _settings(saved.get("settings"), legacy=legacy)
+    return _run(source, motion, out, options, write=False, legacy=legacy)

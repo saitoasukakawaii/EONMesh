@@ -24,6 +24,7 @@ from .mesh_study import DIRECTIONS, compare, shear_cycle
 from .partition import _load
 from .quality import _metrics
 from .schema import SCALES, WALL, is_outlet, keys, load_json, number
+from .swept_contact import check_swept
 
 
 def _area(p, f):
@@ -86,7 +87,8 @@ def observe(directory, case, period, *, save=True):
     from .quality import analyze
 
     root = Path(directory)
-    fluid, solid = split(*_load(root / "mesh")[:5])
+    mesh = _load(root / "mesh")
+    fluid, solid = split(*mesh[:5])
     i, j = (interface_pairs(fluid, solid) - 1).T
     fa = analyze(fluid.points, fluid.cells, np.full(len(fluid.cells), 10))
     sa = analyze(solid.points, solid.cells, np.full(len(solid.cells), 20))
@@ -113,7 +115,7 @@ def observe(directory, case, period, *, save=True):
             )
         ):
             raise ValueError("solver steps or time controls changed")
-    previous_fluid = previous_solid = None
+    previous_fluid = previous_solid = previous_skin = None
     series = []
     shear = []
     times = []
@@ -131,7 +133,23 @@ def observe(directory, case, period, *, save=True):
         y = solid.points + disp
         fq, fj = _frame_stats(x, fluid.cells, fa.volumes, previous_fluid)
         sq, sj = _frame_stats(y, solid.cells, sa.volumes, previous_solid)
-        previous_fluid, previous_solid = x, y
+        # Use the common global trace once. When the two solvers differ
+        # within their allowed interface tolerance, check both realizations.
+        skin = np.empty_like(mesh[0])
+        skin[solid.global_ids] = y
+        skin[fluid.global_ids] = x
+        if previous_skin is not None:
+            check_swept(previous_skin, skin, mesh[3].faces, f"FSI steps {k - 1} to {k}")
+            if not np.array_equal(previous_fluid[i], previous_solid[j]) or not np.array_equal(
+                x[i], y[j]
+            ):
+                other = skin.copy()
+                other[solid.global_ids[j]] = y[j]
+                previous_skin[solid.global_ids[j]] = previous_solid[j]
+                check_swept(
+                    previous_skin, other, mesh[3].faces, f"solid trace steps {k - 1} to {k}"
+                )
+        previous_fluid, previous_solid, previous_skin = x, y, skin
         values, tau = _fluid(
             fluid, x, flow["velocity"], flow["pressure"], case["fsi"]["viscosity"], owner
         )

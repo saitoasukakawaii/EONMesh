@@ -34,7 +34,7 @@ python -m eonmesh check out/resolution
 
 [多标签影像、分区体积约束、共形细化与简化](docs/image-tet.md)
 
-[双腔流固网格的生成与派生](docs/dual-lumen.md) · [逐腔 ALE 守恒、壁面剪切与误差驱动细化](docs/ale-balance.md)
+[动网格连续接触检查与几何守恒](docs/swept-motion.md) · [双腔流固网格的生成与派生](docs/dual-lumen.md) · [逐腔 ALE 守恒、壁面剪切与误差驱动细化](docs/ale-balance.md)
 
 [方向收敛图、追加加密级别与实算结果复核](docs/study-trends.md)
 

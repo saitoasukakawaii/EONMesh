@@ -1,13 +1,15 @@
 import tempfile
 import unittest
+from copy import deepcopy
 from importlib.util import find_spec
 from pathlib import Path
 
 import meshio
 import numpy as np
 
-from eonmesh.ale_motion import METHODS, export, frames, segment_minimum
+from eonmesh.ale_motion import METHODS, export, frames, segment_minimum, verify
 from eonmesh.bundle import build
+from eonmesh.bundle_io import _hash, _write_json
 
 
 class SegmentTests(unittest.TestCase):
@@ -74,6 +76,31 @@ class MotionTests(unittest.TestCase):
             self.assertGreater(report["worst_swept_jacobian"], 0.8)
             moved = meshio.read(out / "frame_000001.vtu")
             np.testing.assert_array_equal(moved.point_data["Displacement_m"][ids], d[0])
+            self.assertEqual(report, verify(source, motion, out))
+            legacy = deepcopy(report)
+            legacy["format"] = 1
+            legacy["settings"] = {"method": "elasticity"}
+            for item in legacy["frames"]:
+                item.pop("swept_contact")
+                item.pop("volume_balance")
+            _write_json(out / "motion.json", legacy)
+            self.assertEqual(legacy, verify(source, motion, out))
+            row = report["frames"][0]
+            self.assertGreater(row["swept_contact"]["candidate_pairs"], 0)
+            row["swept_contact"]["candidate_pairs"] += 1
+            _write_json(out / "motion.json", report)
+            with self.assertRaisesRegex(ValueError, "archive mismatch"):
+                verify(source, motion, out)
+            row["swept_contact"]["candidate_pairs"] -= 1
+            moved.cell_data["DeformationJacobian"][0][0] += 1
+            moved.write(out / row["file"])
+            row["sha256"] = _hash(out / row["file"])
+            _write_json(out / "motion.json", report)
+            with self.assertRaisesRegex(ValueError, "VTU readback"):
+                verify(source, motion, out)
+            with self.assertRaisesRegex(ValueError, "pair budget"):
+                export(source, motion, root / "limited", swept_contact=dict(max_pairs=1))
+            self.assertFalse((root / "limited").exists())
             d[1, 0, 2] = 2.0
             np.savez(motion, node_ids=ids, displacement_m=d)
             with self.assertRaises(ValueError):

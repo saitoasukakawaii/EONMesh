@@ -22,6 +22,9 @@ from .partition import _same_mesh
 from .quality import analyze
 from .schema import FLUID, keys, load_json, number
 from .surface import fill_core, validate_core
+from .swept_contact import check_swept
+from .swept_contact import settings as contact_limits
+from .swept_volume import remesh_jump, segment_balance
 from .topology import audit_domains, source_components
 from .transform import _input
 
@@ -36,6 +39,10 @@ class State:
     nodal: np.ndarray | None
     cell_density: np.ndarray | None
     component: np.ndarray | None = None
+
+    @property
+    def groups(self):
+        return self.regions if self.component is None else self.component
 
     def trace(self):
         return channels.trace_channels(self.cells, self.component, len(self.points), self.boundary)
@@ -52,8 +59,9 @@ def settings(raw):
         max_pairs=1000000,
         max_cells=500000,
     )
-    keys(raw, (), (*cfg, "max_volume_m3"))
+    keys(raw, (), (*cfg, "max_volume_m3", "swept_contact"))
     cfg.update(raw)
+    cfg["swept_contact"] = contact_limits(raw.get("swept_contact", {}))
     if cfg["method"] not in METHODS or cfg["remesher"] not in ("auto", "local", "tetgen"):
         raise ValueError("invalid motion method or remesher")
     for k, low, high in (
@@ -170,15 +178,15 @@ def _remesh(state, a, cfg):
         np.sort(ids), np.unique(b.faces)
     ):
         raise ValueError("remesh changed oriented faces or material labels")
-    for k in np.unique(r):
-        if not np.isclose(a.volumes[r == k].sum(), b.volumes[m == k].sum(), rtol=1.0e-11, atol=0):
-            raise ValueError("remesh changed material volume")
     report = dict(method=method, before=len(t), after=len(c), min_quality=float(b.mean_ratio.min()))
     component = None
     source, target = r, m
     if state.component is not None:
         component = channels.identify(x, c, m, b, tags, 2, trace=(ids, state.trace()))
         source, target = channels.masks(state.component), channels.masks(component)
+    report["volume_jump_m3"] = remesh_jump(
+        a.volumes, state.groups, b.volumes, m if component is None else component
+    )
     nodal, density, transfer = channels.transfer(
         (p, t, source, x, c, target),
         state.nodal,
@@ -328,6 +336,14 @@ def frames(
                 remeshes += 1
                 segments.append(dict(frame_fraction=0.0, remesh=event))
                 continue
+            contact = check_swept(
+                start,
+                x,
+                a.faces,
+                f"motion frame {frame}, segment {len(segments) + 1}",
+                **cfg["swept_contact"],
+            )
+            balance = segment_balance(start, x, state.cells, a.volumes, b, state.groups, state.tags)
             density = state.cell_density
             if density is not None:
                 ratio = a.volumes / b.volumes
@@ -348,6 +364,8 @@ def frames(
             a = b
             segment = dict(
                 frame_fraction=1.0 - remaining,
+                swept_contact=contact,
+                volume_balance=balance,
                 min_swept_jacobian=min_det,
                 min_mean_ratio=float(b.mean_ratio.min()),
             )
@@ -368,7 +386,7 @@ def frames(
         if mass:
             errors = channels.mass_errors(
                 mass,
-                state.regions if state.component is None else state.component,
+                state.groups,
                 a.volumes,
                 state.cell_density,
             )
@@ -518,6 +536,15 @@ def verify(source, motion, out):
         input_sha256=_hash(root / "mesh.npz"),
         output_manifest_sha256=_hash(root / "mesh" / "manifest.json"),
     )
+    if "swept_contact" not in saved["settings"]:
+        # Recompute continuous separation even for older receipts.
+        record["settings"].pop("swept_contact")
+        for frame in record["frames"]:
+            for segment in frame["segments"]:
+                segment.pop("swept_contact", None)
+                segment.pop("volume_balance", None)
+                if "remesh" in segment:
+                    segment["remesh"].pop("volume_jump_m3")
     if not _consistent(record, saved):
         raise ValueError("adaptive motion report mismatch")
     return record

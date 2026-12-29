@@ -71,7 +71,7 @@ python -m eonmesh regrid-tet out/moving out/move.npz --settings examples/regrid-
 python -m eonmesh regrid-tet-check out/moving out/move.npz out/moved
 ```
 
-`node_ids` 为输入包中属于边界或材料界面的零基全局节点号。`displacement_m` 形状为 (帧数, 指定节点数, 3)，相对本次输入坐标，其他边界点固定。整步失败则缩短步长，在有效构形尝试局部四面体翻转或分材料 TetGen 重划，再继续剩余运动。每次重划后用新单元体积作为下一段雅可比基准。逐段解析检查体积比极小值，只在子步端点检查形状与表面接触。默认 `remesher=auto` 先尝试局部重划。也可选 `local` 或 `tetgen`。超出 `max_halvings`、`max_remeshes`、`max_cells` 或 `max_pairs` 时拒绝发布。
+`node_ids` 为输入包中属于边界或材料界面的零基全局节点号。`displacement_m` 形状为 (帧数, 指定节点数, 3)，相对本次输入坐标，其他边界点固定。整步失败则缩短步长，在有效构形尝试局部四面体翻转或分材料 TetGen 重划，再继续剩余运动。每次重划后用新单元体积作为下一段雅可比基准。逐段解析检查体积比极小值，并核对[连续表面分离与体积守恒](swept-motion.md)。Mean Ratio 在子步终点验收。默认 `remesher=auto` 先尝试局部重划。也可选 `local` 或 `tetgen`。超出 `max_halvings`、`max_remeshes`、`max_cells` 或 `max_pairs` 时拒绝发布。
 
 双腔网格会逐腔重划、锁定受控面并核对积分，见[独立双腔与续算](dual-lumen.md)。
 
@@ -147,7 +147,7 @@ python -m eonmesh dynamic-layers-check out/start out/dynamic.npz out/cycle
 
 - 以已有插层包为输入。每帧给出一个全壁名义总厚度 `thickness_m`。可选 `node_ids` 和 `displacement_m` 在插层前的原始边界或共形界面给定位移，相对本次起始位置，单位米。其余边界不动。需要保持平面端口。法向堆栈根据原配方和本帧总厚度重建。目前适用于全壁统一层数，不能与厚度采样、额外净距缩放组合。
 - 将原有层数的网格先移动到新构形，核对线性节点路径的最小体积比和末态层柱。按 `target_first_m` 比较名义第一层长度，大于 `split_above` 或小于 `merge_below` 时按几何级数增减层数，保留更接近目标的相邻整数方案。受 `min_layers`、`max_layers` 限制，检查 `within_band`。近壁法向投影高度和偏角仍由原来的 `wall_spacing` 验收。
-- `nodal` 与 `cell_density` 可选，分别按初始插层包的节点及 Tet4 顺序提供，可包含多列。运动期间节点场随节点移动，密度按体积比更新。只在层数改变时对发生变化的区域做同构形重叠积分。约束 P1 投影锁定壁面和层与核心交界的节点值并约束积分，P0 密度按交叠体积转移。如果可用自由度不足或误差超限则失败。核心及固体在换层瞬间保持原场。检查 `cycle.json` 的逐帧残差、雅可比和分层事件。
+- `nodal` 与 `cell_density` 可选，分别按初始插层包的节点及 Tet4 顺序提供，可包含多列。运动期间节点场随节点移动，密度按体积比更新。只在层数改变时对发生变化的区域做同构形重叠积分。约束 P1 投影锁定壁面和层与核心交界的节点值并约束积分，P0 密度按交叠体积转移。如果可用自由度不足或误差超限则失败。核心及固体在换层瞬间保持原场。检查 `cycle.json` 的逐帧残差、雅可比、分层事件和[运动表面与体积记录](swept-motion.md)。
 - 输出逐帧 Tet4 VTU、末帧的完整插层包 `mesh/` 和 `state.npz`。续算可将上轮结果目录直接用作输入，保留已有场，以这次起始构形为位移参考。与动网格重划一样，这里没有执行流固方程的时间积分。
 
 ## 自适应 Tet4 / Tet10 曲边几何

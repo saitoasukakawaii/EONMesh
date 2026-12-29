@@ -116,9 +116,10 @@ d[0, :, 2] = 1e-5
 np.savez("out/motion.npz", node_ids=ids, displacement_m=d)
 PY
 python -m eonmesh move-tet out/smooth out/motion.npz --method elasticity -o out/motion
+python -m eonmesh move-tet-check out/smooth out/motion.npz out/motion
 ```
 
-`spring` 使用边长倒数加权，`diffusion` 为默认 P1 调和延拓，`elasticity` 为各向同性小应变线弹性延拓，`rbf` 为带仿射项的三次径向基插值，按材料和面连通区分别计算，每个有内部自由节点的区域控制点上限 3000。相邻帧间按节点直线运动，包含从参考位置到第一帧的区间。求每个 Tet4 体积比三次多项式的端点及内部驻点最小值。低于 `--min-jacobian`（默认 0.01）时整批不发布。`--min-mean-ratio` 仅对各帧终点评估。输出逐帧 VTU 与 `motion.json`。该检查覆盖局部翻转，不保证全局不相交。未进行物理解算、变拓扑重划或状态传递。
+`spring` 使用边长倒数加权，`diffusion` 为默认 P1 调和延拓，`elasticity` 为各向同性小应变线弹性延拓，`rbf` 为带仿射项的三次径向基插值，按材料和面连通区分别计算，每个有内部自由节点的区域控制点上限 3000。相邻帧间按节点直线运动，包含从参考位置到第一帧的区间。求每个 Tet4 体积比三次多项式的端点及内部驻点最小值。低于 `--min-jacobian`（默认 0.01）时整批不发布。`--min-mean-ratio` 仅对各帧终点评估。输出逐帧 VTU 与 `motion.json`。每个区间还要通过[连续表面分离与体积守恒检查](swept-motion.md)。未进行物理解算、变拓扑重划或状态传递。
 
 ## 分方向离散误差比较
 
