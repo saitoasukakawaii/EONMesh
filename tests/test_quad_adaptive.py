@@ -46,6 +46,7 @@ class RefillControls(unittest.TestCase):
             dict(max_cells=0),
             dict(max_volume_m3=0),
             dict(min_layer_quality=-1),
+            dict(min_mixed_tet_ratio=1),
             dict(min_core_quality=1),
             *(
                 dict(tip_angles_deg=v)
@@ -188,6 +189,7 @@ class RefilledLayers(unittest.TestCase):
             dict(refill=dict(max_volume_m3=1e-20)),
             dict(refill=dict(min_layer_quality=0.99)),
             dict(refill=dict(min_core_quality=0.99)),
+            dict(refill=dict(min_mixed_tet_ratio=0.99)),
             dict(front_style="subdivide", min_transition_ratio=0.99),
         ):
             with self.subTest(controls=controls), self.assertRaises(ValueError):

@@ -1,0 +1,10 @@
+{
+  "method": "wall_crease",
+  "angle_deg": 70.0,
+  "side": "concave",
+  "rings": 1,
+  "max_edge_m": 0.00023,
+  "min_mean_ratio": 0.04,
+  "max_batches": 12,
+  "max_cells": 200000
+}

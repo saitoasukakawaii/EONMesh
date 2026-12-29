@@ -65,13 +65,34 @@ def _compute(source, config, fields):
     p, t, r, a, tags, _ = _input(source)
     inputs = {}
     digest = None
+    crease = isinstance(config, dict) and config.get("method") == "wall_crease"
+    wall_fields = {"wall_displacement_m", "wall_traction_Pa"}
+    allowed = {"error", "nodal", "cell_density"}
+    if crease:
+        allowed |= wall_fields
     if fields is not None:
         digest = _hash(fields)
         with np.load(fields, allow_pickle=False) as z:
-            if not z.files or set(z.files) - {"error", "nodal", "cell_density"}:
+            if not z.files or len(z.files) != len(set(z.files)) or set(z.files) - allowed:
                 raise ValueError("invalid subdivision NPZ")
             inputs = dict(z)
-    data, history, report = refine(p, t, r, tags, config, error=inputs.get("error"))
+    if crease:
+        from . import crease_refinement, crease_transfer
+
+        if "error" in inputs:
+            raise ValueError(
+                "wall_crease selects wall edges and does not accept a cell error field"
+            )
+        if wall_fields.intersection(inputs) and not wall_fields.issubset(inputs):
+            raise ValueError("supply both wall_displacement_m and wall_traction_Pa")
+        data, history, report = crease_refinement.refine(p, t, r, a, tags, config)
+        op = crease_transfer.build((p, t, r, a, tags), data, history, source_components(source))
+        if wall_fields.issubset(inputs):
+            report["wall_transfer"] = crease_transfer.transfer(
+                op, inputs["wall_displacement_m"], inputs["wall_traction_Pa"], history
+            )
+    else:
+        data, history, report = refine(p, t, r, tags, config, error=inputs.get("error"))
     x, c, s, b, labels = data
     for key in ("nodal", "cell_density"):
         if key not in inputs:
@@ -88,6 +109,11 @@ def _compute(source, config, fields):
             raise ValueError("invalid subdivision field shape")
         out = field[history["cell_parent"]] if cell else prolong(field, history["node_parents"])
         report[key + "_integral_error"] = _audit(field, out, t, c, r, s, a.volumes, b.volumes, cell)
+        if crease and op["regions"].max() > 1:
+            groups = op["regions"]
+            report[key + "_component_error"] = _audit(
+                field, out, t, c, groups, groups[history["cell_parent"]], a.volumes, b.volumes, cell
+            )
         history[key] = out
     if (digest and digest != _hash(fields)) or identity != _hash(source / "manifest.json"):
         raise ValueError("refinement input changed")

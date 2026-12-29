@@ -198,7 +198,7 @@ def _stage(root, cmd, source, setting):
     return load_json(target / ACTIONS[cmd][1])
 
 
-def process(data, cmd, raw, chain=False):
+def process(data, cmd, raw, chain=False, *, wall_refinement=None):
     if cmd not in options(data) or (chain and cmd not in ("advance-tet", "quad-layers")):
         raise ValueError("操作与当前网格不兼容")
     with TemporaryDirectory(prefix="eonmesh-tools-") as tmp:
@@ -217,7 +217,21 @@ def process(data, cmd, raw, chain=False):
             _unpack(data["zip"], src)
         if cmd == "mixed-fe":
             src = src / ("layered.vtu" if (src / "layered.vtu").is_file() else "volume.vtu")
-        reports = {cmd: _stage(root, cmd, src, setting)}
+        reports = {}
+        if wall_refinement is not None:
+            if (
+                cmd != "quad-layers"
+                or not isinstance(cfg, dict)
+                or "refill" not in cfg
+                or not isinstance(wall_refinement, dict)
+                or wall_refinement.get("method") != "wall_crease"
+            ):
+                raise ValueError("同步细化需要分区推进和 wall_crease 参数")
+            pre = root / "subdivide-tet.json"
+            pre.write_text(json.dumps(wall_refinement, indent=2, allow_nan=False), encoding="utf-8")
+            reports["subdivide-tet"] = _stage(root, "subdivide-tet", src, pre)
+            src = root / "subdivide-tet" / "mesh"
+        reports[cmd] = _stage(root, cmd, src, setting)
         if chain:
             steps = []
             mixed = root / cmd / "mixed" / "volume.vtu"
@@ -226,7 +240,12 @@ def process(data, cmd, raw, chain=False):
                     ("recombine", root / cmd / "mesh", recovery(cfg["boundary_layer"], 1.0))
                 )
                 mixed = root / "recombine" / "volume.vtu"
-            steps.append(("mixed-fe", mixed, defaults(data, "mixed-fe")))
+            integration = (
+                load_json(EXAMPLES / "mixed-fe-ridge.json")
+                if cmd == "quad-layers" and "refill" in cfg
+                else defaults(data, "mixed-fe")
+            )
+            steps.append(("mixed-fe", mixed, integration))
             for name, source, controls in steps:
                 path = root / (name + ".json")
                 path.write_text(json.dumps(controls, indent=2, allow_nan=False), encoding="utf-8")
@@ -292,6 +311,12 @@ def _preview(st, result, key):
         ]
         available = ("RegionID", "Volume_m3", "Convex")
     reports = result["reports"]
+    if "wall" in reports.get("subdivide-tet", {}):
+        wall = reports["subdivide-tet"]["wall"]
+        st.caption(
+            f"壁面由 {wall['source_triangles']:,} 增至 {wall['target_triangles']:,} 面 · "
+            f"新增 {wall['added_nodes']:,} 个节点 · 选区最长边 {wall['selected_max_m'] * 1000:.5g} mm"
+        )
     if "cad-sweep" in reports:
         rep = reports["cad-sweep"]
         panels.extend(
@@ -499,6 +524,13 @@ def draw(data, identity, sample):
         )
     if cmd == "quad-surface":
         st.caption("仅导出配对壁面和原三角形对应关系。保护边按原网格零基全局节点号填写。")
+    if cmd == "subdivide-tet" and st.checkbox("按壁面折角同步细化", key="crease-only"):
+        cmd_options = load_json(EXAMPLES / "crease-refine.json")
+        st.caption(
+            "沿所选折角二分整圈四面体，原节点不动。端口边保持完整。按流体侧选凹棱、凸棱或两者。"
+        )
+        identity += b"-crease-only"
+    wall_refinement = None
     chain = False
     if cmd == "quad-layers":
         st.caption("从当前四面体网格生成。流固界面保留三角形和首层三棱柱，至少需要四层。")
@@ -521,6 +553,36 @@ def draw(data, identity, sample):
                 cmd_options["boundary_layer"]["thickness"] = thickness
                 cmd_options["refill"].pop("max_volume_m3")
             identity += b"-refill-front"
+            if st.checkbox("铺层前同步细化流固界面", key="crease-refine"):
+                st.caption("流固两侧共用新节点，细化后以新三角面为锁定界面。保留原网格用于对照。")
+                wall_refinement = load_json(EXAMPLES / "crease-refine.json")
+                cols = st.columns(3)
+                side = cols[0].selectbox(
+                    "细化位置", ["凹棱", "凸棱", "全部折角"], key="crease-side"
+                )
+                limit = cols[1].number_input(
+                    "选区边长上限 (mm)",
+                    min_value=0.000001,
+                    value=0.23,
+                    step=0.01,
+                    format="%.6g",
+                    key="crease-edge",
+                )
+                angle = cols[2].number_input(
+                    "最小折角 (°)",
+                    min_value=0.1,
+                    max_value=179.9,
+                    value=70.0,
+                    key="crease-angle",
+                )
+                wall_refinement.update(
+                    max_edge_m=limit * 0.001,
+                    angle_deg=angle,
+                    side={"凹棱": "concave", "凸棱": "convex", "全部折角": "both"}[side],
+                )
+                cmd_options["refill"]["min_layer_quality"] = 0.02
+                cmd_options["refill"]["min_mixed_tet_ratio"] = 0.02
+                identity += b"-crease-refine"
         chain = st.checkbox("继续检验混合有限元", value=True)
     if cmd == "advance-tet" and st.checkbox("继续重组并检验混合有限元", value=True):
         chain = True
@@ -534,12 +596,12 @@ def draw(data, identity, sample):
         height=185,
         key="mesh-settings-" + token,
     )
-    request = (token, raw, chain)
+    request = (token, raw, chain, wall_refinement)
     if st.button("处理并复核", type="primary", key="process-mesh"):
         st.session_state.pop("processed", None)
         try:
             with st.spinner("正在处理网格并复核几何和报告…"):
-                result = process(data, cmd, raw, chain)
+                result = process(data, cmd, raw, chain, wall_refinement=wall_refinement)
             st.session_state["processed"] = request, result
         except (ValueError, TypeError, KeyError, OverflowError, OSError) as exc:
             st.error(str(exc))
