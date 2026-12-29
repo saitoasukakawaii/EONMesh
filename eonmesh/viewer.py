@@ -271,8 +271,12 @@ def _clip(archive, axis, fraction, field):
 def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     import plotly.graph_objects as go
 
-    pairs = None
-    if "polyhedra" in data:
+    pairs = labels = witness = None
+    if "order_boundary" in data:
+        from .order_plot import WALL_FIELDS, shell
+
+        points, tri, values, pairs, labels, witness = shell(data, field, axis, cut)
+    elif "polyhedra" in data:
         points, tri, values, pairs = _poly_shell(data["polyhedra"], axis, cut, field)
     elif field == "InterfacePatch":
         mesh = data["boundary"]
@@ -287,7 +291,8 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
         points, tri, values, pairs = _shell(data["mesh"], axis, cut, field, with_edges=True)
     points = points * 1000
     fig = go.Figure()
-    continuous = field in ("GapError", "MeanRatio", "MetricMeanRatio", "MinJacobian_m3", "Volume_m3",
+    continuous = field in ("ErrorUpperBound_um", "WitnessError_um", "SamplingMiss_um",
+                           "ScaledDetLowerBound", "GapError", "MeanRatio", "MetricMeanRatio", "MinJacobian_m3", "Volume_m3",
                            "JacobianBound_m3", "QuadratureOrder", "RelativeStiffnessChange",
                            "CornerQuality", "WarpDeg", "MinFirstHeightFraction",
                            "MaxFirstHeightFraction", "MaxColumnAngle_deg",
@@ -301,6 +306,8 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
     names["Component"] = {0: "固体", 1: "流体区 1", 2: "流体区 2"}
     names["Channel"] = {0: "固体", 1: "流体腔 1", 2: "流体腔 2"}
     names["SpacingPass"] = {0: "超限", 1: "达标"}
+    names["GeometryOrder"] = {1: "Tet4", 2: "Tet10"}
+    names["TraceOrder"] = {1: "Tri3", 2: "Tri6"}
     if field in ("MinLayerCount", "MaxLayerCount"):
         names[field] = {i: "推进层数" for i in np.unique(values)}
     if field == "Layer":
@@ -333,6 +340,14 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
             if field == "RegionID" and "material_names" in data:
                 color = sorted(data["material_names"]).index(int(tag))
             options = {"color": COLORS[color % len(COLORS)]}
+        if labels is not None:
+            origin = "源面" if field in WALL_FIELDS else "源单元"
+            options["customdata"] = labels[ids]
+            hover += f"<br>{origin} %{{customdata[0]:.0f}}"
+            if continuous:
+                unit = " µm" if field.endswith("_um") else ""
+                hover += "<br>%{customdata[1]:.7g}" + unit
+                options["colorbar"]["title"] = "µm" if unit else "det"
         fig.add_trace(
             go.Mesh3d(
                 x=x,
@@ -369,6 +384,15 @@ def figure(data, field, axis=2, cut=0.5, edges=True, exact=False):
                 hoverinfo="skip",
             )
         )
+    if witness is not None:
+        value, face_id, position = witness
+        x, y, z = position * 1000
+        fig.add_trace(go.Scatter3d(
+            x=[x], y=[y], z=[z], mode="markers",
+            name=f"当前最大测点 · 面 {face_id} · {value:.6g} µm",
+            marker={"color": "#fb5224", "size": 6, "line": {"color": "#fff", "width": 1.5}},
+            hovertemplate="x %{x:.4f} · y %{y:.4f} · z %{z:.4f} mm<extra>%{fullData.name}</extra>",
+        ))
     if data["line"] is not None:
         line = data["line"]
         for label in np.unique(line.cell_data["OutletID"][0]):

@@ -125,6 +125,16 @@ def _adaptive_order(args):
     return 0
 
 
+def _order_report(args):
+    from . import order_report
+
+    result = order_report.generate(
+        args.source, args.archive, args.out, check=args.command.endswith("-check")
+    )
+    print(f"OK {args.out} | {result['wall_faces']} tube wall faces | index.html and faces.csv")
+    return 0
+
+
 def _quad(args):
     if args.command.startswith("quad-layers"):
         from . import quad_layers as action
@@ -480,6 +490,13 @@ def register(commands):
         _adaptive_order,
         "elevate by geometry error and constrain Tet4/Tet10 transitions",
         option="prescription",
+    )
+    pair(
+        "adaptive-tet10-report",
+        _order_report,
+        "inspect radial error on the unwrapped tube and individual Tri6 faces",
+        inputs=("source", "archive"),
+        settings=None,
     )
     pair(
         "dynamic-layers",

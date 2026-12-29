@@ -14,7 +14,8 @@ import meshio
 import numpy as np
 
 from .layers import fractions
-from .schema import SCALES, keys, load_json
+from .order_plot import WALL_FIELDS
+from .schema import EXTERIOR, SCALES, WALL, keys, load_json
 from .viewer import EXAMPLES, figure
 
 ACTIONS = {
@@ -31,6 +32,16 @@ ACTIONS = {
     "improve-tet": ("四面体 · 锁定界面优化", "improvement.json"),
     "subdivide-tet": ("四面体 · 共形细分", "refinement.json"),
     "gap-audit": ("四面体 · 跨缝测量与定向细化", "gaps.json"),
+    "adaptive-tet10": ("曲边管壁 · 自适应升阶与误差检查", "order.json"),
+}
+ORDER_FIELDS = {
+    "管壁 · 径向误差上界 (µm)": "ErrorUpperBound_um",
+    "管壁 · 已测最大误差 (µm)": "WitnessError_um",
+    "管壁 · 原采样低估量 (µm)": "SamplingMiss_um",
+    "管壁 · 几何阶次": "TraceOrder",
+    "体网格 · 几何阶次": "GeometryOrder",
+    "体网格 · 缩放行列式下界": "ScaledDetLowerBound",
+    "体网格 · 材料分区": "RegionID",
 }
 FIELDS = {
     "GapError": "跨缝 · 标记区间占比",
@@ -70,7 +81,12 @@ def options(data):
     if "AnatomyID" in mesh.cell_data or any(b.type != "tetra" for b in mesh.cells):
         return actions
     if not (files & {"hybrid.json", "prisms.json"}):
-        actions.extend(k for k in ACTIONS if k not in ("cad-sweep", "mixed-fe", "recombine"))
+        actions.extend(
+            k for k in ACTIONS if k not in ("cad-sweep", "mixed-fe", "recombine", "adaptive-tet10")
+        )
+        geom = data["recipe"]["geometry"]
+        if geom.get("type") == "tube" and "algorithm" not in geom:
+            actions.append("adaptive-tet10")
     if "prisms.json" in files:
         actions.append("recombine")
     return actions
@@ -103,6 +119,14 @@ def defaults(data, cmd):
         )
     if cmd == "mixed-fe":
         return load_json(EXAMPLES / "mixed-fe.json")
+    if cmd == "adaptive-tet10":
+        source = data["recipe"]
+        if (
+            source["units"] == "mm"
+            and source["geometry"] == load_json(EXAMPLES / "wcn-fsi.json")["geometry"]
+        ):
+            return load_json(EXAMPLES / "adaptive-wall-bound.json")
+        return load_json(EXAMPLES / "adaptive-order.json")
     if cmd == "quad-surface":
         return load_json(EXAMPLES / "quad-surface.json")
     if cmd == "recombine":
@@ -299,6 +323,11 @@ def process(data, cmd, raw, chain=False, *, wall_refinement=None):
                 if (dest / k).is_file()
             )
             view = meshio.read(dest / file)
+            if cmd == "adaptive-tet10":
+                from .order_report import write_verified
+
+                result["order_boundary"] = meshio.read(dest / "boundaries.vtu")
+                write_verified(src, result["order_boundary"], reports[cmd], root / "wall-report")
             if cmd == "gap-audit":
                 result["gap_lines"] = meshio.read(dest / "spans.vtu")
                 if chain:
@@ -385,6 +414,22 @@ def _preview(st, result, key):
         ]
         available = ("RegionID", "Volume_m3", "Convex")
     reports = result["reports"]
+    if "adaptive-tet10" in reports:
+        row = reports["adaptive-tet10"]
+        b = row["surface_bound"]
+        panels = [
+            ("Tet4", f"{row['tet4']:,}"),
+            ("Tet10", f"{row['tet10']:,}"),
+            ("最大测点误差 (µm)", f"{b['max_witness_m'] * 1e6:.6g}"),
+            ("管壁上界 (µm)", f"{b['max_upper_bound_m'] * 1e6:.6g}"),
+        ]
+        st.caption(
+            f"最大测点在源面 {b['witness_face']}，最高上界在源面 {b['upper_bound_face']}。"
+            f"共补升阶 {len(b['promotion_history'])} 轮，保留 {row['transition_constraints']:,} 条线性约束。"
+        )
+        if b["precision_unresolved"]:
+            st.warning(f"{b['precision_unresolved']} 个面达到细分深度上限，请按误差上界判读。")
+        st.caption("下载包中的 wall-report/index.html 可按面号查看管壁展开图、局部误差及测点坐标。")
     if "gap-audit" in reports:
         after = mode == "细化后"
         g = reports["gap-after" if after else "gap-audit"]
@@ -490,6 +535,8 @@ def _preview(st, result, key):
     for col, (title, value) in zip(st.columns(len(panels)), panels, strict=True):
         col.metric(title, value)
     view = {v: k for k, v in FIELDS.items() if k in available}
+    if "order_boundary" in result:
+        view = ORDER_FIELDS
     if "tet_quality" in result:
         view["混合网格 · 四面体平均比"] = "TetQuality"
     if "footprints" in result:
@@ -520,6 +567,12 @@ def _preview(st, result, key):
     cut = cols[2].slider("结果保留比例 (%)", 5, 100, 50, 5, key="processed-fraction")
     edges = cols[3].toggle("结果网格线", value=True)
     shown = dict(result, mesh=result["footprints"]) if field in SPACING else result
+    if "order_boundary" in result and field in WALL_FIELDS:
+        tags = np.concatenate(result["order_boundary"].cell_data["BoundaryID"])
+        if EXTERIOR in tags:
+            choices = {"内外壁": None, "流固界面": WALL, "固体外壁": EXTERIOR}
+            layer = st.radio("壁面范围", list(choices), horizontal=True, key="order-wall-" + key)
+            shown = dict(result, wall_tag=choices[layer])
     if field == "TetQuality":
         source = result["tet_quality"]
         cutoff = st.number_input(
@@ -557,7 +610,16 @@ def _preview(st, result, key):
             key="derived-chart",
             config={"displaylogo": False, "scrollZoom": True},
         )
-        st.caption("按单元中心筛选，坐标单位为 mm。网格线显示单元实际边界。")
+        if "order_boundary" in result:
+            st.caption(
+                "按面或单元的映射中心筛选。曲面按形函数绘制，网格线只描原始边。坐标单位为 mm。"
+            )
+            if field in WALL_FIELDS:
+                st.caption(
+                    "橙点标出当前选区的最大误差测点。色块按整面统计，端口不参与径向误差检查。"
+                )
+        else:
+            st.caption("按单元中心筛选，坐标单位为 mm。网格线显示单元实际边界。")
     else:
         st.info("所选范围没有单元，请调高保留比例。")
     with st.expander("查看处理与检验报告"):
@@ -580,6 +642,10 @@ def draw(data, identity, sample):
         st.caption("使用已生成的网格，长度参数以米计。每个阶段都会重新计算并核对输出文件。")
     if cmd == "mixed-fe":
         st.caption("优先读取分层混合网格，检验质量矩阵、扩散矩阵和线性场。此步骤不启动 FSI 求解。")
+    if cmd == "adaptive-tet10":
+        st.caption(
+            "按管壁径向误差选择 Tet4 与 Tet10，检查曲面接触和全单元雅可比。求解变量阶次保持不变。"
+        )
     if cmd in ("fit-tet", "cartesian-core", "cut-volume", "dual-poly"):
         st.caption("建议先用「短管 · 网格处理示例」预览。大网格会产生较多裁切片段或对偶单元。")
     if cmd == "cut-volume" and st.checkbox("自动布置 Voronoi 种子", value=False):

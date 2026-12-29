@@ -22,6 +22,8 @@ python -m eonmesh check out/resolution
 
 [Tet10 外表面与材料界面的连续相交检查及复核](docs/curved-contact.md)
 
+[管壁误差上界、自适应升阶、三维剖切和逐面离线报告](docs/tube-error.md)
+
 [局部细分、折角界面细化与载荷传递、悬挂节点约束及混合扫掠](docs/subdivision-sweep.md)
 
 [多面体对偶、八叉树、运动边界裁切、笛卡尔核心与贴体四面体](docs/polyhedral.md)

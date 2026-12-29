@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>管壁径向误差 · EONMesh</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#f1f5f5;--ink:#163436;--sub:#536f73;--line:#d6e3e2;--teal:#00675f;--muted:#e7f4ef}
+body{margin:0;font:14px/1.52 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg);font-variant-numeric:tabular-nums}
+header{background:#10383c;color:#fff;border-top:4px solid #49d5b6}
+.wrap, main{max-width:1380px;margin:auto;padding:18px clamp(14px,3vw,48px)}
+header .wrap,.bar,.row,.key,.actions,footer{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.brand{font-size:12px;letter-spacing:.12em;color:#80ebce;font-weight:700}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2vw,28px);font-weight:630;letter-spacing:.02em;margin-top:3px}
+header aside{margin-left:auto;text-align:right;color:#cae4e5;font-size:13px}
+header strong{font-size:17px;color:#fff;display:block}h2{font-size:17px}h3{font-size:14px}
+.stats,.layout,.mini{display:grid;gap:16px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.stats{gap:12px;margin-bottom:16px}.stats>*,section{border:1px solid var(--line);background:#fff;border-radius:14px;padding:18px 20px;min-width:0}
+.stats>*{padding:13px 17px}.stats b{display:block;font-size:clamp(20px,2vw,28px);letter-spacing:-.02em;font-weight:640}
+.stats small,small,.note,footer{font-size:13px;color:var(--sub)}
+.stats span{font-size:13px;color:var(--sub)}.stats .focus{border-color:#98cfc3;background:#effaf6;color:#00675f}
+.layout{grid-template-columns:minmax(0,1.75fr) minmax(330px,1fr)}
+button,input,select{border:1px solid #bbcfcd;border-radius:7px;font:inherit;color:inherit;background:white;padding:7px 10px}
+button,select{cursor:pointer}button:hover,select:hover{background:#f2f8f6}
+button:focus-visible,select:focus-visible,input:focus-visible,canvas:focus-visible{outline:3px solid #a06318;outline-offset:2px}
+button.active,button.primary{color:white;background:var(--teal);border-color:var(--teal)}
+button.primary:hover,button.active:hover{background:#004f48}input{width:88px}.tag{font-size:12px;border-radius:18px;padding:4px 10px;background:var(--muted);color:var(--teal);font-weight:600}
+.bar{justify-content:space-between;margin-bottom:10px}
+.bar .note{margin-left:auto}.row{gap:5px}.row>button,.row>select{padding:6px 10px}
+.actions{margin-top:14px;padding-top:13px;border-top:1px solid var(--line);gap:7px}.actions form{margin-left:auto}
+#message{color:#a04020;margin-top:5px;font-size:13px}
+canvas{display:block;width:100%;cursor:crosshair}
+#map{height:300px;margin:8px 0 2px}#patch{height:212px;margin:6px 0}
+.key{justify-content:center;font-size:12px;color:var(--sub);gap:6px}
+.ramp{height:8px;flex:1;max-width:220px;border-radius:6px;background:linear-gradient(to right,#215171,#168d8f,#7bcdad,#f9d781,#df6934)}
+.signed{background:linear-gradient(to right,#155c98,#f3f7f4,#ca452b);border:1px solid #dfe8e6}
+#scale{min-height:22px}.mini{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:10px 11px;border-radius:8px;background:#f2f6f6}
+.mini b{display:block;font-size:16px;font-weight:610}.mini small{font-size:12px}
+#probe{min-height:44px;margin:10px 0 4px;border-left:3px solid #138977;padding-left:9px}
+#coords{overflow-wrap:anywhere;font-size:12px}.below{margin-top:16px}
+.scroll{overflow:auto;max-height:320px}table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap}
+th,td{padding:8px 12px;border-bottom:1px solid #ebf0f1;font-size:13px}
+th{position:sticky;top:0;color:var(--sub);background:#f4f8f7;font-weight:550}
+td:first-child,th:first-child{text-align:left}td button{padding:3px 12px;font-size:13px}tr.selected{background:#e7f7f2}
+table tr:hover{background:#f0f8f6}.steps{margin:11px 0 0}.step{border-left:2px solid #47b4a0;padding-left:10px;margin-top:6px}
+footer{justify-content:space-between;margin:16px 0}a{color:var(--teal)}.note{margin-top:6px}
+@media(max-width:940px){.layout{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}#patch{height:238px}}
+@media(max-width:570px){header aside{margin-left:0;text-align:left}header strong{font-size:14px}
+main,.wrap{padding:12px}.layout,.stats{gap:9px}.stats{margin-bottom:9px}.stats>*,section{border-radius:10px;padding:12px}
+.stats>*{padding:10px}.stats span,.stats small{font-size:12px}.stats b{font-size:20px}
+.actions form{margin-left:0}.bar{gap:7px}#map{height:245px}.row>button{padding:6px 8px}
+.mini b{font-size:14px}th,td{padding:7px}.below{margin-top:9px}.key{font-size:11px}}
+</style>
+<header><div class="wrap"><div><div class="brand">EONMesh　/　TET4 · TET10</div>
+<h1>管壁径向误差</h1></div><aside><strong id="counts"></strong><span id="source"></span></aside></div></header>
+<main>
+<div class="stats">
+<div><span>检查壁面</span><b id="total"></b><small id="faceCount"></small></div>
+<div><span>原采样最大值 · µm</span><b id="sample"></b><small>重心坐标间距 1/6</small></div>
+<div><span>最大测点误差 · µm</span><b id="peak"></b><small id="peakId"></small></div>
+<div class="focus"><span>整面误差上界 · µm</span><b id="upper"></b><small id="target"></small></div>
+</div>
+<div class="layout">
+<section>
+<div class="bar"><h2>管壁展开图</h2><span class="tag" id="visible"></span></div>
+<div class="bar"><div class="row" id="tags"></div>
+<select id="field" aria-label="展开图着色"><option value="upper">径向误差上界</option><option value="miss">原采样低估量</option><option value="order">几何阶次</option></select></div>
+<canvas id="map" tabindex="0" role="img" aria-label="按轴向和圆周角展开的管壁。用左右方向键选择相邻面号，也可输入面号。"></canvas>
+<div id="scale" class="key"></div>
+<div class="note">横轴为轴向位置，纵轴为绕管轴的圆周角。按原始角点展开，颜色按整面统计。选中三角形可查看面内误差。</div>
+<div class="actions">
+<button id="pickPeak">最大测点</button><button id="pickUpper">最高上界</button>
+<form class="row" id="jump"><label for="face">源面号</label>
+<input id="face" type="number" step="1" min="0" required><button type="submit" class="primary">定位</button></form>
+</div><div id="message" role="status"></div>
+</section>
+<section>
+<div class="bar"><h2 id="identity" aria-live="polite"></h2><span id="kind" class="tag"></span></div>
+<div class="mini">
+<div><small>原采样</small><b id="s0"></b></div>
+<div><small>测点</small><b id="s1"></b></div>
+<div><small>上界 (µm)</small><b id="s2"></b></div>
+</div>
+<canvas id="patch" tabindex="0" role="img" aria-label="三角形参数域的有符号径向误差。点击查看局部值，按回车键返回记录测点。"></canvas>
+<div class="key"><span id="negative"></span><i class="ramp signed"></i><span id="positive"></span></div>
+<div id="probe" aria-live="polite"></div>
+<small id="coords"></small>
+<p class="note">面内按形函数重算。正值偏向管外，负值偏向管轴。圆点为记录测点，点击图中任意位置可试算其他点。</p>
+</section>
+</div>
+<section class="below">
+<div class="bar"><h2>当前壁面 · 误差上界排序</h2><a href="faces.csv" download>下载全部面数据 CSV</a></div>
+<div class="scroll"><table>
+<thead><tr><th>源面号</th><th>几何</th><th>原采样 (µm)</th><th>测点 (µm)</th><th>上界 (µm)</th><th>检查次数</th></tr></thead>
+<tbody id="body"></tbody></table></div>
+<p class="note" id="listed"></p>
+</section>
+<section class="below">
+<h2>升阶记录</h2><div id="steps" class="steps"></div>
+<p class="note">上界使用 Bernstein 系数与浮点舍入裕量，约束同一轴向位置的半径差。端面不参与检查。图中的局部采样只用于读数，验收采用每个面的完整上界。</p>
+</section>
+<footer><span>EONMesh · 管壁几何复核</span><span>坐标 mm　/　径向误差 µm　/　面号从零开始</span></footer>
+</main>
+<script type="application/json" id="dataset">__WALL_DATA__</script>
+<script>
+"use strict";
+const data=JSON.parse(document.getElementById("dataset").textContent);
+const $=id=>document.getElementById(id), set=(id,s)=>$(id).textContent=s;
+const fmt=(x,p=6)=>Number(x.toPrecision(p)).toString(), num=x=>x.toLocaleString("zh-CN");
+const byId=new Map(data.rows.map(f=>[f.id,f]));
+const name=t=>t===data.outer?"固体外壁":(data.tags.length===2?"流固界面":"流体管壁");
+const peak=byId.get(data.witness), upper=byId.get(data.upper);
+let face=peak, active=[], probe=null, mapHits=[], patch=[], lower=Infinity, higher=-Infinity;
+const palette=[[33,81,113],[22,141,143],[123,205,173],[249,215,129],[223,105,52]];
+const signed=[[21,92,152],[243,247,244],[202,69,43]];
+function rgb(scale,v) {
+  const z=Math.min(1,Math.max(0,v))*(scale.length-1), i=Math.min(scale.length-2,Math.floor(z));
+  return scale[i].map((a,j)=>Math.round(a+(scale[i+1][j]-a)*(z-i)));
+}
+const color=(scale,v)=>"rgb("+rgb(scale,v).join(",")+")";
+function angle(p) {
+  const a=Math.atan2(p[2],p[1])*180/Math.PI;
+  return Math.abs(a)<1e-10?0:(a+360)%360;
+}
+for (const f of data.rows) {
+  f.miss=Math.max(0,f.witness-f.sampled);
+  const a=f.nodes.slice(0,3).map(angle), seam=Math.max(...a)-Math.min(...a)>180;
+  f.xy=a.map((v,i)=>[f.nodes[i][0],seam&&v<180?v+360:v]);
+  for(const p of f.xy){lower=Math.min(lower,p[0]);higher=Math.max(higher,p[0]);}
+}
+const high=(rows,key)=>rows.reduce((v,f)=>Math.max(v,f[key]),0);
+set("total",num(data.rows.length));set("faceCount",num(data.rows.filter(f=>f.order===2).length)+" 个二次三角面");
+set("sample",fmt(high(data.rows,"sampled")));set("peak",fmt(peak.witness));set("upper",fmt(upper.upper,7));
+set("peakId","源面 "+data.witness+" · "+name(peak.tag));
+set("target",data.limit===null?"未设置管面限值":"通过 · 限值 "+fmt(data.limit)+" µm");
+set("counts",num(data.tet4)+" Tet4　·　"+num(data.tet10)+" Tet10");
+set("source","源网格 "+data.source.slice(0,12)+"　/　几何复核");
+for(const [i,s] of data.steps.entries()){
+  const div=document.createElement("div");div.className="step";
+  const reason=s.trigger==="jacobian"?"行列式检查未通过 "+num(s.nonpositive+s.unresolved)+" 个单元":"径向误差超限或待定 "+num(s.over_limit_or_unresolved)+" 个面";
+  div.textContent="第 "+(i+1)+" 轮　"+num(s.tet10)+" 个 Tet10　·　"+reason+"，补齐 "+num(s.promoted_edges)+" 条边";
+  $("steps").append(div);
+}
+if(!data.steps.length)set("steps","初始升阶后直接通过，无需补升阶。");
+function canvas(id) {
+  const e=$(id), w=e.clientWidth, h=e.clientHeight, d=Math.min(2,window.devicePixelRatio||1);
+  e.width=Math.round(w*d);e.height=Math.round(h*d);
+  const ctx=e.getContext("2d");ctx.scale(d,d);ctx.lineJoin="round";
+  return [ctx,w,h];
+}
+function triangle(ctx,p) {
+  ctx.beginPath();ctx.moveTo(...p[0]);ctx.lineTo(...p[1]);ctx.lineTo(...p[2]);ctx.closePath();
+}
+function bary(x,y,p){
+  const [[x0,y0],[x1,y1],[x2,y2]]=p, d=(y1-y2)*(x0-x2)+(x2-x1)*(y0-y2);
+  if(!d)return null;
+  const a=((y1-y2)*(x-x2)+(x2-x1)*(y-y2))/d, b=((y2-y0)*(x-x2)+(x0-x2)*(y-y2))/d;
+  return Math.min(a,b,1-a-b)<-1e-8?null:[a,b,1-a-b];
+}
+function drawMap(){
+  const [ctx,w,h]=canvas("map"), l=42, r=w-12, t=16, b=h-36;
+  const key=$("field").value, max=high(active,key);
+  const low=active.reduce((v,f)=>Math.min(v,f[key]),max);
+  const min=low>.65*max && low<.9999*max ? low : 0;
+  const flat=p=>[l+(r-l)*(p[0]-lower)/(higher-lower),b-p[1]*(b-t)/360];
+  ctx.fillStyle="#496569";ctx.font="12px system-ui";ctx.textAlign="right";
+  for(const n of [0,90,180,270,360])ctx.fillText(n+"°",l-7,b-(b-t)*n/360+4);
+  ctx.textAlign="center";const ticks=w<440?3:6;
+  for(let i=0;i<=ticks;i++)ctx.fillText(fmt(lower+(higher-lower)*i/ticks,4),l+(r-l)*i/ticks,b+16);
+  ctx.fillText("x  (mm)",(l+r)/2,h-2);
+  mapHits=[];let mark;
+  for(const f of active){
+    const p=f.xy.map(flat);
+    mapHits.push([f,p]);
+    triangle(ctx,p);
+    ctx.fillStyle=key==="order"?(f.order===2?"#138980":"#e9be66"):color(palette,max?(f[key]-min)/(max-min):0);
+    ctx.fill();ctx.lineWidth=active.length>1600 ? .35 : .75;ctx.strokeStyle="rgba(17,56,64,.38)";ctx.stroke();
+    if(f===face)mark=p;
+  }
+  if(mark){
+    triangle(ctx,mark);ctx.lineWidth=4;ctx.strokeStyle="#fff";ctx.stroke();
+    ctx.lineWidth=1.8;ctx.strokeStyle="#102d40";ctx.stroke();
+  }
+  $("scale").replaceChildren();
+  if(key==="order"){
+    for(const [label,c] of [["Tri3 · 一次","#e9be66"],["Tri6 · 二次","#138980"]]){
+      const sw=document.createElement("i");sw.style.cssText="width:14px;height:10px;border-radius:2px;background:"+c;
+      $("scale").append(sw,label);
+    }
+  }else{
+    const ramp=document.createElement("i");ramp.className="ramp";
+    $("scale").append(fmt(min),ramp,fmt(max)+" µm");
+  }
+}
+function radius(x,tag) {
+  const a=data.stations, at=i=>a[i][1]+(tag===data.outer?a[i][2]:0);
+  if(x<=a[0][0])return at(0);
+  if(x>=a[a.length-1][0])return at(a.length-1);
+  let l=0,r=a.length-1;
+  while(r-l>1){const m=(l+r)>>1;if(a[m][0]>x)r=m;else l=m;}
+  return at(l)+(at(r)-at(l))*(x-a[l][0])/(a[r][0]-a[l][0]);
+}
+function evaluate([a,b,c]){
+  const W=face.order===1?[a,b,c]:[a*(2*a-1),b*(2*b-1),c*(2*c-1),4*a*b,4*b*c,4*c*a];
+  const q=[0,0,0];
+  for(let i=0;i<W.length;i++)for(let k=0;k<3;k++)q[k]+=W[i]*face.nodes[i][k];
+  return [(Math.hypot(q[1],q[2])-radius(q[0],face.tag))*1000,q];
+}
+function markPoint(ctx,weights,selected) {
+  const xy=[0,1].map(i=>weights.reduce((v,a,j)=>v+a*patch[j][i],0));
+  ctx.beginPath();ctx.arc(...xy,selected?5:4.5,0,2*Math.PI);
+  ctx.fillStyle=selected?"#f1bd4e":"#0d282b";ctx.fill();
+  ctx.lineWidth=2;ctx.strokeStyle=selected?"#062b34":"white";ctx.stroke();
+}
+function drawPatch(){
+  const [ctx,w,h]=canvas("patch"), L=Math.min(w-58,(h-48)*2/Math.sqrt(3)), bottom=h-25;
+  patch=[[w/2-L/2,bottom],[w/2+L/2,bottom],[w/2,bottom-L*Math.sqrt(3)/2]];
+  const extreme=face.upper||1;
+  for(let y=Math.floor(patch[2][1]);y<=bottom;y++){
+    for(let x=Math.floor(patch[0][0]);x<=patch[1][0];x++){
+      const b=bary(x,y,patch);
+      if(b){ctx.fillStyle=color(signed,.5+evaluate(b)[0]/(2*extreme));ctx.fillRect(x,y,1.12,1.12);}
+    }
+  }
+  triangle(ctx,patch);ctx.strokeStyle="#244a4e";ctx.lineWidth=1;ctx.stroke();
+  ctx.font="12px system-ui";ctx.textAlign="center";ctx.fillStyle="#415f62";
+  patch.forEach(([x,y],i)=>ctx.fillText("P"+i,x,i===2?y-10:y+19));
+  markPoint(ctx,face.bary,false);if(probe)markPoint(ctx,probe,true);
+  set("negative","−"+fmt(extreme,5));set("positive","+"+fmt(extreme,5)+" µm");
+  const b=probe||face.bary, [value,q]=evaluate(b);
+  set("probe",(probe?"试算点":"记录测点")+"　"+(value>0?"+":"")+fmt(value,7)+" µm　·　"+(value>0?"向外":value<0?"向内":"在参考面上"));
+  set("coords","位置 ("+q.map(x=>fmt(x)).join(", ")+") mm　·　重心坐标 ("+b.map(x=>fmt(x,5)).join(", ")+")");
+}
+function listing(){
+  const sorted=active.slice().sort((a,b)=>b.upper-a.upper||a.id-b.id);
+  const show=sorted.slice(0,50);
+  if(!show.includes(face))show.push(face);
+  const body=$("body");body.replaceChildren();
+  for(const f of show) {
+    const tr=document.createElement("tr"),td=document.createElement("td"),button=document.createElement("button");
+    if(f===face)tr.className="selected";
+    button.textContent=f.id;
+    button.setAttribute("aria-label","定位源面 "+f.id);
+    button.onclick=()=>{select(f);$("identity").scrollIntoView({block:"nearest"});};
+    td.append(button);tr.append(td);
+    for(const v of [f.order===2?"Tri6":"Tri3",fmt(f.sampled),fmt(f.witness),fmt(f.upper,7),f.count]){
+      const cell=document.createElement("td");cell.textContent=v;tr.append(cell);
+    }
+    body.append(tr);
+  }
+  set("listed",active.length>50?"列出上界最高的 50 个面及当前选中面。完整数值见 CSV。":"已列出当前壁面全部三角面。");
+}
+function select(f){
+  face=f;probe=null;active=data.rows.filter(r=>r.tag===face.tag);
+  set("identity","源面 "+f.id+" · "+(f.order===2?"Tri6":"Tri3"));
+  set("kind",name(face.tag));set("visible",num(active.length)+" 个面");
+  $("face").value=f.id;set("message","");
+  for(const b of $("tags").children){
+    const current=Number(b.value)===face.tag;
+    b.classList.toggle("active",current);b.setAttribute("aria-pressed",current.toString());
+  }
+  [face.sampled,face.witness,face.upper].forEach((x,i)=>set("s"+i,fmt(x)));
+  drawMap();drawPatch();listing();
+}
+for(const t of data.tags){
+  const el=document.createElement("button");el.value=t;el.textContent=name(t);
+  el.onclick=()=>select(data.rows.filter(r=>r.tag===t).reduce((a,b)=>b.witness>a.witness?b:a));
+  $("tags").append(el);
+}
+$("pickPeak").onclick=()=>select(peak);
+$("pickUpper").onclick=()=>select(upper);
+$("jump").onsubmit=e=>{
+  e.preventDefault();
+  const f=byId.get(Number($("face").value));
+  if(f)select(f);else set("message","该面号不属于本次检查的管壁。请从下表选择。");
+};
+$("map").onkeydown=e=>{
+  if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
+    e.preventDefault();
+    select(active[(active.indexOf(face)+(e.key==="ArrowLeft"?-1:1)+active.length)%active.length]);
+  }
+};
+$("field").onchange=drawMap;
+$("map").onclick=e=>{
+  const m=mapHits.find(([f,p])=>bary(e.offsetX,e.offsetY,p));
+  if(m)select(m[0]);
+};
+$("patch").onclick=e=>{probe=bary(e.offsetX,e.offsetY,patch);drawPatch();};
+$("patch").onkeydown=e=>{if(e.key==="Enter"){probe=null;drawPatch();}};
+let pending;
+window.addEventListener("resize",()=>{cancelAnimationFrame(pending);pending=requestAnimationFrame(()=>{drawMap();drawPatch();});});
+select(peak);
+</script></html>
