@@ -14,6 +14,7 @@ from .quality import analyze
 from .schema import is_outlet, keys, load_json, number
 from .subdivide_bundle import prolong
 from .tet_subdivision import refine
+from .topology import audit_domains, declared_components
 
 _PLANES = ("x-", "x+", "y-", "y+", "z-", "z+")
 _FREUDENTHAL = np.array([[0, i, j, 6] for i, j in ((1, 2), (2, 3), (3, 7), (7, 4), (4, 5), (5, 1))])
@@ -63,7 +64,7 @@ def settings(raw):
         raise ValueError("expected unique image-axis planes")
     if "flow" in cfg:
         flow = cfg["flow"]
-        keys(flow, ("fluid", "solid", "inlet", "outlets"), ("anatomy",))
+        keys(flow, ("fluid", "solid", "inlet", "outlets"), ("anatomy", "fluid_components"))
         fluid, solid = _ids(flow["fluid"]), _ids(flow["solid"], allow_empty=True)
         outlets = flow["outlets"]
         if (
@@ -79,6 +80,13 @@ def settings(raw):
             or len(set(outlets.values())) != len(outlets)
         ):
             raise ValueError("invalid or overlapping flow regions or port planes")
+        count = declared_components(
+            dict(type="tet_mesh", fluid_components=flow.get("fluid_components", 1))
+        )
+        if count == 2 and (not solid or flow.get("anatomy") or list(outlets.values()) != [2]):
+            raise ValueError(
+                "two fluid components require a common solid and one shared outlet tag 2"
+            )
         if flow.get("anatomy") and (fluid != {1, 2, 5} or solid != {3, 4}):
             raise ValueError("anatomy requires fluid labels 1,2,5 and solid labels 3,4")
     if "simplify" in cfg:
@@ -313,6 +321,15 @@ def generate(labels_zyx, spacing_mm, origin_mm, direction, options):
             "interface_triangles": int((solver[0][3].neighbors >= 0).sum()),
             "anatomy": solver[1] is not None,
         }
+        if cfg["flow"].get("fluid_components") == 2:
+            from .domains import split
+
+            result = audit_domains(
+                split(*solver[0]), geometry=dict(type="tet_mesh", fluid_components=2)
+            )
+            if not result["strict_pass"]:
+                raise ValueError("image requires two separate through channels and a common solid")
+            report["flow"]["channels"] = result["domains"]["fluid"]["channels"]
     return ({"volume.vtu": view, "boundaries.vtu": surface}, {"mapping.npz": base}, report), solver
 
 
@@ -334,7 +351,14 @@ def export(image, options, out):
     data, flow = _compute(image, options)
     with staging(out) as root:
         if flow:
-            data[-1].update(write_tet(root, *flow[0], anatomy=flow[1]))
+            data[-1].update(
+                write_tet(
+                    root,
+                    *flow[0],
+                    anatomy=flow[1],
+                    fluid_components=options["flow"].get("fluid_components", 1),
+                )
+            )
         return mesh_archive.publish(root / "materials", "image.json", *data)
 
 
@@ -345,7 +369,12 @@ def verify(image, out):
     expected = {"materials"}
     if flow:
         p, t, r, _, tags = flow[0]
-        verify_tet(root, (p, t, r, tags), anatomy=flow[1])
+        verify_tet(
+            root,
+            (p, t, r, tags),
+            anatomy=flow[1],
+            fluid_components=options["flow"].get("fluid_components", 1),
+        )
         data[-1].update(
             input_sha256=_hash(root / "mesh.npz"),
             output_manifest_sha256=_hash(root / "mesh" / "manifest.json"),

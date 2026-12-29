@@ -2,14 +2,16 @@
 import numpy as np
 
 from .schema import keys
+from .topology import declared_components
 
 
 def generate(config,scale,source, *, report=None):
     keys(config,("type","path"),("fluid_components","untangle","boundary_layer","insertion"))
     if config["type"]!="tet_mesh" or source is None:
         raise ValueError("tet_mesh requires source NPZ")
+    count = declared_components(config)
     with np.load(source,allow_pickle=False) as data:
-        if set(data.files)!={"format","points","cells","regions","exterior_faces","exterior_tags"}:
+        if len(data.files)!=6 or set(data.files)!={"format","points","cells","regions","exterior_faces","exterior_tags"}:
             raise ValueError("invalid explicit Tet4 NPZ fields")
         v=data["format"]
         if v.shape!=() or v.dtype.kind not in "iu" or v.item()!=1:
@@ -35,7 +37,7 @@ def generate(config,scale,source, *, report=None):
             raise ValueError("untangle the original core before insertion")
         return insert(p.astype(float), t.astype(np.int64), r.astype(np.int64),
                       dict(zip(map(tuple,k.tolist()),tags.tolist())), config["boundary_layer"],
-                      config.get("insertion",{}), scale)
+                      config.get("insertion",{}), scale, fluid_components=count)
     if "insertion" in config:
         raise ValueError("insertion requires boundary_layer")
     p, t, r = p.astype(float)*scale, t.astype(np.int64), r.astype(np.int64)

@@ -1,6 +1,6 @@
 # 多标签影像到共形 Tet4
 
-从已分割的整数标签体开始。示例只用于验证网格和材料标签的传递。安装 `python -m pip install ".[image,gui]"`，用 `python -m streamlit run eonmesh/gui.py` 打开「影像标签建网」。左侧可选旋转管段、平面简化、五标签夹层或上传本地 NPZ。切片沿影像轴显示，网格沿物理坐标轴剖切。每个连通区域都有独立的体积误差记录。
+从已分割的整数标签体开始。示例只用于验证网格和材料标签的传递。安装 `python -m pip install ".[image,gui]"`，用 `python -m streamlit run eonmesh/gui.py` 打开「影像标签建网」。左侧可选旋转管段、平面简化、连续隔膜双腔、五标签夹层或上传本地 NPZ。切片沿影像轴显示，网格沿物理坐标轴剖切。每个连通区域都有独立的体积误差记录。
 
 ## 可重现示例
 
@@ -14,6 +14,11 @@ python -m eonmesh check out/tube-fine/mesh
 python -m eonmesh image-tet out/tube.npz --settings examples/image-free.json -o out/tube-free
 python -m eonmesh image-tet-check out/tube.npz out/tube-free
 
+python examples/image-dual.py out/dual.npz
+python -m eonmesh image-tet out/dual.npz --settings examples/image-dual.json -o out/dual
+python -m eonmesh image-tet-check out/dual.npz out/dual
+python -m eonmesh topology out/dual/mesh --strict
+
 python examples/image-dissection.py out/labels.npz
 python -m eonmesh image-tet out/labels.npz --settings examples/image-dissection.json -o out/labelled
 python -m eonmesh image-tet-check out/labels.npz out/labelled
@@ -24,6 +29,7 @@ python -m eonmesh anatomy-check out/labelled/mesh
 |---|---|---|
 | 旋转管段，1,010 个占用体素 | 平滑 6 次，流体侧界面单元全边细分 | 23,416 个 Tet4，2,240 个同节点流固界面三角形，最大位移 0.06361 mm 以内 |
 | 同一管段 | 保持原体素外形，删除共面内部点，再由 TetGen 重填 | 6,060 个 Tet4 减至 2,327 个，端口保持，最大分区体积相对误差小于 1e-13 |
+| 连续隔膜双腔 | 显式声明两个流体连通域 | 3,168 个 Tet4，两条流道各 19.2 mm³，四个端口面积各 4 mm² |
 | 双破口夹层 | 平滑并按标签 5 加密 | 7,000 个 Tet4，五个标签共六个连通区。两个破口分别与两腔接触 |
 
 上表为本次运行记录，具体重填数量依赖 TetGen 版本。表面积下降和体积保持衡量几何变化，不证明影像分割或物理计算的准确度。
@@ -40,6 +46,8 @@ NPZ 恰好包含四个数值数组。工作台预览要求各数组解压后不�
 | `direction` | 3×3 右手正交矩阵，列分别为三个影像轴的物理方向 |
 
 `image-tet` 的设置可省略。省略 `flow` 时保存通用材料网格，不推断边界角色。原始共节点体素网格仍可用 `voxel-hex` 导出。
+
+有连续隔膜时可用 [`flow.fluid_components=2`](dual-lumen.md) 声明两条独立流道。影像分区、平滑、细化和求解包回读都应保留这一拓扑。如果隔膜有破口使两腔连通，使用默认的单个流体连通域。
 
 ## 控制与检查
 

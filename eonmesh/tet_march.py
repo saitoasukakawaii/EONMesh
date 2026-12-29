@@ -8,6 +8,7 @@ from .derived import staging, verify_tet, write_tet
 from .domains import label_faces
 from .quality import analyze
 from .schema import keys, load_json, number
+from .topology import source_components
 from .transform import _input
 
 
@@ -36,7 +37,15 @@ def _compute(source, options):
         tuple(sorted(f)): int(k) for f, k in zip(a.faces[outside], tags[outside], strict=True)
     }
     q, c, m, ext, _, info = layer_insertion.insert(
-        p, t, r, boundary, cfg["boundary_layer"], cfg["insertion"], 1.0, march=cfg
+        p,
+        t,
+        r,
+        boundary,
+        cfg["boundary_layer"],
+        cfg["insertion"],
+        1.0,
+        march=cfg,
+        fluid_components=source_components(source),
     )
     b = analyze(q, c, m)
     labels = label_faces(b, ext)
@@ -49,7 +58,7 @@ def _compute(source, options):
 def export(source, options, out):
     result, row = _compute(source, options)
     with staging(out) as stage:
-        row.update(write_tet(stage, *result))
+        row.update(write_tet(stage, *result, fluid_components=source_components(source)))
         _write_json(stage / "march.json", row)
     return row
 
@@ -58,7 +67,7 @@ def verify(source, out):
     dest = Path(out)
     stored = load_json(dest / "march.json")
     (p, t, r, _, labels), info = _compute(source, stored["settings"])
-    verify_tet(dest, (p, t, r, labels))
+    verify_tet(dest, (p, t, r, labels), fluid_components=source_components(source))
     info.update(
         input_sha256=_hash(dest / "mesh.npz"),
         output_manifest_sha256=_hash(dest / "mesh" / "manifest.json"),

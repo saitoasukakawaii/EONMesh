@@ -4,63 +4,22 @@ from pathlib import Path
 
 import numpy as np
 
-_TET_FACES = np.array([[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]])
-_TRI_EDGES = np.array([[0, 1], [1, 2], [2, 0]])
-
-
-def _incidence(elements, sides):
-    """Sort unoriented entities while retaining element and orientation identity."""
-    raw = elements[:, sides].reshape(-1, sides.shape[1])
-    canonical = np.sort(raw, axis=1)
-    order = np.lexsort(canonical.T[::-1])
-    ordered = canonical[order]
-    paired = np.all(ordered[:-1] == ordered[1:], axis=1)
-    starts = np.flatnonzero(np.r_[True, ~paired])
-    counts = np.diff(np.r_[starts, len(order)])
-    return raw, order, paired, starts, counts
+from .connectivity import TRI_EDGES, components, incidence
+from .schema import FLUID, SOLID, WALL, load_json
 
 
 def _component_sizes(n, owners, paired):
     """Union only elements sharing a complete face/edge, not just a vertex."""
-    # Sparse compiled graph traversal for large meshes when SciPy is installed.
-    # Keep the dependency-free union-find for the base package and small graphs.
-    if n >= 10000:
-        try:
-            from scipy.sparse import coo_matrix
-            from scipy.sparse.csgraph import connected_components
-        except ImportError:
-            pass
-        else:
-            left, right = owners[:-1][paired], owners[1:][paired]
-            graph = coo_matrix((np.ones(len(left), dtype=np.uint8), (left, right)),
-                               shape=(n, n)).tocsr()
-            _, labels = connected_components(graph, directed=False)
-            return np.sort(np.bincount(labels))[::-1].tolist()
-    parent = list(range(n))
-    size = [1] * n
-
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for a, b in zip(owners[:-1][paired].tolist(), owners[1:][paired].tolist()):
-        a, b = root(a), root(b)
-        if a != b:
-            if size[a] < size[b]:
-                a, b = b, a
-            parent[b] = a
-            size[a] += size[b]
-    return sorted((size[i] for i in range(n) if parent[i] == i), reverse=True)
+    labels = components(n, owners[:-1][paired], owners[1:][paired])
+    return np.sort(np.bincount(labels))[::-1].tolist()
 
 
-def _surface(faces):
-    raw, order, paired, starts, counts = _incidence(faces, _TRI_EDGES)
+def _surface(faces, *, closed_nodes=None):
+    raw, order, paired, starts, counts = incidence(faces, TRI_EDGES)
     sizes = _component_sizes(len(faces), order // 3, paired)
     two = starts[counts == 2]
     direction = raw[order, 0] < raw[order, 1]
-    return {
+    report = {
         "triangles": len(faces),
         "components": len(sizes),
         "component_sizes": sizes,
@@ -68,52 +27,147 @@ def _surface(faces):
         "nonmanifold_edges": int(np.count_nonzero(counts > 2)),
         "orientation_conflicts": int(np.count_nonzero(direction[two] == direction[two + 1])),
     }
+    if closed_nodes is not None and np.all(counts == 2) and not report["orientation_conflicts"]:
+        report["pinched_vertices"] = _pinches(faces, closed_nodes, edges=(raw, order))
+    return report
 
 
-def _separate_lumens(domain,order,paired):
-    """Each side must have its own inlet, outlet and shared solid interface."""
-    from .anatomy import _components
-    owners=order//4
-    ids=_components(len(domain.cells),owners[:-1][paired],owners[1:][paired])
-    vertex=np.full(len(domain.points),-1,dtype=int)
-    vertex[domain.cells]=ids[:,None]
-    if (vertex[domain.cells]!=ids[:,None]).any():
-        return False
+def declared_components(geometry):
+    """Use only a declared flow topology, never a count inferred from a failed mesh."""
+    count = geometry.get("fluid_components", 1)
+    if type(count) is not int or count not in (1, 2):
+        raise ValueError("expected one or two fluid components")
+    if count == 2 and geometry.get("type") != "tet_mesh":
+        raise ValueError("two lumens require an explicit tet_mesh")
+    return count
+
+
+def source_components(source):
+    """Read the topology contract of a verified input package."""
+    return declared_components(load_json(Path(source) / "recipe.json")["geometry"])
+
+
+def _pinches(faces, n, *, edges=None):
+    """Count vertices with disconnected incident fans on an oriented closed surface.
+
+    Each outgoing half-edge has one successor about its start vertex: cross
+    the edge, then take the next edge of the opposite triangle. A manifold
+    vertex has exactly one such orbit. Reduce each orbit by pointer doubling.
+    """
+    if edges is None:
+        raw, order, _, _, counts = incidence(faces, TRI_EDGES)
+        if not np.all(counts == 2):
+            raise ValueError("vertex link check requires paired edges")
+    else:
+        raw, order = edges
+    twin = np.empty(len(raw), dtype=np.intp)
+    twin[order] = order.reshape(-1, 2)[:, ::-1].ravel()
+    step = twin + 1 - 3 * (twin % 3 == 2)
+    start = raw[:, 0]
+    if not np.array_equal(start[step], start):
+        raise ValueError("invalid half-edge orientation")
+    ids = np.arange(len(raw))
+    rep = ids
+    for _ in range(int(np.bincount(start).max()).bit_length()):
+        rep = np.minimum(rep, rep[step])
+        step = step[step]
+    fans = np.bincount(start[rep == ids], minlength=n)
+    return int(np.count_nonzero(fans > 1))
+
+
+def patch_measure(points, tri):
+    """Area and centroid in SI. Center first to keep equal plane coordinates equal."""
+    x, y, z = points[tri.T]
+    area = 0.5 * np.linalg.norm(np.cross(y - x, z - x), axis=1)
+    origin = np.minimum.reduce((x.min(axis=0), y.min(axis=0), z.min(axis=0)))
+    local = ((x - origin) + (y - origin) + (z - origin)) / 3
+    center = origin + np.average(local, weights=area, axis=0)
+    return dict(area_m2=float(area.sum()), centroid_m=center.tolist())
+
+
+def channel_key(patch, scale):
+    """Ignore roundoff when ordering coplanar inlets, breaking ties by area."""
+    if not patch:
+        return ()
+    return (*np.round(np.asarray(patch["centroid_m"]) / scale, 12), patch["area_m2"])
+
+
+def _separate_lumens(domain, ids):
+    """Report each isolated through channel separately in physical coordinates."""
+    from .quality import _metrics
+
+    vertex = np.full(len(domain.points), -1, dtype=int)
+    vertex[domain.cells] = ids[:, None]
+    if (vertex[domain.cells] != ids[:, None]).any():
+        return [], False
+    rows = []
+    valid = True
+    v, q = _metrics(domain.points, domain.cells)
     for i in range(2):
-        use=(vertex[domain.faces]==i).all(axis=1)
-        if set(domain.tags[use])!={1,2,3}:
-            return False
-        for tag in (1,2):
-            if _surface(domain.faces[use&(domain.tags==tag)])["components"]!=1:
-                return False
-    return True
+        use = (vertex[domain.faces] == i).all(axis=1)
+        active = ids == i
+        tags = domain.tags[use]
+        faces = domain.faces[use]
+        patches = {}
+        passed = set(tags) == {1, 2, WALL}
+        for tag in sorted(set(tags)):
+            tri = faces[tags == tag]
+            count = _surface(tri)["components"]
+            patches[str(tag)] = dict(
+                triangles=len(tri),
+                components=count,
+                **patch_measure(domain.points, tri),
+            )
+            if tag in (1, 2) and count != 1:
+                passed = False
+        rows.append(
+            dict(
+                cells=int(active.sum()),
+                volume_m3=float(v[active].sum()),
+                min_mean_ratio=float(q[active].min()),
+                patches=patches,
+                strict_pass=passed,
+            )
+        )
+        valid &= passed
+    # A spatial order is independent of the traversal order of the cell graph.
+    scale = np.ptp(domain.points, axis=0).max()
+    rows.sort(key=lambda row: channel_key(row["patches"].get("1"), scale))
+    return rows, valid
 
 
-def audit_domains(domains,*,geometry=None):
+def audit_domains(domains, *, geometry=None):
     """Audit already validated Tet4 domains, including each physical boundary tag.
 
     Domains require one face-connected component by default. A two-lumen
     tet_mesh must explicitly request two separated through channels, each
     with two connected caps and its own surface against a common solid.
     """
-    expected=(geometry or {}).get("fluid_components",1)
-    if type(expected)!=int or expected not in (1,2):
-        raise ValueError("expected one or two fluid components")
-    if expected==2 and (geometry["type"]!="tet_mesh" or {d.region for d in domains}!={10,20}):
+    expected = declared_components(geometry or {})
+    if expected == 2 and (len(domains) != 2 or {d.region for d in domains} != {FLUID, SOLID}):
         raise ValueError("two lumens require a conforming tet_mesh with a common solid")
     report = {"format": 1, "strict_pass": True, "domains": {}}
     for domain in domains:
         from .quality import _tet_face_order
 
         order, paired = _tet_face_order(domain.cells)
-        sizes = _component_sizes(len(domain.cells), order // 4, paired)
-        boundary = _surface(domain.faces)
-        required=expected if domain.region==10 else 1
+        owners = order // 4
+        ids = components(len(domain.cells), owners[:-1][paired], owners[1:][paired])
+        sizes = np.sort(np.bincount(ids))[::-1].tolist()
+        boundary = _surface(domain.faces, closed_nodes=len(domain.points))
+        required = expected if domain.region == FLUID else 1
         passed = len(sizes) == required and not any(
-            boundary[key] for key in ("open_edges", "nonmanifold_edges", "orientation_conflicts")
+            boundary.get(key)
+            for key in (
+                "open_edges",
+                "nonmanifold_edges",
+                "orientation_conflicts",
+                "pinched_vertices",
+            )
         )
-        if passed and required==2:
-            passed=_separate_lumens(domain,order,paired)
+        channels = None
+        if passed and required == 2:
+            channels, passed = _separate_lumens(domain, ids)
         report["strict_pass"] = report["strict_pass"] and passed
         report["domains"][domain.name] = {
             "region": int(domain.region),
@@ -121,6 +175,7 @@ def audit_domains(domains,*,geometry=None):
             "components": len(sizes),
             "component_sizes": sizes,
             "boundary": boundary,
+            **({"channels": channels} if channels is not None else {}),
             "patches": {
                 str(tag): _surface(domain.faces[domain.tags == tag])
                 for tag in np.unique(domain.tags)
@@ -138,7 +193,9 @@ def audit_bundle(directory):
 
     directory = Path(directory)
     if (directory / "hybrid.json").exists():
-        raise ValueError("topology currently supports Tet4; use the hybrid bundle's tet4/ directory")
+        raise ValueError(
+            "topology currently supports Tet4; use the hybrid bundle's tet4/ directory"
+        )
     check(directory)
     volume = _read(directory / "volume.vtu")
     boundary = _read(directory / "boundaries.vtu")
@@ -146,6 +203,5 @@ def audit_bundle(directory):
     regions = volume.cell_data["RegionID"][0]
     tags = boundary.cell_data["BoundaryID"][0]
     analysis = analyze(points, cells, regions)
-    from .schema import load_json
-    geometry=load_json(directory/"recipe.json")["geometry"]
-    return audit_domains(split(points, cells, regions, analysis, tags),geometry=geometry)
+    geometry = load_json(directory / "recipe.json")["geometry"]
+    return audit_domains(split(points, cells, regions, analysis, tags), geometry=geometry)

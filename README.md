@@ -32,6 +32,10 @@ python -m eonmesh check out/resolution
 
 [多标签影像、分区体积约束、共形细化与简化](docs/image-tet.md)
 
+[双腔流固网格的生成与派生](docs/dual-lumen.md) · [逐腔 ALE 守恒、壁面剪切与误差驱动细化](docs/ale-balance.md)
+
+[方向收敛图、追加加密级别与实算结果复核](docs/study-trends.md)
+
 [STEP 与 BREP 自动分区、台阶截面和多材料共形扫掠](docs/cad-sweep.md)
 
 [方法、输入和验证示例](docs/cae-meshing.md) 包括四边曲线扫掠、标签体素 Hex8、固定连接的核心平滑、Tet4 解缠与多目标平滑、Tet10 升阶、给定位移的 ALE 延拓和分方向网格收敛比较。

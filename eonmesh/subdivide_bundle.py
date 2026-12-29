@@ -8,6 +8,7 @@ from .bundle_io import _consistent, _hash, _write_json
 from .derived import staging, verify_tet, write_tet
 from .schema import load_json
 from .tet_subdivision import refine
+from .topology import source_components
 from .transform import _input
 
 
@@ -123,7 +124,7 @@ def export(source, settings, destination, fields=None):
         Path(source), settings, Path(fields) if fields is not None else None
     )
     with staging(destination) as stage:
-        report.update(write_tet(stage, *data))
+        report.update(write_tet(stage, *data, fluid_components=source_components(source)))
         np.savez_compressed(stage / "lineage.npz", **history)
         report["lineage_sha256"] = _hash(stage / "lineage.npz")
         _write_json(stage / "refinement.json", report)
@@ -137,5 +138,5 @@ def verify(source, destination, fields=None):
     (p, t, r, _, tags), history, report = _compute(
         Path(source), cfg, Path(fields) if fields is not None else None
     )
-    verify_tet(dest, (p, t, r, tags))
+    verify_tet(dest, (p, t, r, tags), fluid_components=source_components(source))
     return _check(dest, history, report)

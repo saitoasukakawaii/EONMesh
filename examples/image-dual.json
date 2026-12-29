@@ -1,0 +1,8 @@
+{
+  "iterations": 3,
+  "min_jacobian": 0.35,
+  "flow": {
+    "fluid": [1, 2], "solid": [3, 4], "fluid_components": 2,
+    "inlet": "x-", "outlets": {"x+": 2}
+  }
+}

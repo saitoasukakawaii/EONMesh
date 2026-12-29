@@ -7,41 +7,11 @@ from pathlib import Path
 
 import numpy as np
 
+from .connectivity import components
 from .quality import _OUTWARD, _group_rows, analyze
 from .topology import _surface
 
 NAMES = {1: "true_lumen", 2: "false_lumen", 3: "flap", 4: "wall_and_caps", 5: "tears"}
-
-
-def _components(n, left, right):
-    if n >= 10000:
-        try:
-            from scipy.sparse import coo_matrix
-            from scipy.sparse.csgraph import connected_components
-        except ImportError:
-            pass
-        else:
-            graph = coo_matrix((np.ones(len(left), dtype=np.uint8), (left, right)),
-                               shape=(n, n)).tocsr()
-            return connected_components(graph, directed=False)[1]
-    parent = np.arange(n)
-    size = np.ones(n, dtype=np.int64)
-
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for a, b in zip(left, right):
-        a, b = root(a), root(b)
-        if a != b:
-            if size[a] < size[b]:
-                a, b = b, a
-            parent[b] = a
-            size[a] += size[b]
-    roots = np.array([root(i) for i in range(n)])
-    return np.unique(roots, return_inverse=True)[1].ravel()
 
 
 def audit(points, cells, anatomy, tags=None, *, collision=False):
@@ -60,7 +30,7 @@ def audit(points, cells, anatomy, tags=None, *, collision=False):
     order, same = _group_rows(np.sort(raw, axis=1))
     left, right = order[:-1][same] // 4, order[1:][same] // 4
     same_label = anatomy[left] == anatomy[right]
-    comp = _components(len(cells), left[same_label], right[same_label])
+    comp = components(len(cells), left[same_label], right[same_label])
     # Normalize component IDs by the first cell identity, independent of traversal.
     first = np.full(int(comp.max()) + 1, len(cells), dtype=np.int64)
     np.minimum.at(first, comp, np.arange(len(cells)))
