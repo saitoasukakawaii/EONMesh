@@ -85,7 +85,12 @@ def main(argv=None):
     quadratic.add_argument("source", type=Path, help="verified Tet4 reference bundle")
     quadratic.add_argument("--prescription", type=Path, help="NPZ with edges and targets_m")
     quadratic.add_argument("--max-relaxation-m", type=float, default=0.)
+    quadratic.add_argument("--contact-settings", type=Path, help="JSON surface check limits")
     quadratic.add_argument("-o", "--out", type=Path, required=True)
+    quadratic_check = commands.add_parser("quadratic-tet-check", help="replay Tet10 geometry checks")
+    quadratic_check.add_argument("source", type=Path)
+    quadratic_check.add_argument("out", type=Path)
+    quadratic_check.add_argument("--prescription", type=Path)
     study = commands.add_parser("mesh-study", help="compare directional CFD or FSI observations")
     study.add_argument("spec", type=Path)
     study.add_argument("--strict", action="store_true", help="fail if tolerances are not met")
@@ -371,11 +376,18 @@ def main(argv=None):
             report = export(args.image, args.out)
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
-        if args.command == "quadratic-tet":
-            from .quadratic_tet import export
+        if args.command in ("quadratic-tet", "quadratic-tet-check"):
+            from . import quadratic_tet
+            from .curved_contact import settings
+            from .schema import load_json
 
-            report = export(args.source, args.out, prescription=args.prescription,
-                            max_relaxation_m=args.max_relaxation_m)
+            if args.command == "quadratic-tet-check":
+                report = quadratic_tet.verify(args.source, args.out, prescription=args.prescription)
+            else:
+                limits = settings(load_json(args.contact_settings)) if args.contact_settings else {}
+                report = quadratic_tet.export(args.source, args.out, prescription=args.prescription,
+                                              max_relaxation_m=args.max_relaxation_m,
+                                              surface_contact=limits)
             print(json.dumps(report, indent=2, allow_nan=False))
             return 0
         if args.command == "mesh-study":

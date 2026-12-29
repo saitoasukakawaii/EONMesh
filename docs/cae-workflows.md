@@ -162,6 +162,6 @@ python -m eonmesh adaptive-tet10-check out/straight out/curved
 
 按初始直边中点与目标的距离是否超出 `max_chord_error_m` 选取整个边星，并同步材料界面两侧的阶次。通过 `transition_rings` 扩展邻域。超出 `max_elevated_cells` 拒绝。二阶单元共享中间节点，只要一条边仍邻接一次单元就须保持直边。指定点中偏差不超容差的边可以保留直线。对管面用三角形重心坐标间距 1/6 的采样点检查径向误差，可用 `max_surface_error_m` 设置限值。
 
-`iterations` 非零时在 15 个位置采样加权条件数，`wcn.metric` 指定全局正定度量，`power` 控制幂平均。对共享内部边中点累积解析梯度，限制总移动量不超过原边长乘 `max_step_fraction`。固定全部指定边、外表面、材料界面和过渡边。试移时要求目标下降，最大采样条件数不恶化，并通过全单元递归 Bernstein 行列式下界检查。该检查使用浮点运算，未做全局非邻接曲面碰撞认证。
+`iterations` 非零时在 15 个位置采样加权条件数，`wcn.metric` 指定全局正定度量，`power` 控制幂平均。对共享内部边中点累积解析梯度，限制总移动量不超过原边长乘 `max_step_fraction`。固定全部指定边、外表面、材料界面和过渡边。试移时要求目标下降，最大采样条件数不恶化，并通过全单元递归 Bernstein 行列式下界检查。最终几何还须通过[外表面与材料界面的连续相交检查](curved-contact.md)，包括共享顶点和共享曲边附近。两项检查都使用浮点运算。
 
 `volume.vtu` 和 `boundaries.vtu` 按阶次分组，保留 `SourceCellID` 和 `SourceFaceID`。若后续求解器需要连续 P1/P2 变量，`constraints.npz` 中每个 `slaves` 节点的值等于两个 `masters` 的等权平均。调用 `eonmesh.adaptive_tet10.prolongation(n, records)` 获取独立节点号和稀疏矩阵 P。用 P 展开节点值，用 Pᵀ 汇总节点力。几何升阶不改变原求解包或 EONSim 的解空间。

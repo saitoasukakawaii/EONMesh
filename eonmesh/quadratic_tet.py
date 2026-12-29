@@ -1,24 +1,29 @@
 """Conforming Tet10 geometry with shared, bounded midside correction."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import meshio
 import numpy as np
 
-from .bundle_io import _hash, _read, _write_json
+from . import curved_contact
+from .bundle_io import _consistent, _hash, _read, _write_json
+from .derived import staging
+from .partition import _load, _same_mesh
 from .quality import analyze
-from .schema import number
+from .schema import load_json, number
 from .tet10_quality import EDGE_ORDER
 from .tet10_subdivision import audit_recursive
 
 
-def elevate(points, cells, regions, *, edges=None, targets=None, max_relaxation=0.0):
+def elevate(
+    points, cells, regions, *, edges=None, targets=None, max_relaxation=0.0, surface_contact=None
+):
     """Apply prescribed edge coordinates once. Never relax exterior or interface edges."""
     p, t, r = map(np.asarray, (points, cells, regions))
     a = analyze(p, t, r)
     p = p.astype(float, copy=False)
     budget = number(max_relaxation, "max_relaxation", positive=False)
+    limits = curved_contact.settings({} if surface_contact is None else surface_contact)
     if budget < 0 or (edges is None) != (targets is None):
         raise ValueError("invalid edge prescription or relaxation")
     pairs = np.sort(t[:, EDGE_ORDER].reshape(-1, 2), axis=1)
@@ -50,7 +55,9 @@ def elevate(points, cells, regions, *, edges=None, targets=None, max_relaxation=
     protected = np.sort(a.faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
     key = unique[:, 0].astype(np.int64) * len(p) + unique[:, 1].astype(np.int64)
     lock = np.zeros(len(unique), dtype=bool)
-    lock[np.searchsorted(key, protected[:, 0].astype(np.int64) * len(p) + protected[:, 1])] = True
+    trace = np.searchsorted(key, protected[:, 0].astype(np.int64) * len(p) + protected[:, 1])
+    trace = trace.reshape(-1, 3)
+    lock[trace] = True
     x = np.vstack((p, requested))
     orig = audit_recursive(x, ten)
     check = orig
@@ -89,16 +96,15 @@ def elevate(points, cells, regions, *, edges=None, targets=None, max_relaxation=
         steps=steps,
         max_target_departure=float(movement.max()),
         min_scaled_lower_bound=float(check["lower_bound_scaled"].min()),
+        surface_contact=curved_contact.check_surface(p, a.faces, x[len(p) + trace], **limits),
     )
     return x, ten, check["lower_bound_scaled"], report
 
 
-def export(source, out, *, prescription=None, max_relaxation_m=0.0):
-    from .partition import _load
-
-    source, out = Path(source), Path(out)
-    if out.exists():
-        raise ValueError("choose a new output directory")
+def _compute(source, prescription, budget, limits):
+    source = Path(source)
+    digest = _hash(source / "manifest.json")
+    pre = None if prescription is None else _hash(Path(prescription))
     p, t, r, _, _, anatomy = _load(source)
     edges = targets = None
     if prescription is not None:
@@ -107,32 +113,50 @@ def export(source, out, *, prescription=None, max_relaxation_m=0.0):
                 raise ValueError("expected edges and targets_m")
             edges, targets = data["edges"], data["targets_m"]
     x, ten, bounds, report = elevate(
-        p, t, r, edges=edges, targets=targets, max_relaxation=max_relaxation_m
+        p, t, r, edges=edges, targets=targets, max_relaxation=budget, surface_contact=limits
     )
     fields = {"RegionID": [r], "ScaledDetLowerBound": [bounds]}
     if anatomy is not None:
         fields["AnatomyID"] = [anatomy]
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=out.parent) as tmp:
-        root = Path(tmp) / "quadratic"
-        root.mkdir()
-        path = root / "quadratic.vtu"
-        meshio.write_points_cells(path, x, [("tetra10", ten)], cell_data=fields)
-        saved = _read(path)
-        if (
-            not np.array_equal(x, saved.points)
-            or not np.array_equal(ten, saved.cells[0].data)
-            or any(not np.array_equal(saved.cell_data[k][0], v[0]) for k, v in fields.items())
-        ):
-            raise ValueError("Tet10 readback mismatch")
-        report.update(
-            coordinate_unit="m",
-            sha256=_hash(path),
-            source_manifest_sha256=_hash(source / "manifest.json"),
-            max_relaxation_m=max_relaxation_m,
-        )
-        if prescription is not None:
-            report["prescription_sha256"] = _hash(prescription)
-        _write_json(root / "quadratic.json", report)
-        root.rename(out)
+    if _hash(source / "manifest.json") != digest or (pre and _hash(Path(prescription)) != pre):
+        raise ValueError("quadratic input changed")
+    report.update(
+        coordinate_unit="m", source_manifest_sha256=digest, max_relaxation_m=float(budget)
+    )
+    if pre:
+        report["prescription_sha256"] = pre
+    return meshio.Mesh(x, [("tetra10", ten)], cell_data=fields), report
+
+
+def _validate(dest, mesh, report):
+    if {p.name for p in dest.iterdir()} != {"quadratic.vtu", "quadratic.json"} or any(
+        p.is_symlink() for p in dest.iterdir()
+    ):
+        raise ValueError("quadratic archive differs")
+    path = dest / "quadratic.vtu"
+    report["sha256"] = _hash(path)
+    if not _consistent(load_json(dest / "quadratic.json"), report):
+        raise ValueError("quadratic receipt differs")
+    if not _same_mesh(_read(path), mesh):
+        raise ValueError("quadratic geometry or labels differ")
     return report
+
+
+def export(source, out, *, prescription=None, max_relaxation_m=0.0, surface_contact=None):
+    if Path(out).exists():
+        raise ValueError("choose a new output directory")
+    mesh, report = _compute(source, prescription, max_relaxation_m, surface_contact)
+    with staging(out) as dest:
+        path = dest / "quadratic.vtu"
+        mesh.write(path)
+        report["sha256"] = _hash(path)
+        _write_json(dest / "quadratic.json", report)
+        _validate(dest, mesh, report)
+    return report
+
+
+def verify(source, out, *, prescription=None):
+    dest = Path(out)
+    saved = load_json(dest / "quadratic.json")
+    limits = curved_contact.settings(saved["surface_contact"]["settings"])
+    return _validate(dest, *_compute(source, prescription, saved["max_relaxation_m"], limits))

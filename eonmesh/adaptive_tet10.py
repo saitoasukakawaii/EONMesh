@@ -5,6 +5,7 @@ from pathlib import Path
 import meshio
 import numpy as np
 
+from . import curved_contact
 from .bundle_io import _consistent, _hash, _read, _write_json
 from .curved_wcn import smooth
 from .derived import staging
@@ -31,10 +32,12 @@ def settings(raw):
             "wcn",
             "max_surface_error_m",
             "max_elevated_cells",
+            "surface_contact",
         ),
     )
     cfg = dict(transition_rings=0, max_step_fraction=0.05, iterations=0, max_elevated_cells=250000)
     cfg.update(raw)
+    cfg["surface_contact"] = curved_contact.settings(cfg.get("surface_contact", {}))
     for name in ("max_chord_error_m", "max_step_fraction", "max_surface_error_m"):
         if name in cfg:
             cfg[name] = number(cfg[name], name, positive=False)
@@ -251,6 +254,7 @@ def elevate(p, t, r, tags, edges, targets, options, *, anatomy=None, reference=N
     err = float(np.linalg.norm(geometry[supplied] - targets, axis=1).max())
     if err > cfg["max_chord_error_m"]:
         raise ValueError("prescribed midside tolerance exceeded")
+    contact = curved_contact.check_surface(p, a.faces, geometry[trace], **cfg["surface_contact"])
     fields = {"RegionID": r}
     if anatomy is not None:
         fields["AnatomyID"] = anatomy
@@ -301,6 +305,7 @@ def elevate(p, t, r, tags, edges, targets, options, *, anatomy=None, reference=N
         wcn=smoothing,
         min_scaled_det_lower_bound=float(bounds.min()) if len(ten) else None,
         recursive_subcells=audit["total_subcells_evaluated"] if audit else 0,
+        surface_contact=contact,
     )
     if reference is not None:
         old = _surface_error(p, a.faces, tags, mid[trace], reference)
