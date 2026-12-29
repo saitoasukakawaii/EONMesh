@@ -38,6 +38,8 @@ python -m eonmesh check out/resolution
 
 [方向收敛图、追加加密级别与实算结果复核](docs/study-trends.md) · [跨网格壁面对照、三维分布和局部加密标记](docs/study-wall.md)
 
+[平面多边形入口、双腔独立流量和串并行结果复查](docs/inlet-profile.md)
+
 [STEP 与 BREP 自动分区、台阶截面和多材料共形扫掠](docs/cad-sweep.md)
 
 [方法、输入和验证示例](docs/cae-meshing.md) 包括四边曲线扫掠、标签体素 Hex8、固定连接的核心平滑、Tet4 解缠与多目标平滑、Tet10 升阶、给定位移的 ALE 延拓和分方向网格收敛比较。

@@ -498,6 +498,13 @@ def register(commands):
         "compare FSI wall fields on common triangles and mark incident cells",
         settings="optional",
     )
+    pair(
+        "inlet-profile",
+        _inlet_profile,
+        "solve a planar Poisson profile per lumen and write a cyclic EONSim inlet",
+        settings="positional",
+        option="results",
+    )
 
     cmd = commands.add_parser(
         "insert-layers", help="deform an existing Tet4 core and insert Wedge6 layers"
@@ -534,6 +541,19 @@ def register(commands):
     cmd.add_argument("out", type=Path)
     cmd.add_argument("--strict", action="store_true")
     cmd.set_defaults(advanced=_study)
+
+
+def _inlet_profile(args):
+    from . import inlet_profile
+
+    if args.command == "inlet-profile":
+        result = inlet_profile.export(
+            args.source, load_json(args.settings), args.out, results=args.results
+        )
+    else:
+        result = inlet_profile.verify(args.source, args.out, results=args.results)
+    print(f"OK {args.out} | {len(result['channels'])} inlet patches | {result['phases']} phases")
+    return 0
 
 
 def _study_wall(args):

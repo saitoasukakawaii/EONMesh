@@ -71,9 +71,13 @@ def _field(domain,path,displacement,tolerance,extra=()):
     reference coordinates recovered from the exported displacement and
     check the exact tetrahedron connectivity after relabeling.
     """
+    return _mapped_field(domain, _read(path), displacement, tolerance, extra)
+
+
+def _mapped_field(domain, mesh, displacement, tolerance, extra=()):
+    """Bind one serial or owner-assembled MPI snapshot to the reference domain."""
     from scipy.spatial import cKDTree
 
-    mesh=_read(path)
     cells=mesh.get_cells_type("tetra")
     if not len(cells):raise ValueError("FSI field has no Tet4 cells")
     ids=np.unique(cells)
