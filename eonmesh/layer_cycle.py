@@ -7,9 +7,9 @@ stack. Core and solid nodes need no interpolation across a layer count change.
 
 from pathlib import Path
 
-import meshio
 import numpy as np
 
+from . import channel_transfer as channels
 from . import layer_insertion, prisms, tet_mesh
 from .ale_motion import METHODS, _extension, segment_minimum
 from .ale_regrid import _field
@@ -81,10 +81,7 @@ def _choose(count, h, growth, cfg):
     return count, ratio(count)
 
 
-def _transfer(old, new, m, fixed, nodal, density, max_pairs):
-    from .conservative_remap import build_map
-    from .p1_projection import project
-
+def _transfer(old, new, m, fixed, nodal, density, max_pairs, *, groups=None):
     x, t, r = old[:3]
     y, u, s = new[:3]
     if (
@@ -98,31 +95,25 @@ def _transfer(old, new, m, fixed, nodal, density, max_pairs):
         return None, None, info
     a, idx = np.unique(t[m:], return_inverse=True)
     b, jdx = np.unique(u[m:], return_inverse=True)
-    args = (x[a], idx.reshape(-1, 4), r[m:], y[b], jdx.reshape(-1, 4), s[m:])
+    source, target = (r, s) if groups is None else groups
+    args = (x[a], idx.reshape(-1, 4), source[m:], y[b], jdx.reshape(-1, 4), target[m:])
+    ids = np.flatnonzero(b < fixed)
+    moved, mass, info = channels.transfer(
+        args,
+        None if nodal is None else nodal[a],
+        None if density is None else density[m:],
+        max_pairs,
+        fixed_nodes=ids,
+        fixed_values=None if nodal is None else nodal[b[ids]],
+    )
     if nodal is not None:
-        ids = np.flatnonzero(b < fixed)
-        moved, _, info["p1"] = project(
-            *args, nodal[a], fixed_nodes=ids, fixed_values=nodal[b[ids]], max_pairs=max_pairs
-        )
         v = np.empty((len(y), *nodal.shape[1:]))
         v[:fixed] = nodal[:fixed]
         v[b] = moved
         nodal = v
     if density is not None:
-        overlap = build_map(*args, max_pairs=max_pairs)
-        mass, info["p0"] = overlap.apply(density[m:])
         density = np.concatenate((density[:m], mass))
     return nodal, density, info
-
-
-def _error(initial, volume, density, r):
-    err = 0.0
-    for region, (base, scale) in initial.items():
-        now = volume[r == region] @ density[r == region]
-        err = max(err, float(np.max(abs(now - base) / np.maximum(scale, 1e-300))))
-    if not np.isfinite(err) or err > 5e-9:
-        raise ValueError("density balance failed in dynamic layer cycle")
-    return err
 
 
 def _input(source, path, history):
@@ -136,7 +127,8 @@ def _input(source, path, history):
         raise ValueError("dynamic layers require one prescribed wall thickness per frame")
     scale = SCALES[recipe["units"]]
     core = layer_insertion.BEFORE
-    p, t, r, boundary = tet_mesh.generate(dict(type="tet_mesh", path=core), 1.0, source / core)
+    pre = dict(type="tet_mesh", path=core, fluid_components=geom.get("fluid_components", 1))
+    p, t, r, boundary = tet_mesh.generate(pre, 1.0, source / core)
     with np.load(path, allow_pickle=False) as data:
         names = set(data.files)
         if "thickness_m" not in names or names - {
@@ -175,7 +167,7 @@ def _input(source, path, history):
     return (p, t, r, boundary), scale, loaded, recipe, h, d, ids, nodal, density
 
 
-def frames(source, path, cfg, *, history=None):
+def frames(source, path, cfg, *, history=None, continuation=None):
     (p, t, r, boundary), scale, loaded, recipe, h, d, ids, nodal, density = _input(
         source, path, history or {}
     )
@@ -189,16 +181,23 @@ def frames(source, path, cfg, *, history=None):
     traces = np.unique(a.faces)
     if not np.isin(ids, traces).all():
         raise ValueError("motion IDs must lie on the pre-insertion skin or interface")
-    extend = _extension(p, t, a.volumes, traces, cfg["method"])
+    extend = _extension(p, t, a.volumes, traces, cfg["method"], regions=r)
     prev, cells, regions, base = loaded[:4]
-    initial = {}
-    if density is not None:
-        for code in np.unique(regions):
-            mask = regions == code
-            initial[code] = (
-                base.volumes[mask] @ density[mask],
-                base.volumes[mask] @ abs(density[mask]),
-            )
+    trace = None
+    groups = regions
+    if geom.get("fluid_components", 1) == 2:
+        known = (history or {}).get("boundary_channels")
+        anchors = None if known is None else (traces, known)
+        core = channels.identify(p, t, r, a, label_faces(a, boundary), 2, trace=anchors)
+        trace = (traces, channels.trace_channels(t, core, len(p), traces))
+        groups = channels.identify(prev, cells, regions, base, loaded[4], 2, trace=trace)
+    elif "boundary_channels" in (history or {}):
+        raise ValueError("unexpected dynamic channel trace")
+    if continuation is not None:
+        channels.check_terminal(
+            *continuation, (prev, cells, regions), history, groups if trace is not None else None
+        )
+    initial = channels.mass_reference(groups, base.volumes, density)
     old_core = p
     for step, (height, offset) in enumerate(zip(h, d, strict=True), 1):
         u = np.zeros_like(p)
@@ -242,16 +241,29 @@ def frames(source, path, cfg, *, history=None):
             _wedge_metrics(x, moved[4]["wedges"])
             state = make(new)
             fixed = len(p) + state[-1]["wall_nodes"]
-            nodal, density, event = _transfer(
-                moved, state, len(t), fixed, nodal, density, cfg["max_pairs"]
-            )
         y, cells, regions, ext, layout, stats = state
         base = analyze(y, cells, regions, min_mean_ratio=cfg["min_mean_ratio"])
+        labels = label_faces(base, ext)
+        if new != count:
+            pair = None
+            if trace is not None:
+                fresh = channels.identify(y, cells, regions, base, labels, 2, trace=trace)
+                if not np.array_equal(groups[: len(t)], fresh[: len(t)]):
+                    raise ValueError("layer count change reassigned core cells")
+                pair = (channels.masks(groups), channels.masks(fresh))
+                before = channels.inventory(c, groups, middle.volumes, nodal, density)
+                groups = fresh
+            nodal, density, event = _transfer(
+                moved, state, len(t), fixed, nodal, density, cfg["max_pairs"], groups=pair
+            )
+            if trace is not None:
+                after = channels.inventory(cells, groups, base.volumes, nodal, density)
+                channels.check_inventory(before, after)
+                event["components"] = dict(before=before, after=after)
         new_geom = dict(
             geom, boundary_layer=dict(policy, thickness=float(height / scale), layers=new)
         )
         solution = dict(recipe, geometry=new_geom)
-        labels = label_faces(base, ext)
         _, _, quality = prisms.reconstruct(
             y,
             cells,
@@ -263,7 +275,8 @@ def frames(source, path, cfg, *, history=None):
             layout["tetra_ids"],
             scale=scale,
         )
-        mass_err = _error(initial, base.volumes, density, regions) if density is not None else None
+        errors = channels.mass_errors(initial, groups, base.volumes, density) if initial else {}
+        mass_err = max(errors.values(), default=None)
         row = dict(
             step=step,
             before=count,
@@ -281,16 +294,14 @@ def frames(source, path, cfg, *, history=None):
             motion_method=stats["method"],
         )
         fields = {k: v for k, v in (("nodal", nodal), ("cell_density", density)) if v is not None}
+        if trace is not None:
+            row["components"] = channels.inventory(cells, groups, base.volumes, nodal, density)
+            row["component_mass_error"] = errors
+            fields["boundary_channels"] = trace[1]
         prev = y
         count = new
-        mesh = meshio.Mesh(
-            y,
-            [("tetra", cells)],
-            point_data={} if nodal is None else {"MaterialP1": nodal},
-            cell_data={
-                "RegionID": [regions],
-                **({} if density is None else {"DensityP0": [density]}),
-            },
+        mesh = channels.frame_view(
+            y, cells, regions, nodal, density, groups if trace is not None else None
         )
         yield row, mesh, fields, solution, current
 
@@ -303,17 +314,23 @@ def _run(source, path, cfg, dest, *, write):
     mesh = source
     history = {}
     prior = None
+    continuation = None
     if (source / "cycle.json").exists():
         mesh = source / "mesh"
         saved = load_json(source / "cycle.json")
         prior = _hash(source / "cycle.json")
+        continuation = source, saved
         if saved.get("mesh_sha256") != _hash(mesh / "manifest.json") or saved.get(
             "state_sha256"
         ) != _hash(source / "state.npz"):
             raise ValueError("dynamic continuation mesh or state differs")
         with np.load(source / "state.npz", allow_pickle=False) as data:
+            if len(data.files) != len(set(data.files)):
+                raise ValueError("duplicate continuation fields")
             history = dict(data)
-        if set(history) - {"nodal", "cell_density"}:
+        if set(history) - {"nodal", "cell_density", "boundary_channels"} or (
+            saved.get("fluid_components", 1) == 2
+        ) != ("boundary_channels" in history):
             raise ValueError("invalid dynamic continuation history")
     source_digest = _hash(mesh / "manifest.json")
     motion_digest = _hash(path)
@@ -325,8 +342,15 @@ def _run(source, path, cfg, dest, *, write):
         settings=cfg,
         frames=[],
     )
+    count = load_json(mesh / "recipe.json")["geometry"].get("fluid_components", 1)
+    if continuation is not None and saved.get("fluid_components", 1) != count:
+        raise ValueError("dynamic channel count changed across continuation")
+    if count == 2:
+        details["fluid_components"] = 2
     names = {"cycle.json", "state.npz", "mesh"}
-    for row, v, fields, recipe, core in frames(mesh, path, cfg, history=history):
+    for row, v, fields, recipe, core in frames(
+        mesh, path, cfg, history=history, continuation=continuation
+    ):
         filename = f"frame_{row['step']:06d}.vtu"
         names.add(filename)
         frame = dest / filename

@@ -1,0 +1,6 @@
+{
+  "method": "rbf",
+  "remesher": "tetgen",
+  "min_jacobian": 0.8,
+  "max_remeshes": 3
+}

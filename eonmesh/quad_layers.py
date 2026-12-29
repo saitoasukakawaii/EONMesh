@@ -8,6 +8,7 @@ import numpy as np
 
 from . import layer_insertion, mesh_archive, quad_columns, quad_surface, wall_spacing
 from .bundle_io import _hash
+from .channel_transfer import identify
 from .connectivity import components
 from .derived import staging, verify_tet, write_tet
 from .domains import label_faces
@@ -15,9 +16,9 @@ from .layer_thickness import wall_targets
 from .layers import fractions
 from .mixed_basis import FACES, geometry
 from .mixed_transition import _cycle, _incidence
-from .quality import _tet_face_order, analyze
+from .quality import analyze
 from .schema import FLUID, INTERFACE, SOLID, WALL, keys, load_json, number
-from .topology import channel_key, patch_measure, source_components
+from .topology import source_components
 from .transform import _input
 
 NAME = "layers.json"
@@ -141,21 +142,7 @@ def _domains(old, wall, channels):
     wall_ids = np.array([index[tuple(sorted(f))] for f in wall])
     if not np.array_equal(np.sort(wall_ids), np.flatnonzero(tags == WALL)):
         raise ValueError("wall-to-column correspondence differs")
-    labels = np.zeros(len(t), dtype=np.int32)
-    fluid = r == FLUID
-    if channels == 1:
-        labels[fluid] = 1
-    else:
-        order, paired = _tet_face_order(t[fluid])
-        owners = order // 4
-        labels[fluid] = 1 + components(int(fluid.sum()), owners[:-1][paired], owners[1:][paired])
-        # Component numbering must agree with the topology and ALE reports
-        # even when a volume file starts with a cell of the other channel.
-        scale = np.ptp(p[np.unique(t[fluid])], axis=0).max()
-        inlet = tags == 1
-        centers = [patch_measure(p, a.faces[inlet & (labels[a.owners] == i)]) for i in (1, 2)]
-        if channel_key(centers[1], scale) < channel_key(centers[0], scale):
-            labels[fluid] = 3 - labels[fluid]
+    labels = identify(p, t, r, a, tags, channels)
     return labels, wall_ids
 
 

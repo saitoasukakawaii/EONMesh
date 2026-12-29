@@ -7,14 +7,17 @@ a floating-point serial reference method, not an ALE momentum/energy remap.
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
 import numpy as np
 
-from .bundle import _hash,_write_json,_read
-from .config import keys,number
-from .quality import analyze
+from .bundle import _hash, _read, _write_json
+from .channel_transfer import projection_channels, projection_parts
+from .config import keys, number
+from .conservative_remap import build_map, intersection_subtetrahedra
 from .partition import _load
-from .prolong import _arrays,_domain,_integral
-from .conservative_remap import build_map,intersection_subtetrahedra
+from .prolong import _arrays, _domain, _integral
+from .quality import analyze
+
 
 def settings(cfg):
     keys(cfg,(),("degree","coverage_tolerance","integral_tolerance",
@@ -51,7 +54,7 @@ def _validate(points,cells):
     return p,t.astype(np.int64),result.volumes
 
 
-def project(source_points,source_cells,target_points,target_cells,values,config=None):
+def project(source_points,source_cells,target_points,target_cells,values,config=None,*,channels=None):
     """P0 overlap averaging or P1 consistent-mass L2 projection.
 
     Values are scalar or component arrays, at source cells (degree 0)
@@ -68,7 +71,8 @@ def project(source_points,source_cells,target_points,target_cells,values,config=
         raise ValueError("invalid source projection field")
     # Reuse MOPT-33's existing deterministic BVH, overlap coverage,
     # material barrier and P0 transfer; do not duplicate geometry search.
-    overlap=build_map(p,t,np.full(len(t),10),q,u,np.full(len(u),10),
+    left,right,parts=projection_parts(t,u,channels,degree)
+    overlap=build_map(p,t,left,q,u,right,
                       tolerance=cfg["coverage_tolerance"],max_pairs=cfg["max_pair_checks"])
     if len(overlap.volumes)>cfg["max_intersections"]:
         raise ValueError("reference projection intersection budget exceeded")
@@ -113,6 +117,24 @@ def project(source_points,source_cells,target_points,target_cells,values,config=
              "target_min":out.min(axis=0).tolist(),"target_max":out.max(axis=0).tolist(),
              "settings":cfg,
              "scope":"reference componentwise P0/P1 L2 projection on same material volume; not ALE state restart"}
+    if channels is not None:
+        receipt["channels"] = {}
+        for k, sm, tm, _, rows in parts:
+            before, magnitude = _integral(val if degree else val[sm], t[sm], sv[sm], bool(degree))
+            after, _ = _integral(out if degree else out[tm], u[tm], tv[tm], bool(degree))
+            relative = abs(after-before) / np.maximum(magnitude, np.finfo(float).tiny)
+            if not np.isfinite(relative).all() or (relative > cfg["integral_tolerance"]).any():
+                raise ValueError(f"projected channel {k} integral differs")
+            if degree:
+                local_scale = np.maximum(np.abs(rhs[rows]).max(axis=0), np.finfo(float).tiny)
+                local_error = np.abs(residual[rows]).max(axis=0) / local_scale
+                if not np.isfinite(local_error).all() or (local_error > 1e-9).any():
+                    raise ValueError(f"channel {k} projection residual exceeds tolerance")
+            receipt["channels"][k] = dict(
+                source_cells=int(sm.sum()), target_cells=int(tm.sum()),
+                integral_before=before.tolist(), integral_after=after.tolist(),
+                integral_relative_error=relative.tolist(),
+            )
     return (out[:,0] if scalar else out),receipt
 
 
@@ -132,7 +154,8 @@ def export(source,target,field,destination,config,*,domain="all",name="u",displa
     degree=cfg["degree"]
     hashes=[_hash(source/"manifest.json"),_hash(target/"manifest.json"),_hash(field)]
     pf,cf=_arrays(field,p,t,[name] if degree else [],[] if degree else [name],displacement,cfg["coordinate_tolerance_m"])
-    values,receipt=project(p,t,q,u,pf[name] if degree else cf[name],cfg)
+    groups=projection_channels(source,target,old,new,domain)
+    values,receipt=project(p,t,q,u,pf[name] if degree else cf[name],cfg,channels=groups)
     dest.parent.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(dir=dest.parent,prefix=".eonmesh-project-") as tmp:
         stage=Path(tmp)/"out";stage.mkdir();out=stage/"projection.vtu"

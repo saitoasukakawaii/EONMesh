@@ -49,24 +49,56 @@ def _matrix(p, t, volume, method):
     return result
 
 
-def _extension(points, cells, volume, boundary, method):
+def _rbf(points, cells, boundary, regions):
+    """Build separate interpolation problems on either side of each fixed trace."""
+    from scipy.interpolate import RBFInterpolator
+
+    from .connectivity import tet_components
+
+    labels = tet_components(cells, regions)
+    order = np.argsort(labels, kind="stable")
+    fixed = np.zeros(len(points), dtype=bool)
+    fixed[boundary] = True
+    assigned = fixed.copy()
+    parts = []
+    for ids in np.split(order, np.cumsum(np.bincount(labels))[:-1]):
+        nodes = np.unique(cells[ids])
+        controls, free = nodes[fixed[nodes]], nodes[~fixed[nodes]]
+        if not len(free):
+            continue
+        if assigned[free].any():
+            raise ValueError("RBF components share a free node")
+        if len(controls) > 3000:
+            raise ValueError("RBF limited to 3000 controls per component, use a sparse method")
+        if len(controls) < 4:
+            raise ValueError("insufficient RBF controls on a connected component")
+        assigned[free] = True
+        x = points[controls]
+        center, scale = x.mean(axis=0), np.ptp(x, axis=0).max()
+        parts.append((controls, free, (x - center) / scale, (points[free] - center) / scale))
+    if not assigned.all():
+        raise ValueError("missing RBF interpolation domain")
+
+    def interpolate(u):
+        for controls, free, x, y in parts:
+            prescribed = u[controls]
+            if np.all(prescribed == prescribed[0]):
+                u[free] = prescribed[0]
+            else:
+                model = RBFInterpolator(x, prescribed, kernel="cubic", degree=1)
+                u[free] = model(y)
+
+    return interpolate
+
+
+def _extension(points, cells, volume, boundary, method, *, regions=None):
     from scipy.sparse.linalg import splu
 
     free = np.setdiff1d(np.arange(len(points)), boundary)
     if not len(free):
         return lambda u: None
     if method == "rbf":
-        from scipy.interpolate import RBFInterpolator
-
-        if len(boundary) > 3000:
-            raise ValueError("global RBF limited to 3000 controls, use a sparse motion method")
-        x = (points - points.mean(axis=0)) / np.ptp(points, axis=0).max()
-
-        def interpolate(u):
-            model = RBFInterpolator(x[boundary], u[boundary], kernel="cubic", degree=1)
-            u[free] = model(x[free])
-
-        return interpolate
+        return _rbf(points, cells, boundary, regions)
     k = _matrix(points, cells, volume, method)
     vector = method == "elasticity"
     if vector:
@@ -160,7 +192,7 @@ def frames(
         raise ValueError("invalid motion method, thresholds or boundary displacements")
     previous = p
     try:
-        extend = _extension(p, t, a.volumes, boundary, method)
+        extend = _extension(p, t, a.volumes, boundary, method, regions=r)
         for step, offset in enumerate(offsets, 1):
             u = np.zeros_like(p)
             u[ids] = offset
