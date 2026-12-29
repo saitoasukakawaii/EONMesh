@@ -541,6 +541,44 @@ def register(commands):
     cmd.add_argument("out", type=Path)
     cmd.add_argument("--strict", action="store_true")
     cmd.set_defaults(advanced=_study)
+    cmd = commands.add_parser(
+        "mesh-study-time", help="separate period drift from time-step error on one study mesh"
+    )
+    cmd.add_argument("source", type=Path)
+    cmd.add_argument("--direction", choices=("tangential", "normal", "core"), required=True)
+    cmd.add_argument("--level", type=int, required=True, help="one-based level in the direction")
+    cmd.add_argument("--periods", type=int, required=True)
+    cmd.add_argument("--steps-per-period", type=int, nargs="+", metavar="N")
+    cmd.add_argument("--solver", type=Path, required=True)
+    cmd.add_argument("--timeout", type=float, default=300.0)
+    cmd.add_argument("-o", "--out", type=Path, required=True)
+    cmd.add_argument("--strict", action="store_true")
+    cmd.set_defaults(advanced=_study_time)
+    cmd = commands.add_parser(
+        "mesh-study-time-check", help="replay temporal comparisons from the original solver fields"
+    )
+    cmd.add_argument("source", type=Path)
+    cmd.add_argument("out", type=Path)
+    cmd.add_argument("--strict", action="store_true")
+    cmd.set_defaults(advanced=_study_time)
+
+
+def _study_time(args):
+    from . import study_time
+
+    if args.command == "mesh-study-time":
+        options = dict(
+            direction=args.direction,
+            level=args.level,
+            periods=args.periods,
+            steps_per_period=args.steps_per_period,
+        )
+        report = study_time.run(args.source, args.out, args.solver, options, timeout=args.timeout)
+    else:
+        report = study_time.verify(args.source, args.out)
+    names = ("source_reproduced", "periods_passed", "refinement_passed", "passed")
+    print(json.dumps({key: report[key] for key in names}))
+    return int(args.strict and not report["passed"])
 
 
 def _inlet_profile(args):

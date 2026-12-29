@@ -38,7 +38,7 @@ python -m eonmesh check out/resolution
 
 [方向收敛图、追加加密级别与实算结果复核](docs/study-trends.md) · [跨网格壁面对照、三维分布和局部加密标记](docs/study-wall.md)
 
-[平面多边形入口、双腔独立流量和串并行结果复查](docs/inlet-profile.md)
+[平面多边形入口、双腔独立流量和串并行结果复查](docs/inlet-profile.md) · [固定网格的周期与时间步对照](docs/study-time.md)
 
 [STEP 与 BREP 自动分区、台阶截面和多材料共形扫掠](docs/cad-sweep.md)
 
