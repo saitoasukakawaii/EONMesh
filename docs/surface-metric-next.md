@@ -9,8 +9,10 @@ Tag seams use the minimum size. A graph shortest-path envelope limits
 size gradients. Every marked edge is bisected consistently on both
 triangles; no moving original vertices, label inference, or smoothing the
 actual lumen. This preserves the piecewise-linear surface, not the unknown
-smooth patient anatomy. It does not yet estimate distance to nonadjacent
-nearby surfaces or true medial-axis local feature size.
+smooth patient anatomy. For nonadjacent opposing walls, enable the optional
+[centroid or projected-footprint proximity sampling](surface-gap.md).
+The sampled gap controls surface edge length. It does not compute an
+exact medial axis or certify through-thickness volume resolution.
 
 For centerline-aligned MMG, `metric_radius` (recipe units) selects
 all-edge normalized Gaussian SPD tensor averaging instead of nearest-k

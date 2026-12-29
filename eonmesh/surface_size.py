@@ -39,7 +39,16 @@ def settings(cfg):
         surface_centerline.settings(cfg["centerline"])
     if "proximity" in cfg:
         spec = cfg["proximity"]
-        keys(spec, ("samples_per_gap",), ("min_cosine",))
+        keys(spec, ("samples_per_gap",), ("min_cosine", "method", "max_pairs"))
+        method = spec.get("method", "centroid")
+        limit = spec.get("max_pairs", 2_000_000)
+        if (
+            method not in ("centroid", "overlap")
+            or type(limit) is not int
+            or not 1 <= limit <= 100_000_000
+            or ("max_pairs" in spec and method != "overlap")
+        ):
+            raise ValueError("invalid proximity method or overlap pair budget")
         if (
             number(spec["samples_per_gap"], "samples_per_gap") < 1
             or number(spec.get("min_cosine", 0.5), "min_cosine") > 1
@@ -53,7 +62,7 @@ def targets(points, faces, tags, cfg):
     return _initial(points, np.asarray(faces), np.asarray(tags), cfg, settings(cfg))[0]
 
 
-def _proximity(points, faces, tags, h, spec, lo):
+def _proximity(points, faces, tags, h, spec, lo, report=None):
     """Cast inward rays from wall centroids. Caps and oblique first hits occlude."""
     import igl
 
@@ -89,9 +98,13 @@ def _proximity(points, faces, tags, h, spec, lo):
             if distance > 0:
                 pair = f[[i, j]]
                 h[pair] = np.minimum(h[pair], max(lo, distance / spec["samples_per_gap"]))
+    if spec.get("method") == "overlap":
+        from .surface_gap import constrain
+
+        constrain(tree, x, f, normal, ids, h, spec, lo, scale, report)
 
 
-def _initial(points, faces, tags, cfg, controls):
+def _initial(points, faces, tags, cfg, controls, report=None):
     """Combine the curvature proxy theta / dual centroid distance with caliber.
 
     The curvature proxy alone cannot detect nearby nonadjacent walls.
@@ -137,10 +150,13 @@ def _initial(points, faces, tags, cfg, controls):
             value = hi
         h[u] = min(h[u], value)
         h[v] = min(h[v], value)
+    # With footprint sampling, a coarse face can span both a narrow throat
+    # and a wide chamber. Only its non-gap controls transfer to child faces.
+    baseline = h.tolist() if cfg.get("proximity", {}).get("method") == "overlap" else None
     if "proximity" in cfg:
-        _proximity(points, faces, tags, h, cfg["proximity"], lo)
+        _proximity(points, faces, tags, h, cfg["proximity"], lo, report)
     _grade(h, edges, grad)
-    return h, field
+    return h, field, baseline
 
 
 def _grade(h, edges, grad):
@@ -260,7 +276,8 @@ def refine(points, faces, tags, cfg, *, report=None):
     if len(faces) > cap:
         raise ValueError("surface sizing face budget exceeded")
     source = (np.asarray(points, float), faces, tags)
-    h, field = _initial(points, faces, tags, cfg, controls)
+    h, field, baseline = _initial(points, faces, tags, cfg, controls, report)
+    flip_passes = cfg.get("flip_passes", 0)
     xyz = list(np.asarray(points, float))
     size = list(h)
     for _ in range(32):
@@ -283,6 +300,8 @@ def refine(points, faces, tags, cfg, *, report=None):
                     mids[edge] = len(xyz)
                     xyz.append((xyz[u] + xyz[v]) * 0.5)
                     size.append(min((size[u] + size[v]) * 0.5, target))
+                    if baseline is not None:
+                        baseline.append(min((baseline[u] + baseline[v]) * 0.5, target))
                 mid = mids[edge]
                 for i, face in enumerate(local):
                     if u in face and v in face:
@@ -298,36 +317,49 @@ def refine(points, faces, tags, cfg, *, report=None):
             if len(children) > cap:
                 raise ValueError("surface sizing face budget exceeded")
         if not mids:
-            if cfg.get("flip_passes", 0):
+            if flip_passes:
+                before = faces
                 faces = _flip(
                     np.asarray(xyz),
                     faces,
                     tags,
                     np.asarray(size),
-                    cfg["flip_passes"],
+                    flip_passes,
                     grad,
                     field,
                     report,
                 )
+                flip_passes = 0
+                if baseline is not None and not np.array_equal(before, faces):
+                    # Flips change the projection footprints even on a fixed plane.
+                    size = _resample(xyz, faces, tags, baseline, cfg, controls, report)
+                    continue
             if "remesh" in cfg:
                 from .surface_remesh import remesh
 
-                return remesh(np.asarray(xyz), faces, tags, np.asarray(size), cfg, source, field, report)
+                return remesh(
+                    np.asarray(xyz), faces, tags, np.asarray(size), cfg, source, field, report
+                )
             return np.asarray(xyz), faces, tags, np.asarray(size)
         faces = np.asarray(children, dtype=np.int64)
         tags = np.asarray(labels)
-        if "proximity" in cfg:
-            refreshed = np.asarray(size)
-            _proximity(xyz, faces, tags, refreshed, cfg["proximity"], controls[0])
-            size = refreshed.tolist()
         if field is not None or "proximity" in cfg:
-            # Reapply gradation after sampling new points at constrictions.
-            # Each oriented manifold edge occurs once in each direction.
-            edges = [
-                (i, j, np.linalg.norm(xyz[i] - xyz[j]))
-                for a, b, c in children
-                for i, j in ((a, b), (b, c), (c, a))
-                if i < j
-            ]
-            _grade(size, edges, grad)
+            size = _resample(
+                xyz, faces, tags, baseline if baseline is not None else size, cfg, controls, report
+            )
     raise ValueError("surface sizing refinement did not converge")
+
+
+def _resample(xyz, faces, tags, base, cfg, controls, report):
+    size = np.asarray(base, dtype=float)
+    if "proximity" in cfg:
+        _proximity(xyz, faces, tags, size, cfg["proximity"], controls[0], report)
+    # Each oriented manifold edge occurs once in each direction.
+    edges = (
+        (i, j, np.linalg.norm(xyz[i] - xyz[j]))
+        for a, b, c in faces.tolist()
+        for i, j in ((a, b), (b, c), (c, a))
+        if i < j
+    )
+    _grade(size, edges, controls[3])
+    return size.tolist()
