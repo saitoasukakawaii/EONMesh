@@ -106,6 +106,11 @@ def choose(points, stack, cfg):
 
 def generate(points, stack, cfg, base_count):
     selected, left, grid, report = choose(points, stack, cfg)
+    return build_columns(points, stack, cfg, base_count, selected, left, grid, report)
+
+
+def build_columns(points, stack, cfg, base_count, selected, left, grid, report):
+    """Generate only the explicitly selected stacks, leaving other pieces to the caller."""
     pairs = selected.faces
     count = len(pairs)
     layers = len(stack)

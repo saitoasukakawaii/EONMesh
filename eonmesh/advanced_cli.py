@@ -129,6 +129,15 @@ def _quad(args):
     else:
         cfg = load_json(args.settings) if args.settings else {}
         result = action.export(args.source, cfg, args.out)
+    if "adaptive_front" in result:
+        front, spacing = result["adaptive_front"], result["spacing"]
+        tip = front.get("selected_tip_angle_deg")
+        print(
+            f"Refilled core | {front['full_layer_coverage']:.2%} full layers"
+            f" | {spacing['passing_faces']}/{spacing['wall_faces']} wall faces within limits"
+            f" | min mixed Tet4 ratio {result['min_mixed_tet_ratio']:.6g}"
+            + (f" | tip {tip:g} deg" if tip is not None else "")
+        )
     if "subdivision" in result:
         row = result["subdivision"]
         print(

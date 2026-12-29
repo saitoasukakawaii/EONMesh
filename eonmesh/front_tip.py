@@ -5,6 +5,37 @@ from itertools import combinations
 import numpy as np
 
 
+def _common_cap(normals, threshold):
+    """Skip a split only with a unit vector inside *all* incident normal caps.
+
+    Three equally spaced normals on a latitude can pass every pairwise
+    test while their spherical circumradius still exceeds the requested angle.
+    The smallest vector with N x >= threshold is a convex quadratic problem.
+    If its length is at most one, normalizing it preserves every inequality.
+    """
+    if len(normals) <= 64 and (normals @ normals.T).min() < 2 * threshold**2 - 1 - 1e-12:
+        return False
+
+    def valid(x):
+        length = np.linalg.norm(x)
+        return length > 1e-14 and (normals @ (x / length)).min() >= threshold - 1e-12
+
+    start = normals.mean(axis=0)
+    if valid(start):
+        return True
+    from scipy.optimize import minimize
+
+    result = minimize(
+        lambda x: (0.5 * (x @ x), x),
+        start,
+        jac=True,
+        constraints=dict(type="ineq", fun=lambda x: normals @ x - threshold, jac=lambda x: normals),
+        method="SLSQP",
+        options=dict(ftol=1e-13, maxiter=40),
+    )
+    return valid(result.x)
+
+
 def _solve(normals, edges, cuts, groups, threshold, adjacent, travel):
     from scipy.optimize import minimize
 
@@ -99,7 +130,7 @@ def sectors(p, wall, normals, sides, incident, corners, rim, angle, thickness):
         if len(set(faces)) != len(faces) or current != ends[0]:
             raise ValueError("open or branched crease-end fan")
         n = normals[faces]
-        if np.min(n @ n.T) >= 2.0 * threshold**2 - 1.0:
+        if _common_cap(n, threshold):
             continue
         e = p[neighbors] - p[u]
         lengths = np.linalg.norm(e, axis=1)

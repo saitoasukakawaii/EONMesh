@@ -1,0 +1,26 @@
+{
+  "boundary_layer": {
+    "thickness": 0.00008,
+    "layers": 5,
+    "growth": 1.15,
+    "smoothing_iterations": 2,
+    "adaptive_front": {
+      "split_above_deg": 70,
+      "min_full_coverage": 1.0
+    },
+    "wall_spacing": {
+      "min_first_fraction": 0.75,
+      "max_angle_deg": 45,
+      "max_growth_error": 0.01,
+      "min_coverage": 1.0
+    }
+  },
+  "refill": {
+    "max_volume_m3": 5e-11,
+    "tip_angles_deg": [38, 40, 41.6],
+    "min_layer_quality": 0.003,
+    "min_core_quality": 0.02
+  },
+  "pairing": {"min_quality": 0.42, "max_warp_deg": 12, "min_coverage": 0.45},
+  "tet_companion": true
+}
