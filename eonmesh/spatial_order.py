@@ -15,6 +15,18 @@ def morton(points, low, high):
     return code.astype(np.int64)
 
 
+def box_levels(low, high, centers):
+    """Morton-ordered leaves followed by each pairwise bounding level."""
+    order = np.argsort(morton(centers, centers.min(axis=0), centers.max(axis=0)), kind="stable")
+    levels = [(low[order], high[order])]
+    while len(levels[-1][0]) > 1:
+        lo, hi = levels[-1]
+        first = np.arange(0, len(lo), 2)
+        last = np.minimum(first + 1, len(lo) - 1)
+        levels.append((np.minimum(lo[first], lo[last]), np.maximum(hi[first], hi[last])))
+    return order, levels
+
+
 def box_pairs(low, high, limit, *, padding, batch, context):
     """Stream unordered pairs of boxes not separated along a common axis.
 
@@ -23,14 +35,7 @@ def box_pairs(low, high, limit, *, padding, batch, context):
     """
     if len(low) < 2:
         return
-    centers = (low + high).mean(axis=1) * 0.5
-    order = np.argsort(morton(centers, centers.min(axis=0), centers.max(axis=0)), kind="stable")
-    levels = [(low[order], high[order])]
-    while len(levels[-1][0]) > 1:
-        lo, hi = levels[-1]
-        first = np.arange(0, len(lo), 2)
-        last = np.minimum(first + 1, len(lo) - 1)
-        levels.append((np.minimum(lo[first], lo[last]), np.maximum(hi[first], hi[last])))
+    order, levels = box_levels(low, high, (low + high).mean(axis=1) * 0.5)
 
     remaining = 64 * len(low) + 32 * limit
 

@@ -8,6 +8,7 @@ Cut locations may be approximate. Coverage does not depend on their optimality.
 import numpy as np
 
 from .schema import keys, number
+from .surface_match import Match, NoMatch, project
 from .tri6 import CHILD, PARAMETERS
 
 _BATCH = 2048
@@ -15,9 +16,19 @@ _EPS = 512 * np.finfo(float).eps
 _SAMPLES = np.vstack([np.full(3, 1 / 3), PARAMETERS])
 
 
+class Deviation(ValueError):
+    """Failing source probes, indexed within one wall, in input units."""
+
+    def __init__(self, message, faces, points):
+        super().__init__(message)
+        self.faces = faces
+        self.points = points
+        self.direction = None
+
+
 def settings(raw):
     cfg = dict(max_depth=20, max_patches=3_000_000)
-    keys(raw, (), (*cfg, "max_uncertainty"))
+    keys(raw, (), (*cfg, "max_uncertainty", "max_match_angle_deg", "max_search_nodes"))
     cfg.update(raw)
     for name, lo, hi in (("max_depth", 0, 36), ("max_patches", 1, 100_000_000)):
         if type(cfg[name]) is not int or not lo <= cfg[name] <= hi:
@@ -26,38 +37,23 @@ def settings(raw):
         cfg["max_uncertainty"] = number(cfg["max_uncertainty"], "max_uncertainty", positive=False)
         if cfg["max_uncertainty"] < 0:
             raise ValueError("negative distance uncertainty")
+    if "max_match_angle_deg" in cfg:
+        value = number(cfg["max_match_angle_deg"], "max_match_angle_deg", positive=False)
+        if not 0 <= value <= 180:
+            raise ValueError("invalid surface match angle")
+        cfg["max_match_angle_deg"] = value
+        work = cfg.setdefault("max_search_nodes", 50_000_000)
+        if type(work) is not int or not 1 <= work <= 500_000_000:
+            raise ValueError("invalid surface normal search limit")
+    elif "max_search_nodes" in cfg:
+        raise ValueError("max_search_nodes requires max_match_angle_deg")
     return cfg
 
 
 def _to_triangle(x, y):
-    """One upper distance for all of each x to its paired y.
-
-    Project each source corner onto the target plane, clamp to a convex
-    combination and also try each closed edge. Each resulting point really
-    belongs to the same triangle, irrespective of nearest feature choices.
-    """
-    origin = y[:, :1]
-    a, b = (y[:, 1:] - origin).transpose(1, 0, 2)
-    u = x - origin
-    normal = np.cross(a, b)
-    d = np.einsum("ij,ij->i", normal, normal)
-    t = np.einsum("nki,ni->nk", np.cross(u, b[:, None]), normal)
-    s = np.einsum("nki,ni->nk", np.cross(a[:, None], u), normal)
-    bary = np.stack((d[:, None] - t - s, t, s), axis=2)
-    positive = np.maximum(bary, 0)
-    total = positive.sum(axis=2, keepdims=True)
-    weight = np.divide(positive, total, out=np.zeros_like(positive), where=total > 0)
-    delta = u - weight @ (y - origin)
-    best = np.einsum("nki,nki->nk", delta, delta)
-    for i, j in ((0, 1), (1, 2), (2, 0)):
-        e = y[:, j] - y[:, i]
-        r = x - y[:, i, None]
-        e2 = np.einsum("ni,ni->n", e, e)
-        along = np.einsum("nki,ni->nk", r, e)
-        lam = np.divide(along, e2[:, None], out=np.zeros_like(along), where=e2[:, None] > 0)
-        delta = r - np.clip(lam, 0, 1)[:, :, None] * e[:, None]
-        best = np.minimum(best, np.einsum("nki,nki->nk", delta, delta))
-    return np.sqrt(best.max(axis=1)), bary
+    """The maximum corner distance bounds the whole source triangle."""
+    distances, bary, _ = project(x, y)
+    return distances.max(axis=1), bary
 
 
 def _bound(x, candidates, triangles, goal):
@@ -144,26 +140,48 @@ def directed(source, target, limit, controls, *, trace=None):
     a = (source.p - origin) / span
     target = target.local(origin, span)
     b = target.p[target.f]
+    match = Match(a[source.f], b, cfg) if "max_match_angle_deg" in cfg else None
+    used_angle = 0.0
     count = deepest = 0
     witness = None
     angle = sampled = greatest = upper = 0.0
     slack = 1e-12 * span
+
+    def query(samples, owners):
+        d, candidates, closest = target.query(samples.reshape(-1, 3))
+        nearest_centroid = candidates[:: len(_SAMPLES)].copy()
+        if match is not None:
+            probes = samples.reshape(-1, 3)
+            faces = np.repeat(owners, len(_SAMPLES))
+            try:
+                match.restrict(probes, faces, d, candidates, closest, limit / span)
+            except NoMatch as exc:
+                raise Deviation(
+                    str(exc), faces[exc.rows], probes[exc.rows] * span + origin
+                ) from exc
+        return d, candidates, closest, nearest_centroid
+
     if "max_uncertainty" in cfg:
         # Prime the global lower estimate before depth-first processing.
         # A distant maximum may lie in a completely different root batch.
         for k in range(0, len(source.f), _BATCH):
             x = a[source.f[k : k + _BATCH]]
-            d = target.query((_SAMPLES @ x).reshape(-1, 3))[0]
+            d = query(_SAMPLES @ x, np.arange(k, k + len(x)))[0]
             greatest = max(greatest, float(d.max() * span))
 
     def visit(x, owners, depth, prior):
-        nonlocal count, deepest, witness, angle, sampled, greatest, upper
+        nonlocal count, deepest, witness, angle, sampled, greatest, upper, used_angle
         count += len(x)
         deepest = max(deepest, depth)
         if count > cfg["max_patches"]:
             raise ValueError(f"surface distance patch budget exhausted: source face {owners[0]}")
         samples = _SAMPLES @ x
-        d, candidates, closest = target.query(samples.reshape(-1, 3))
+        d, candidates, closest, nearest = query(samples, owners)
+        if depth == 0:
+            # Keep the original nearest-centroid normal diagnostic even if
+            # the distance policy substitutes another target for that probe.
+            dot = np.einsum("ij,ij->i", source.n[owners], target.n[nearest])
+            angle = max(angle, float(np.degrees(np.arccos(np.clip(dot.min(), -1, 1)))))
         d = d.reshape(len(x), -1)
         candidates = candidates.reshape(d.shape)
         j = int(d.argmax())
@@ -171,12 +189,13 @@ def directed(source, target, limit, controls, *, trace=None):
         value = float(d[r, c] * span)
         if depth == 0:
             sampled = max(sampled, value)
-            dot = np.einsum("ij,ij->i", source.n[owners], target.n[candidates[:, 0]])
-            angle = max(angle, float(np.degrees(np.arccos(np.clip(dot.min(), -1, 1)))))
         if value > limit + slack:
             where = "sampled" if not depth else "continuous"
-            raise ValueError(
-                f"{where} deviation: source face {owners[r]} measured {value:g} > {limit:g}"
+            rows, cols = np.nonzero(d * span > limit + slack)
+            raise Deviation(
+                f"{where} deviation: source face {owners[r]} measured {value:g} > {limit:g}",
+                owners[rows],
+                samples[rows, cols] * span + origin,
             )
         if witness is None or value > witness["distance"]:
             if trace is not None:
@@ -192,6 +211,10 @@ def directed(source, target, limit, controls, *, trace=None):
         goal = min(limit, greatest + cfg.get("max_uncertainty", float("inf"))) + slack
         # Normalize, and include an arithmetic margin on every accepted leaf.
         bound, bary, chosen = _bound(x, candidates, b, goal / span - _EPS)
+        if match is not None:
+            used_angle = max(used_angle, float(match.angles(owners, chosen).max()))
+            if used_angle > match.threshold:
+                raise ValueError("surface cover violates normal match")
         bound = np.minimum(prior, (bound + _EPS) * span)
         if not np.isfinite(bound).all():
             raise ValueError("invalid surface distance bound")
@@ -223,6 +246,18 @@ def directed(source, target, limit, controls, *, trace=None):
         raise ValueError("unresolved surface distance uncertainty")
     return dict(
         distance=sampled,
+        **(
+            {
+                "normal_match": dict(
+                    limit_deg=match.angle,
+                    maximum_deg=used_angle,
+                    rematched_samples=match.replaced,
+                    search_nodes=match.visits,
+                )
+            }
+            if match is not None
+            else {}
+        ),
         normal_angle_deg=angle,
         distance_upper_bound=upper,
         witness=witness,

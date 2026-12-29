@@ -10,6 +10,7 @@ nearest-face tree, or claimed distance is trusted when replaying.
 import numpy as np
 
 from .surface_distance import _BATCH, _EPS, _frame, _partition, _to_triangle
+from .surface_match import Match
 
 FIELDS = ("nodes", "cuts", "faces", "pair")
 
@@ -60,7 +61,7 @@ def _distance(point, xyz):
     return float(minimum)
 
 
-def _witness(a, b, faces, pair, origin, span):
+def _witness(a, b, faces, pair, origin, span, match):
     if (
         faces.shape != (2,)
         or faces.dtype.kind != "i"
@@ -77,6 +78,11 @@ def _witness(a, b, faces, pair, origin, span):
     p, q = pair
     if _distance(p, a[i : i + 1]) > 1e-12 or _distance(q, b[j : j + 1]) > 1e-12:
         raise ValueError("surface witness lies outside its triangle")
+    if match is not None:
+        allowed = match.angles(i, slice(None)) <= match.threshold
+        if not allowed[j]:
+            raise ValueError("surface witness violates normal match")
+        b = b[allowed]
     d = _distance(p, b)
     if abs(d - np.linalg.norm(p - q)) > 1e-12:
         raise ValueError("surface witness misses the nearest point")
@@ -89,7 +95,7 @@ def _witness(a, b, faces, pair, origin, span):
     )
 
 
-def replay(source, target, arrays, limit, controls):
+def replay(source, target, arrays, limit, controls, *, angles=None):
     """Reconstruct ancestry and return an independently checked bound per root."""
     p, f = source
     q, g = target
@@ -113,11 +119,17 @@ def replay(source, target, arrays, limit, controls):
         or np.any(cuts > 1)
     ):
         raise ValueError("invalid surface certificate cut or target index")
-    witness = _witness(a, b, arrays["faces"], arrays["pair"], origin, span)
+    match = Match(a, b, controls) if "max_match_angle_deg" in controls else None
+    if match is not None:
+        if angles is None:
+            angles = np.zeros(len(a))
+        else:
+            angles.fill(0.0)
+    witness = _witness(a, b, arrays["faces"], arrays["pair"], origin, span, match)
     upper = np.full(len(a), -np.inf)
     pos = cut = deepest = leaves = 0
 
-    def visit(x, owners, depth, prior):
+    def visit(x, owners, depth, prior, prior_angle):
         nonlocal pos, cut, deepest, leaves
         if depth > controls["max_depth"] or pos + len(x) > len(nodes):
             raise ValueError("surface certificate truncated or too deep")
@@ -130,10 +142,20 @@ def replay(source, target, arrays, limit, controls):
         ratio = cuts[cut : cut + n]
         cut += n
         val, _ = _to_triangle(x, b[chosen])
-        bound = np.minimum(prior, (val + _EPS) * span)
+        candidate = (val + _EPS) * span
+        bound = np.minimum(prior, candidate)
         if not np.isfinite(bound).all():
             raise ValueError("nonfinite surface certificate bound")
         leaf = kind == 0
+        angle = None
+        if match is not None:
+            current = match.angles(owners, chosen)
+            if np.any(current > match.threshold):
+                raise ValueError("surface cover violates normal match")
+            # The face used by an ancestor can supply the better bound.
+            # Associate the normal of that same triangle with this leaf.
+            angle = np.where(prior < candidate, prior_angle, current)
+            np.maximum.at(angles, owners[leaf], angle[leaf])
         leaves += int(leaf.sum())
         np.maximum.at(upper, owners[leaf], bound[leaf])
         for idx, children in _partition(x, kind, ratio):
@@ -141,11 +163,17 @@ def replay(source, target, arrays, limit, controls):
             sub = children.reshape(-1, 3, 3)
             for k in range(0, len(parent), _BATCH):
                 rows = parent[k : k + _BATCH]
-                visit(sub[k : k + _BATCH], owners[rows], depth + 1, bound[rows])
+                visit(
+                    sub[k : k + _BATCH],
+                    owners[rows],
+                    depth + 1,
+                    bound[rows],
+                    angle[rows] if match is not None else None,
+                )
 
     for k in range(0, len(a), _BATCH):
         x = a[k : k + _BATCH]
-        visit(x, np.arange(k, k + len(x)), 0, np.inf)
+        visit(x, np.arange(k, k + len(x)), 0, np.inf, 0.0)
     if pos != len(nodes) or cut != len(cuts) or not np.isfinite(upper).all():
         raise ValueError("surface certificate has unused data or uncovered faces")
     margin = 1e-12 * span
@@ -159,7 +187,7 @@ def replay(source, target, arrays, limit, controls):
         raise ValueError("surface certificate exceeds deviation limit")
     if "max_uncertainty" in controls and maximum - peak > controls["max_uncertainty"] + margin:
         raise ValueError("surface certificate exceeds distance uncertainty")
-    return upper, dict(
+    report = dict(
         witness=witness,
         upper_bound_m=maximum,
         uncertainty_m=maximum - peak,
@@ -170,3 +198,10 @@ def replay(source, target, arrays, limit, controls):
         leaves=leaves,
         deepest_subdivision=deepest,
     )
+    if match is not None:
+        report.update(
+            max_match_angle_deg=match.angle,
+            maximum_assigned_angle_deg=float(angles.max()),
+            angle_triangle=int(angles.argmax()),
+        )
+    return upper, report

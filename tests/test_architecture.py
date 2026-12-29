@@ -49,6 +49,7 @@ class TestArchitecture(unittest.TestCase):
             "bundle_geometry",
             "surface_distance",
             "surface_certificate",
+            "surface_match",
             "surface_fidelity",
             "_native",
             "quality",
