@@ -21,6 +21,7 @@ class WrapperTests(unittest.TestCase):
         spec = load_json(EXAMPLE)["geometry"]["wrapper"]
         for invalid in (
             {"max_voxels": True},
+            {"distance_bound": {"max_uncertainty": -1}},
             {"projection": 1.2},
             {"spacing": 0},
             {"channels": [{"points": [[0, 0, 0]], "radius": 1}]},
@@ -42,6 +43,10 @@ class WrapperTests(unittest.TestCase):
         self.assertLess(max(rec["relative_change"] for rec in r["ports"]), 0.01)
         self.assertGreater(r["final_channels"][0]["min_radius_bound"], 1.0)
         self.assertLess(max(r["to_input"]["distance"], r["from_input"]["distance"]), 0.1)
+        for name in ("to_input", "from_input"):
+            info = r[name]
+            self.assertLessEqual(info["distance_upper_bound"], 0.1)
+            self.assertLessEqual(info["distance_upper_bound"] - info["witness"]["distance"], 0.001)
 
     @unittest.skipUnless(SURFACE, "requires surface and centerline extras")
     def test_refuse_channel_loss_leaks_or_bad_constraints(self):
@@ -50,6 +55,7 @@ class WrapperTests(unittest.TestCase):
             ({"max_gap": 0.02}, "declared leak"),
             ({"seed": [2.5, 2.75, 0]}, "leaked"),
             ({"max_deviation": 0.005}, "sampled deviation"),
+            ({"distance_bound": {"max_depth": 0}}, "unresolved surface distance"),
             ({"outside": [[3, 0, 0]]}, "exterior probe"),
             (
                 {"channels": [dict(points=[[1, 0, 1.9], [4, 0, 1.9]], radius=0.5)]},

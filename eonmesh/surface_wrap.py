@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 
+from . import surface_distance
 from .collision import check_intersections
 from .schema import WALL, keys, number, vector
 from .surface_prep import _cap, _openings, _orient, _read, _valid_tag
@@ -21,6 +22,7 @@ def settings(cfg):
             "max_voxels",
             "projection",
             "max_port_area_change",
+            "distance_bound",
         ),
     )
     out = dict(
@@ -32,6 +34,7 @@ def settings(cfg):
         max_port_area_change=0.15,
     )
     out.update(cfg)
+    out["distance_bound"] = surface_distance.settings(cfg.get("distance_bound", {}))
     vector(out["seed"], "wrapper seed")
     for k in ("spacing", "max_gap", "max_deviation", "projection", "max_port_area_change"):
         out[k] = number(out[k], k, positive=k not in ("max_gap", "projection"))
@@ -389,10 +392,12 @@ def wrap(path, g):
             check_intersections(q, f, context="projected wrapper")
             paths = _probes(q, f, cfg)
             candidate = Reference(q, f[t == WALL])
-            to_input = candidate.directed(ref)
-            from_input = ref.directed(candidate)
-            if max(to_input["distance"], from_input["distance"]) > cfg["max_deviation"]:
-                raise ValueError("wrapper exceeded sampled deviation")
+            to_input = surface_distance.directed(
+                candidate, ref, cfg["max_deviation"], cfg["distance_bound"]
+            )
+            from_input = surface_distance.directed(
+                ref, candidate, cfg["max_deviation"], cfg["distance_bound"]
+            )
         except ValueError as exc:
             failure = str(exc)
             continue
