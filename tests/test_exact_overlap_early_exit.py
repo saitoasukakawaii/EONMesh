@@ -49,10 +49,12 @@ class ExactEarlyExit(unittest.TestCase):
             with self.subTest(y=y):
                 self.assertTrue(np.all(np.minimum(self.x.max(0), y.max(0))
                                        > np.maximum(self.x.min(0), y.min(0))))
-                with patch.object(exact_overlap, "combinations",
+                with patch.object(exact_overlap, "_cut_edges", wraps=exact_overlap._cut_edges) as cuts, \
+                        patch.object(exact_overlap, "_pieces",
                                   side_effect=AssertionError("face certificate missed")):
                     self.assertIsNone(exact_overlap.intersection(
                         self.x, y, np.zeros(3), 2.))
+                    self.assertEqual(cuts.call_count, 1)
                     self.assertEqual(remap.intersection_volume(self.x, y), 0.)
                     self.assertEqual(remap.intersection_volume(y, self.x), 0.)
                     self.assertEqual(len(remap.intersection_subtetrahedra(self.x, y)[1]), 0)

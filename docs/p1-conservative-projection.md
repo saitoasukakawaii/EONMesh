@@ -19,6 +19,16 @@ cross-mass block C; check both sets of basis-function first moments
 against the independent original cell volumes. The consistent target
 mass matrix is assembled from actual tetrahedra, never lumped.
 
+For a fresh map, each accepted pair supplies its geometry directly to
+the block assembler. It solves for the barycentric coordinates of the
+integration pieces in batches and adds the moments in face order. The
+search retains 16 doubles per positive pair for these blocks and releases
+the hulls as it goes. A caller supplying an existing map still triggers
+independent geometric replay of every stored block. Export verifies its
+on-disk evidence before publishing the directory. See the
+[layer change benchmark](nonnested-remap.md#reproducible-moving-layer-example)
+for a repeatable example.
+
 The sparse solve minimizes the L2 error, subject to exact integral
 constraints for each material and explicitly prescribed target nodes:
 

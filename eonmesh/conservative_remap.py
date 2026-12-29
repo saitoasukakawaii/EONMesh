@@ -133,9 +133,15 @@ def intersection_subtetrahedra(left,right):
     g=_intersection_geometry(left,right,with_piece_weights=True)
     if g is None:
         return np.empty((0,4,3)),np.empty(0),None,None
-    _,_,vertices,faces,scale,volume,weights=g
     origin=np.minimum(np.asarray(left,dtype=float).min(axis=0),
                       np.asarray(right,dtype=float).min(axis=0))
+    pieces,volumes=_subtetrahedra(g)
+    return pieces,volumes,origin,g[4]
+
+
+def _subtetrahedra(g):
+    """Positive normalized pieces and physical weights for one accepted pair."""
+    _,_,vertices,faces,scale,volume,weights=g
     center=vertices.mean(axis=0)
     pieces=np.concatenate((np.broadcast_to(center,(len(faces),1,3)),vertices[faces]),axis=1)
     # Exact fallback weights avoid catastrophic determinant cancellation
@@ -145,7 +151,7 @@ def intersection_subtetrahedra(left,right):
     if not np.isfinite(volumes).all() or not np.isclose(volumes.sum(),volume,rtol=2e-10,atol=0):
         raise ValueError("intersection hull subdivision volume differs")
     good=volumes>0
-    return pieces[good],volumes[good],origin,scale
+    return pieces[good],volumes[good]
 
 
 class _AabbTree:
@@ -265,11 +271,23 @@ class OverlapMap:
 
 
 def build_map(old_points, old_cells, old_regions, points, cells, regions, *,
-              tolerance=2e-9, max_pairs=1000000, backend="python"):
-    """Construct a bounded-work overlap map for nonnested Tet4 meshes."""
+              tolerance=2e-9, max_pairs=1000000, backend="python",
+              _on_overlap=None, _max_intersections=None):
+    """Construct a bounded-work overlap map for nonnested Tet4 meshes.
+
+    The internal Python consumer receives the source and target indices
+    and each accepted common refinement in map order. Accumulators are
+    private to the caller until the full coverage test passes.
+    """
     tolerance=_tolerance(tolerance)
     if type(max_pairs) is not int or not 1<=max_pairs<=100000000:
         raise ValueError("max_pairs must be an integer in [1,100000000]")
+    if _on_overlap is not None and (backend != "python" or not callable(_on_overlap)):
+        raise ValueError("overlap geometry requires a Python consumer")
+    if _max_intersections is not None and (
+        type(_max_intersections) is not int or _max_intersections < 1
+    ):
+        raise ValueError("invalid reference projection intersection budget")
     if backend == "native":
         from .native import core
         intersect = core().intersection_volume
@@ -290,6 +308,11 @@ def build_map(old_points, old_cells, old_regions, points, cells, regions, *,
     new=y[u].astype(float)
     lo,hi=old.min(axis=1),old.max(axis=1)
     tree=_AabbTree(lo,hi,np.arange(len(t),dtype=np.intp))
+    separated = None
+    if backend == "python":
+        from .exact_overlap import face_separator
+
+        separated = face_separator(old, new, a.volumes, b.volumes)
     src,dst,volumes=[],[],[]
     count=0
     for j,v in enumerate(new):
@@ -297,7 +320,15 @@ def build_map(old_points, old_cells, old_regions, points, cells, regions, *,
             count+=1
             if count>max_pairs:
                 raise ValueError("intersection candidate-pair budget exceeded")
-            value=intersect(old[i],v)
+            if separated is not None and separated(i, j):
+                continue
+            if _on_overlap is None:
+                value=intersect(old[i],v)
+            else:
+                geometry = _intersection_geometry(old[i], v, with_piece_weights=True)
+                if geometry is None:
+                    continue
+                value = geometry[5]
             if value==0:
                 continue
             if value>min(a.volumes[i],b.volumes[j])*(1+tolerance):
@@ -308,6 +339,10 @@ def build_map(old_points, old_cells, old_regions, points, cells, regions, *,
                 if value>0.1*tolerance*min(a.volumes[i],b.volumes[j]):
                     raise ValueError("nonmatching remap crosses a material interface")
                 continue
+            if _max_intersections is not None and len(volumes) >= _max_intersections:
+                raise ValueError("reference projection intersection budget exceeded")
+            if _on_overlap is not None:
+                _on_overlap(int(i), j, geometry)
             src.append(int(i));dst.append(j);volumes.append(value)
     overlap=OverlapMap(np.asarray(src,dtype=np.intp),np.asarray(dst,dtype=np.intp),
         np.asarray(volumes,dtype=float),a.volumes,b.volumes,r.copy(),s.copy(),tolerance,count)

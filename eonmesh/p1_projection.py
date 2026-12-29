@@ -6,6 +6,7 @@ prescribed target nodes are enforced simultaneously; no clipping or
 renormalization of overlap weights. Geometry is static, in one coordinate
 frame. This is not a divergence-free velocity projection or a restart.
 """
+from array import array
 from dataclasses import dataclass
 
 import numpy as np
@@ -18,9 +19,11 @@ _MASS=(np.ones((4,4))+np.eye(4))/20.
 
 
 def _bary(vertices, tet):
+    """Solve for all four right-hand sides of each integration piece."""
     basis=(tet[1:]-tet[0]).T
-    b=np.linalg.solve(basis,(vertices-tet[0]).T).T
-    return np.column_stack((1-b.sum(axis=1),b))
+    rhs = (vertices - tet[0]).swapaxes(-1, -2)
+    b = np.linalg.solve(basis, rhs).swapaxes(-1, -2)
+    return np.concatenate((1 - b.sum(axis=-1, keepdims=True), b), axis=-1)
 
 
 def cross_mass(left,right):
@@ -28,22 +31,31 @@ def cross_mass(left,right):
     g=_intersection_geometry(left,right,with_piece_weights=True)
     if g is None:
         return np.zeros((4,4),dtype=float)
+    return _cross_from_geometry(g)
+
+
+def _cross_from_geometry(g):
+    """Integrate one stored intersection with the same piece order as P0."""
     a,b,vertices,faces,scale,volume,weights=g
     # A convex polyhedron is tiled by tetrahedra from an interior point
     # to the triangulated hull facets. Products of affine basis functions
     # integrate exactly on each subtetrahedron using the P1 mass identity.
     center=vertices.mean(axis=0)
-    block=np.zeros((4,4))
-    total=0.
-    for k,face in enumerate(faces):
-        tet=np.vstack((center,vertices[face]))
-        v=(abs(float(np.linalg.det(tet[1:]-tet[0])))*scale**3/6
-           if weights is None else float(weights[k]))
-        if v==0:
-            continue
-        sa,ta=_bary(tet,a),_bary(tet,b)
-        block+=v/20*(np.outer(ta.sum(axis=0),sa.sum(axis=0))+ta.T@sa)
-        total+=v
+    pieces = np.concatenate(
+        (np.broadcast_to(center, (len(faces), 1, 3)), vertices[faces]), axis=1
+    )
+    if weights is None:
+        weights = np.abs(np.linalg.det(pieces[:, 1:] - pieces[:, :1])) * scale**3 / 6
+    active = weights > 0
+    pieces = pieces[active]
+    sa, ta = _bary(pieces, a), _bary(pieces, b)
+    product = ta.sum(axis=1)[:, :, None] * sa.sum(axis=1)[:, None, :]
+    moments = weights[active, None, None] / 20 * (product + ta.swapaxes(1, 2) @ sa)
+    # Keep the original face-order accumulation for reproducible replay.
+    block = np.zeros((4, 4))
+    for moment in moments:
+        block += moment
+    total = weights.sum()
     if (not np.isfinite(block).all()
             or not np.isclose(total,volume,rtol=2e-10,atol=0)
             or not np.isclose(block.sum(),volume,rtol=2e-10,atol=0)
@@ -120,12 +132,18 @@ def build_projection(old_points,old_cells,old_regions,points,cells,regions,*,
 def _new_projection(old_points,old_cells,old_regions,points,cells,regions,*,
                     tolerance,max_pairs):
     x,t,r,y,u,s=map(np.asarray,(old_points,old_cells,old_regions,points,cells,regions))
-    overlap=build_map(x,t,r,y,u,s,tolerance=tolerance,max_pairs=max_pairs)
-    blocks=np.empty((len(overlap.volumes),4,4))
-    for k,(i,j,v) in enumerate(zip(overlap.source,overlap.target,overlap.volumes)):
-        blocks[k]=cross_mass(x[t[i]],y[u[j]])
-        if not np.isclose(blocks[k].sum(),v,rtol=2e-10,atol=0):
-            raise ValueError("P1 block volume differs from P0 overlap")
+    # Store only sixteen doubles per overlap. Never retain a list of hulls.
+    data = array("d")
+
+    def collect(_i, _j, geometry):
+        data.frombytes(_cross_from_geometry(geometry).tobytes())
+
+    overlap=build_map(x,t,r,y,u,s,tolerance=tolerance,max_pairs=max_pairs,_on_overlap=collect)
+    blocks=np.frombuffer(data,dtype=np.float64).reshape(-1,4,4)
+    if len(blocks)!=len(overlap.volumes) or not np.allclose(
+        blocks.sum(axis=(1,2)),overlap.volumes,rtol=2e-10,atol=0
+    ):
+        raise ValueError("P1 block volume differs from P0 overlap")
     src=np.zeros((len(t),4));dst=np.zeros((len(u),4))
     np.add.at(src,overlap.source,blocks.sum(axis=1))
     np.add.at(dst,overlap.target,blocks.sum(axis=2))
@@ -241,18 +259,24 @@ def project(old_points,old_cells,old_regions,points,cells,regions,values,*,
     solved on their range and must still pass all independent checks. A new
     projection can also return its P0 intersection map for cell histories.
     """
-    from scipy.sparse.linalg import splu
-
     tol=_tolerance(tolerance)
     data=_inputs(old_points,old_cells,old_regions,points,cells,regions,values,
                  fixed_nodes,fixed_values)
-    x,t,r,y,u,s,av,bv,labels,v,shape,ids,g=data
     if overlap is None:
-        overlap,cell_map=_new_projection(x,t,r,y,u,s,tolerance=tol,max_pairs=max_pairs)
+        overlap,cell_map=_new_projection(*data[:6],tolerance=tol,max_pairs=max_pairs)
     else:
         if return_cell_map:
             raise ValueError("a supplied P1 projection has no original P0 map")
         _verify_blocks(data,overlap)
+    solution = _solve_projection(data, overlap, tol)
+    return (*solution, cell_map) if return_cell_map else solution
+
+
+def _solve_projection(data, overlap, tol):
+    """Use a map constructed here or verified against the supplied meshes."""
+    from scipy.sparse.linalg import splu
+
+    _,_,_,y,_,_,_,_,labels,v,shape,ids,g=data
     if overlap.tolerance!=tol:
         raise ValueError("P1 overlap tolerance differs from projection")
     system=_system(data,overlap)
@@ -282,8 +306,6 @@ def project(old_points,old_cells,old_regions,points,cells,regions,values,*,
             lam=Q[:,active]@((Q[:,active].T@(D@z-h))/eigen[active,None])
         result[free]=z-W@lam
     info=_audit_solution(data,system,result,lam,tol)
-    if return_cell_map:
-        return result.reshape(shape),lam,info,cell_map
     return result.reshape(shape),lam,info
 
 
@@ -345,10 +367,9 @@ def export(source,target,field,destination,*,fixed=None,tolerance=2e-9,max_pairs
     if any(dest==p or p in dest.parents for p in (source,target)):
         raise ValueError("projection output must be outside input bundles")
     identity,old,new,values,ids,g=_bundle_inputs(source,target,field,fixed)
-    overlap=build_projection(*old[:3],*new[:3],tolerance=tolerance,max_pairs=max_pairs)
     data=_inputs(*old[:3],*new[:3],values,ids,g)
-    result,lam,info=project(*old[:3],*new[:3],values,fixed_nodes=ids,fixed_values=g,
-                            overlap=overlap,tolerance=tolerance,max_pairs=max_pairs)
+    overlap=build_projection(*data[:6],tolerance=tolerance,max_pairs=max_pairs)
+    result,lam,info=_solve_projection(data,overlap,_tolerance(tolerance))
     dest.parent.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(dir=dest.parent,prefix=".p1-projection-") as tmp:
         stage=Path(tmp)/"publish";stage.mkdir()

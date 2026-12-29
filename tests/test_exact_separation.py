@@ -20,7 +20,7 @@ class ExactSeparation(unittest.TestCase):
             self.assertFalse(any(all(exact._dot(n,p)>=d for p in ai) for n,d in pb))
             origin=np.minimum(x.min(0),y.min(0))
             length=float((np.maximum(x.max(0),y.max(0))-origin).max())
-            with patch.object(exact,"combinations",side_effect=AssertionError("enumerated separated pair")):
+            with patch.object(exact,"_pieces",side_effect=AssertionError("triangulated separated pair")):
                 self.assertIsNone(exact.intersection(x,y,origin,length))
                 self.assertIsNone(exact.intersection(y,x,origin,length))
 

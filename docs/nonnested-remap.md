@@ -55,6 +55,58 @@ constraint reconstruction, native FSI restart, MPI search/migration
 or production-scale performance claim. The nested transfer remains
 the preferred cheaper path for verified nested refinement.
 
+## Current Python search and integration
+
+The tree still charges each candidate to `max_pairs`. A search-local
+cache holds at most 1024 cells per mesh. It puts their supporting planes
+on a common dyadic integer lattice. For a well-conditioned pair, a plane
+with all opposite vertices on or outside it proves zero volume. Thin
+elements and large size ratios still go through the conditioning checks.
+Touching cells have zero measure. The filter uses no distance tolerance.
+
+The usual normalized Qhull path remains in use. For ambiguous results the
+exact fallback tests eight input corners and at most 48 edge-plane
+crossings. At an extreme point of the convex intersection, at least three
+independent supporting planes meet. Three planes from one operand give a
+corner. Two from one operand and one from the other give an edge crossing.
+Coincident planes and endpoint hits are handled by the corner and
+active-plane tests. Integer homogeneous coordinates merge duplicate hits.
+Clearing their denominators permits exact face orientation and volume
+accumulation through the final conversion to binary64.
+
+Reference P1 projection and its independent audit each traverse the tree
+once. Each computes its own right-hand side during its own search. A
+positive same-material overlap counts toward `max_intersections` before
+integration, and both coverage checks must pass before publication.
+The constrained [P1 projection](p1-conservative-projection.md) can also
+return its P0 map for cell data in the same remeshing event.
+
+### Reproducible moving layer example
+
+Install the surface and dissection extras, then run
+`python -m tests.benchmark_layer_overlap --repeat 3` from the repository
+root. The benchmark uses the tube and insertion recipes in `examples/`.
+It changes three layers to four at 0.15 mm total thickness and four to
+three at 0.10 mm. Only the layer stack participates in the search.
+Each reported time covers map assembly and validation. The script also
+records input sizes, candidate counts, and digests of all map arrays.
+Compare digests in the same environment, since linear algebra libraries
+and hardware can affect rounding.
+
+On one machine with Python 3.12.16, NumPy 2.5.5 and SciPy 1.18.1, the
+median of three runs using the same script on both revisions was
+
+| Map | Candidates | Positive | `aafb844` (s) | Current (s) |
+| --- | ---: | ---: | ---: | ---: |
+| P0, 216 to 288 cells | 8640 | 2275 | 2.333 | 0.631 |
+| P0, 288 to 216 cells | 8628 | 2287 | 2.382 | 0.653 |
+| P1, 216 to 288 cells | 8640 | 2275 | 4.288 | 0.775 |
+
+All three digests matched the earlier revision. The timings apply to
+these pairs only and exclude mesh generation, the global solve and disk
+replay. The milestones below document earlier implementations and their
+measurements, including the previous plane-triple fallback.
+
 ## MESH-59A1: rational fallback for Qhull precision failures
 
 The fast normalized half-space / Qhull path is retained. If Qhull rejects
