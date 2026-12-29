@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 
 import meshio
@@ -97,7 +98,22 @@ def _poisson_inlet(flow):
     return settings(raw)
 
 
-def observe(directory, case, period, *, save=True):
+@dataclass
+class SampledPeriod:
+    """One complete period, including both endpoints, in reference wall order."""
+
+    points: np.ndarray
+    triangles: np.ndarray
+    area: np.ndarray
+    shear: np.ndarray
+    displacement: np.ndarray | None
+    series: list
+    fields: dict
+    measurements: dict
+
+
+def _cycles(directory, case, period, *, all_periods=False, trace_motion=False, startup=None):
+    """Stream complete periods. Step zero is absent from EONSim output."""
     from .quality import analyze
 
     root = Path(directory)
@@ -141,8 +157,13 @@ def observe(directory, case, period, *, save=True):
     previous_fluid = previous_solid = previous_skin = None
     series = []
     shear = []
-    times = []
-    start = steps - count
+    displacement = []
+    motion_nodes = j[np.argsort(i)] if all_periods or trace_motion else None
+    nodes, cells = np.unique(wall, return_inverse=True)
+    triangles = cells.reshape(-1, 3)
+    if all_periods and steps % count:
+        raise ValueError("temporal comparison needs complete solver periods")
+    start = 1 if all_periods else steps - count
     for k in range(start, steps + 1):
         flow = _field(fluid, root / f"result_step{k}.vtu", "mesh_displacement", 1.0e-10)
         body = _field(solid, root / f"result_step{k}_solid.vtu", "displacement", 1.0e-10)
@@ -176,7 +197,8 @@ def observe(directory, case, period, *, save=True):
         values, tau = _fluid(
             fluid, x, flow["velocity"], flow["pressure"], case["fsi"]["viscosity"], owner
         )
-        times.append(k * dt)
+        if motion_nodes is not None and (not all_periods or k >= count):
+            displacement.append(disp[motion_nodes])
         shear.append(tau)
         series.append(
             dict(
@@ -189,7 +211,36 @@ def observe(directory, case, period, *, save=True):
             )
         )
         if trace is not None:
-            series[-1]["inlet"] = trace.measure(times[-1], flow)
+            series[-1]["inlet"] = trace.measure(k * dt, flow)
+        if startup is not None and k <= count:
+            startup.append(dict(series[-1]))
+        if all_periods and k < count:
+            # Still audit the startup motion and boundary traces.
+            series.clear()
+            shear.clear()
+            continue
+        if len(series) == count + 1:
+            fields, measurements = _summarize(series, shear, weights, values, history[:k])
+            yield SampledPeriod(
+                fluid.points[nodes],
+                triangles,
+                weights,
+                np.asarray(shear),
+                np.asarray(displacement) if displacement else None,
+                series,
+                fields,
+                measurements,
+            )
+            shear = shear[-1:]
+            displacement = displacement[-1:]
+            series = [dict(series[-1], min_swept_jacobian=1.0)]
+        elif len(series) == 1:
+            series[0]["min_swept_jacobian"] = 1.0
+
+
+def _summarize(series, shear, weights, values, history):
+    count = len(series) - 1
+    times = [row["time_s"] for row in series]
     data = shear_cycle(times, shear)
     valid = data["OSI_defined"]
     if not valid.any():
@@ -202,12 +253,24 @@ def observe(directory, case, period, *, save=True):
         OSI=float(np.average(data["OSI"][valid], weights=weights[valid])),
         wall_displacement_m=max(s["max_wall_displacement_m"] for s in series),
     )
-    nodes, cells = np.unique(wall, return_inverse=True)
-    triangles = cells.reshape(-1, 3)
+    return data, dict(
+        qoi=qoi,
+        cycle_min_quality=min(s["quality"] for s in series),
+        min_swept_jacobian=min(s["min_swept_jacobian"] for s in series),
+        valid_osi_area_fraction=float(weights[valid].sum() / weights.sum()),
+        max_stage_mass_residual=max(abs(float(s["stage_mass_residual"])) for s in history),
+        max_residual=max(abs(float(s["residual"])) for s in history),
+        cycle_samples=count + 1,
+    )
+
+
+def _archive_cycle(root, cycle, *, save):
+    data, series = cycle.fields, cycle.series
+    triangles = cycle.triangles
     if save:
         meshio.write_points_cells(
             root / "wall_cycle.vtu",
-            fluid.points[nodes],
+            cycle.points,
             [("triangle", triangles)],
             cell_data={k: [v.astype(float)] for k, v in data.items()},
         )
@@ -218,7 +281,7 @@ def observe(directory, case, period, *, save=True):
         not isinstance(rows, list)
         or len(rows) != len(series)
         or not all(_consistent(actual, expected) for actual, expected in zip(rows, series))
-        or not np.array_equal(mesh.points, fluid.points[nodes])
+        or not np.array_equal(mesh.points, cycle.points)
         or len(mesh.cells) != 1
         or mesh.cells[0].type != "triangle"
         or not np.array_equal(mesh.cells[0].data, triangles)
@@ -232,15 +295,12 @@ def observe(directory, case, period, *, save=True):
         )
     ):
         raise ValueError("cycle or wall measurements differ from solver snapshots")
-    return dict(
-        qoi=qoi,
-        cycle_min_quality=min(s["quality"] for s in series),
-        min_swept_jacobian=min(s["min_swept_jacobian"] for s in series),
-        valid_osi_area_fraction=float(weights[valid].sum() / weights.sum()),
-        max_stage_mass_residual=max(abs(float(s["stage_mass_residual"])) for s in history),
-        max_residual=max(abs(float(s["residual"])) for s in history),
-        cycle_samples=count + 1,
-    )
+
+
+def observe(directory, case, period, *, save=True):
+    cycle = next(_cycles(directory, case, period))
+    _archive_cycle(Path(directory), cycle, save=save)
+    return cycle.measurements
 
 
 def _digest(data):
